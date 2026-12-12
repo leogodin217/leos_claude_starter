@@ -164,6 +164,14 @@ A phase boundary is a place where:
   is a context multiplier even when it edits few files. When the same deep
   surface must be re-read to author the tests, that doubling is the overflow.
 
+**Claims and checks follow the repo's own test targets.** If the repo's
+`CLAUDE.md` names a development-loop target (small scenarios or fixtures that
+run in seconds), try each planned claim about behaviour there before it goes
+into a phase spec, and plan every phase's checks to be developed there, not on
+a slow end-to-end suite. If the repo keeps a registry of its mechanisms and the
+tests that decide them, a phase that adds or changes a mechanism names the
+registry entry it adds or changes, or says why there is none.
+
 Common boundaries to look for in any sprint:
 - **Source change vs. existing-test migration.** Different context profiles —
   source reshape is bounded design work; test migration scales with the existing
@@ -416,6 +424,7 @@ phases:
 - Under `layout: monorepo`, include one entry per package touched by this sprint's phases (from the Module Changes Summary table), and skip packages that aren't modified — the post-sprint review runs full-suite coverage. Under `layout: single-package`, one entry for the repo's test target.
 - Each entry must be a single self-contained shell command, in whatever form the repo's own test target takes (`cd <pkg> && make test` per package here).
 - Do not include `--cov` flags or coverage thresholds. The per-package `make test` target already handles per-phase gating with `--no-cov`; coverage enforcement lives in post-sprint gates.
+- If the repo's `CLAUDE.md` names a phase gate beyond the per-package targets (a cross-package or integration target), list it whenever a phase can change what it checks. Never list a target that `CLAUDE.md` reserves for the end of a sprint or for a merge gate: those run once, outside the phase loop.
 
 **Rules for emitting `phases.<N>.demo`:**
 

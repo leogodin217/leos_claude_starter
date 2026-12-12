@@ -40,7 +40,7 @@ of* that bundle; do not re-read what the bundle already gave you.
 
 ## Process
 
-### Checkpoint 1: Problem + Solution (wait for user approval)
+### Checkpoint 1: Problem + Solution (user approval when interactive; a brief is the approval)
 
 1. **Load context:**
    - The design index for each subsystem the change touches — under the subsystem-doc location the bundle declared, one `README.md` per subsystem
@@ -52,11 +52,17 @@ of* that bundle; do not re-read what the bundle already gave you.
    - Problem: What's wrong or missing. Include a concrete example (config snippet, error, limitation).
    - Solution: High-level approach. One paragraph + diagram or YAML snippet.
 
-3. **Present to user for approval.** Name the subsystems the change touches.
+3. **Confirm direction.** Name the subsystems the change touches.
    Design the **whole feature** — a feature that spans three packages is a
    three-package design. If part of the feature is genuinely separable, say so
    explicitly and explain why; don't silently drop it or present a shrunken
-   scope as the safe default. Do not continue until the user confirms direction.
+   scope as the safe default.
+   - **Interactive use:** present Problem and Solution to the user, and do not
+     continue until the user confirms direction.
+   - **Run from a brief** (a control session or another driver gave you the
+     problem, scope and constraints): the brief is the approval. Continue
+     without stopping, unless your Problem or Solution departs from the brief
+     in one of the four ways listed under step 8; then stop and bring it.
 
 ### Automated Phase (after direction is approved)
 
@@ -74,9 +80,26 @@ of* that bundle; do not re-read what the bundle already gave you.
 
 7. **Write the complete doc** to `docs/architecture/pending/<name>.md`.
 
-8. **Present the full doc to user** with a summary of:
+8. **Decide, don't defer.** Design decisions that could go either way are
+   yours. Think each through deeply and choose the **best architecture** — the
+   one you would defend a year from now. Churn and implementation cost are
+   factors, not the criterion; do not choose an option because it is the least
+   change. Record each in the doc as a numbered decision: the options
+   considered, why the others lost, and what would change the call. Being
+   unsure is not a reason to ask: think harder, decide, record.
+
+   **Bring to the user (or the driver) only these**, with options, impact and
+   your recommendation:
+   1. it contradicts an owner ruling or a recorded `decision` note;
+   2. it removes an ability the system has today;
+   3. it changes what an author writes or a consumer reads beyond what the
+      Problem asked for;
+   4. it drops or defers scope the feature needs.
+
+9. **Present the full doc** with a summary of:
    - Subsystems affected (named, not enumerated as files)
-   - Any design decisions that could go either way (flag for user)
+   - The decisions you took (numbered, one line each with the reason)
+   - Escalations of the four kinds above, if any
 
 ## Quality Rules
 
