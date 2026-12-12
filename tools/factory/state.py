@@ -146,6 +146,50 @@ def pid_alive(pid: int | None, started: str | None) -> bool | None:
     return started is None or st[20] == started
 
 
+def _children_map() -> dict[int, list[int]]:
+    """ppid -> child pids, from one pass over /proc."""
+    out: dict[int, list[int]] = {}
+    for d in Path("/proc").iterdir():
+        if d.name.isdigit() and (st := _stat(int(d.name))):
+            out.setdefault(int(st[2]), []).append(int(d.name))
+    return out
+
+
+def _cmdline(pid: int) -> str:
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def _started_epoch(pid: int) -> float | None:
+    st = _stat(pid)
+    if not st:
+        return None
+    try:
+        btime = next(int(l.split()[1]) for l in Path("/proc/stat").read_text().splitlines() if l.startswith("btime"))
+    except (OSError, StopIteration, ValueError):
+        return None
+    return btime + int(st[20]) / os.sysconf("SC_CLK_TCK")
+
+
+def background_shells(pid: int | None, children: dict[int, list[int]]) -> list[tuple[str, float]]:
+    """Bash calls of this Claude process still running: (command, started epoch), oldest first.
+
+    Claude Code runs each Bash call, background ones included, as a child
+    `bash -c source ~/.claude/shell-snapshots/...`; the command itself is that shell's child.
+    """
+    out = []
+    for c in children.get(pid or -1, []):
+        cmd = _cmdline(c)
+        if "shell-snapshots" not in cmd:
+            continue  # MCP servers and other helpers
+        grand = children.get(c, [])
+        shown = _cmdline(grand[0]) if grand else "shell"
+        out.append((shown[:160], _started_epoch(c) or time.time()))
+    return sorted(out, key=lambda x: x[1])
+
+
 # ---------------------------------------------------------------- heartbeat
 
 EVENT_STATE = {
@@ -220,6 +264,62 @@ def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = N
     return beat
 
 
+# ---------------------------------------------------------------- errors and checks
+
+# Machine-level, so a hook can record that it could not even load the project config.
+ERRORS = Path(os.environ.get("FACTORY_ERRORS", "~/.local/state/factory/errors.json")).expanduser()
+
+
+def record_error(source: str, message: str, now: float | None = None) -> None:
+    """Remember a hook's failure. The same message again only bumps its count and time."""
+    now = time.time() if now is None else now
+    try:
+        data = read_json(ERRORS) or {}
+        key = f"{source}: {message}"[:300]
+        e = data.get(key) or {"source": source, "message": message[:300], "first": now, "count": 0}
+        e["last"] = now
+        e["count"] += 1
+        data[key] = e
+        write_json(ERRORS, data)
+    except Exception:
+        pass
+
+
+def recent_errors(within_hours: float = 24, now: float | None = None) -> list[dict]:
+    now = time.time() if now is None else now
+    data = read_json(ERRORS) or {}
+    return sorted((e for e in data.values() if now - e.get("last", 0) < within_hours * 3600),
+                  key=lambda e: -e["last"])
+
+
+def check(cfg: Config) -> list[str]:
+    """Problems that would make the factory blind or a guard silently absent."""
+    from . import config as _config
+    problems = []
+    try:
+        _config.load(cfg.path)
+    except _config.ConfigError as exc:
+        problems.append(f"config does not load (hooks are allowing everything): {exc}")
+    for i, rule in enumerate(cfg.guard, 1):
+        try:
+            re.compile(rule.pattern)
+        except re.error as exc:
+            problems.append(f"guard rule {i} is not a valid pattern, so it never blocks: {exc}")
+    for d in cfg.status_dirs:
+        if not d.is_dir():
+            problems.append(f"status folder missing: {d}")
+    for f in cfg.decisions:
+        if not f.is_file():
+            problems.append(f"decisions file missing: {f}")
+    if cfg.plans_dir and not cfg.plans_dir.is_dir():
+        problems.append(f"plans folder missing: {cfg.plans_dir}")
+    if cfg.policy and not cfg.policy.is_file():
+        problems.append(f"policy file missing: {cfg.policy}")
+    for e in recent_errors():
+        problems.append(f"{e['source']} failed {e['count']}x, last {datetime.fromtimestamp(e['last']):%Y-%m-%d %H:%M}: {e['message']}")
+    return problems
+
+
 # ---------------------------------------------------------------- status files
 
 _FIELD = re.compile(r"([a-z][a-z ]{0,24}):\s")
@@ -278,8 +378,17 @@ class Session:
     detail: str = ""
 
 
-def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: float) -> tuple[str, str]:
-    """Classify a session: ok states first, then the ones control must look at."""
+_BUSY = re.compile(r"\b(agents?|tests?|gate|make|checks?|suite|runs?|build)\b", re.I)
+
+
+def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: float,
+             shells: list[tuple[str, float]] | None = None,
+             status: dict | None = None, status_mtime: float | None = None) -> tuple[str, str]:
+    """Classify a session: ok states first, then the ones control must look at.
+
+    A session whose turn has ended can still be busy: a Bash call running in the background
+    (seen as a child shell of its process), or a background agent (only its status says so).
+    """
     for pat in cfg.screen_patterns:
         if pat and pat in screen:
             return "blocked", f"screen shows {pat!r}"
@@ -299,6 +408,17 @@ def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: fl
         if ran > cfg.tool_budget_minutes:
             return "long tool", f"{beat.get('tool')} for {ran:.0f} min"
         return "in tool", f"{beat.get('tool')} for {ran:.0f} min"
+    if state in ("idle", "working") and shells:
+        cmd, started = shells[0]
+        ran = (now - started) / 60
+        more = f" (+{len(shells) - 1} more)" if len(shells) > 1 else ""
+        if ran > cfg.tool_budget_minutes:
+            return "long tool", f"background {cmd} for {ran:.0f} min{more}"
+        return "background", f"{cmd} for {ran:.0f} min{more}"
+    waiting = (status or {}).get("waiting on", "")
+    fresh = status_mtime is not None and now - status_mtime < cfg.tool_budget_minutes * 60
+    if state in ("idle", "working") and fresh and _BUSY.search(waiting) and "control" not in waiting.lower():
+        return "background", f"per its status: waiting on {waiting}"
     if state == "working" and age > cfg.stale_minutes:
         return "stale", f"no event for {age:.0f} min"
     if state == "idle":
@@ -332,9 +452,14 @@ def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> lis
     live = _tmux_sessions(cfg.tmux_prefix)
     for name in live:
         found.setdefault(name, Session(name)).in_tmux = True
+    children: dict[int, list[int]] | None = None
     for s in found.values():
         screen = _screen_tail(cfg.tmux_prefix, s.name) if (screens and s.in_tmux) else ""
-        s.liveness, s.detail = liveness(cfg, s.beat, s.in_tmux, screen, now)
+        shells = []
+        if s.beat and s.beat.get("state") in ("idle", "working") and pid_alive(s.beat.get("pid"), s.beat.get("pid_started")):
+            children = _children_map() if children is None else children
+            shells = background_shells(s.beat.get("pid"), children)
+        s.liveness, s.detail = liveness(cfg, s.beat, s.in_tmux, screen, now, shells, s.status, s.status_mtime)
     return sorted(found.values(), key=lambda s: -(s.status_mtime or (s.beat or {}).get("at") or 0))
 
 

@@ -102,6 +102,11 @@
   #filter { width: 100%; font: inherit; padding: 4px 8px; margin-bottom: 8px; color: inherit;
             background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
   .err { color: var(--bad); padding: 0 28px; }
+  .problems { margin: 6px 28px 0; padding: 10px 14px; border: 1px solid var(--bad); border-radius: 8px;
+              background: var(--bad-bg); color: var(--ink); }
+  .problems b { color: var(--bad); }
+  .problems li { margin: 2px 0; overflow-wrap: anywhere; }
+  .l-background { color: var(--ok); }
 </style>
 </head>
 <body>
@@ -111,6 +116,7 @@
   <span class="attn" id="attn"></span>
 </header>
 <div class="err" id="err"></div>
+<div class="problems" id="problems" role="alert" hidden></div>
 <main>
   <div class="col">
     <section aria-labelledby="h-asks"><h2 id="h-asks">Decisions needed <span class="count" id="n-asks"></span></h2><div id="asks"></div></section>
@@ -225,6 +231,9 @@ function render() {
   a.style.color = attn ? "var(--bad)" : "var(--warn)";
   document.title = (open + attn ? `(${open + attn}) ` : "") + `Factory · ${s.project}`;
 
+  const pb = document.getElementById("problems");
+  pb.hidden = !s.problems.length;
+  pb.innerHTML = s.problems.length ? `<b>The factory is partly blind or unguarded</b><ul>${s.problems.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
   document.getElementById("plans").innerHTML = renderPlans(s.plans);
   document.getElementById("n-sess").textContent = s.sessions.filter(x => x.running).length + " running";
   const open_ = document.querySelector("details.recent")?.open;

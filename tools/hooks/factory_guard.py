@@ -7,7 +7,8 @@ otherwise only to sessions whose role is listed ("worker" or "control"). Subagen
 their session's process, so they get its rules too.
 
 Sessions that are not factory sessions are never touched. It fails open: a missing or broken
-config allows the call, so a bad edit cannot freeze the factory. On a block it returns one
+config allows the call, so a bad edit cannot freeze the factory. The failure is recorded in
+~/.local/state/factory/errors.json, which `factory check`, `factory status` and the page report. On a block it returns one
 line of reason; on an allow it prints nothing and adds no context.
 """
 
@@ -26,8 +27,9 @@ def check(cfg, ident, command: str) -> str | None:
         try:
             if re.search(rule.pattern, command):
                 return rule.message
-        except re.error:
-            continue
+        except re.error as exc:
+            from factory import state
+            state.record_error("factory_guard", f"rule pattern {rule.pattern!r} is invalid: {exc}")
     return None
 
 
@@ -43,7 +45,12 @@ def main() -> int:
         if not ident:
             return 0
         reason = check(cfg, ident, (event.get("tool_input") or {}).get("command", ""))
-    except Exception:
+    except Exception as exc:  # fail open, but leave a trace `factory check` and the page show
+        try:
+            from factory import state
+            state.record_error("factory_guard", f"{type(exc).__name__}: {exc}")
+        except Exception:
+            pass
         return 0
     if reason:
         print(json.dumps({"hookSpecificOutput": {
