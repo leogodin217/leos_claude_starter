@@ -1,6 +1,7 @@
 """`python3 -m factory <command>` (run from tools/, or with tools/ on PYTHONPATH).
 
-  status    sessions (those needing attention first), open asks, plan progress
+  status    problems, running sessions (attention first), open asks, plan progress
+  check     validate the config and guard patterns; report hook failures (exit 1 if any)
   watch     block until something needs control, then print only that (for a background task)
   inbox     owner answers control has not picked up yet
   ask       raise a structured decision for the owner (question, options, recommendation, impact)
@@ -32,6 +33,7 @@ def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = Tru
     return {
         "project": cfg.name,
         "now": now,
+        "problems": state.check(cfg),
         "sessions": [{**state.session_dict(s), "running": state.is_running(s)} for s in shown],
         "hidden_sessions": len(sess) - len(shown),
         "asks": state.open_asks(cfg, sess),
@@ -60,8 +62,16 @@ def cmd_status(cfg, args) -> int:
     now = snap["now"]
     order = lambda s: (s["liveness"] not in state.ATTENTION, -(s["status_mtime"] or 0))
     print(f"factory {snap['project']}")
+    if snap["problems"]:
+        print("\nPROBLEMS")
+        for pr in snap["problems"]:
+            print(f" ! {pr}")
+    active = [s for s in snap["sessions"] if s["running"] or s["liveness"] in state.ATTENTION]
+    finished = [s for s in snap["sessions"] if s not in active]
     print("\nsessions")
-    for s in sorted(snap["sessions"], key=order):
+    if not active:
+        print("   none running")
+    for s in sorted(active, key=order):
         st = s["status"]
         flag = "!" if s["liveness"] in state.ATTENTION else " "
         print(f" {flag} {s['name']:<24} {s['liveness']:<13} {s['detail'][:60]}")
@@ -69,8 +79,12 @@ def cmd_status(cfg, args) -> int:
             print(f"     phase: {st['phase'][:100]}   (status {_ago(s['status_mtime'], now)} old)")
         if st.get("waiting on"):
             print(f"     waiting on: {st['waiting on'][:100]}")
-    if snap["hidden_sessions"]:
-        print(f"   ({snap['hidden_sessions']} older sessions hidden; --all shows them)")
+    if finished and args.all:
+        print("   finished:")
+        for s in finished:
+            print(f"     {s['name']:<24} {(s['status'].get('phase') or '')[:70]}  ({_ago(s['status_mtime'], now)} ago)")
+    elif finished or snap["hidden_sessions"]:
+        print(f"   ({len(finished) + snap['hidden_sessions']} finished sessions; --all lists them)")
     open_asks = [a for a in snap["asks"] if not a["answered"]]
     print(f"\ndecisions needed: {len(open_asks)}")
     for a in open_asks:
@@ -85,6 +99,16 @@ def cmd_status(cfg, args) -> int:
     return 0
 
 
+def cmd_check(cfg, args) -> int:
+    problems = state.check(cfg)
+    print(f"factory {cfg.name}: {cfg.path}")
+    print(f"  {len(cfg.guard)} guard rules, {len(cfg.status_dirs)} status folders, {len(cfg.decisions)} decisions files")
+    for pr in problems:
+        print(f" ! {pr}")
+    print("  ok" if not problems else f"  {len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
 def cmd_watch(cfg, args) -> int:
     """Return when a session newly needs attention, goes idle, or the owner answers."""
     deadline = time.time() + args.timeout * 60
@@ -95,6 +119,7 @@ def cmd_watch(cfg, args) -> int:
 
     before = view()
     seen_answers = {a["id"] for a in state.inbox(cfg)}
+    problems_before = set(state.check(cfg))
     while time.time() < deadline:
         time.sleep(args.interval)
         now_view = view()
@@ -105,6 +130,9 @@ def cmd_watch(cfg, args) -> int:
                 changes.append(f"{name}: {old or 'new'} -> {live} ({detail})")
         for name in before.keys() - now_view.keys():
             changes.append(f"{name}: gone")
+        new_problems = [pr for pr in state.check(cfg) if pr not in problems_before]
+        changes += [f"problem: {pr}" for pr in new_problems]
+        problems_before.update(new_problems)
         new_answers = [a for a in state.inbox(cfg) if a["id"] not in seen_answers]
         changes += [f"answer for {a['session']}: {a['answer']}" for a in new_answers]
         if changes:
@@ -168,6 +196,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true", help="include sessions untouched for 2+ days")
     p.add_argument("--no-screens", action="store_true", help="skip tmux screen checks")
     p.set_defaults(fn=cmd_status)
+
+    p = sub.add_parser("check")
+    p.set_defaults(fn=cmd_check)
 
     p = sub.add_parser("snapshot")
     p.add_argument("--all", action="store_true")

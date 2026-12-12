@@ -24,16 +24,16 @@ from factory import config, plans, state  # noqa: E402
 
 GUARD_TOML = r"""
 [[guard.rules]]
-pattern = '\bpkill\b[^|;&]*\s-\w*f|\bkillall\b'
+pattern = '\bpkill\b[^|;&]*\s(?:-\w*f\w*|--full)\b|\bkillall\b'
 message = "kill by PID"
 
 [[guard.rules]]
-pattern = '\bgit\s+push\b|\bgh\s+pr\s+(create|merge)\b|\bgit\s+tag\s+(?!-l\b|--list\b)[^-\s]'
+pattern = '\bgit(?:\s+(?:-C\s+\S+|-c\s+\S+|--[\w-]+(?:=\S+)?))*\s+(?:push\b|tag\b(?![^|;&]*\s(?:-l|--list|-n\d*|-v|--verify|--contains|--no-contains|--points-at|--merged|--no-merged)\b)\s+[^\s|;&])|\bgh\s+pr\s+(?:create|merge)\b|\bgh\s+api\b[^|;&]*/merges?\b'
 message = "control pushes"
 roles = ["worker"]
 
 [[guard.rules]]
-pattern = '\brm\s[^|;&]*\$\('
+pattern = '\brm\s[^|;&]*(?:\$\(|`)'
 message = "literal rm"
 """
 
@@ -61,6 +61,12 @@ class Tmp(unittest.TestCase):
             tool_budget_minutes = 30
             """) + GUARD_TOML)
         self.cfg = config.load(self.cfg_path)
+        # Hook failures go to a temp file, never the machine's real error record.
+        self.errors = self.root / "errors.json"
+        p0 = mock.patch.object(state, "ERRORS", self.errors)
+        p0.start(); self.addCleanup(p0.stop)
+        p00 = mock.patch.dict(os.environ, {"FACTORY_ERRORS": str(self.errors)})
+        p00.start(); self.addCleanup(p00.stop)
         # No real tmux in tests.
         p1 = mock.patch.object(state, "_tmux_sessions", return_value=set())
         p2 = mock.patch.object(state, "_screen_tail", return_value="")
@@ -194,6 +200,62 @@ class BeatTests(Tmp):
             self.assertIsNone(state.identify(self.cfg, None))
 
 
+class BackgroundTests(Tmp):
+    def test_background_shell_keeps_an_idle_session_busy(self):
+        beat = {"pid": os.getpid(), "pid_started": None, "at": 1000, "state": "idle"}
+        live = lambda **kw: state.liveness(self.cfg, beat, True, "", 1000 + 20 * 60, **kw)
+        self.assertEqual(live()[0], "idle")
+        state_, detail = live(shells=[("make check", 1000)])
+        self.assertEqual(state_, "background")
+        self.assertIn("make check for 20 min", detail)
+        self.assertEqual(state.liveness(self.cfg, beat, True, "", 1000 + 31 * 60,
+                                        shells=[("make check", 1000)])[0], "long tool")
+
+    def test_status_says_busy_when_no_process_shows_it(self):
+        beat = {"pid": os.getpid(), "pid_started": None, "at": 1000, "state": "idle"}
+        now = 1000 + 5 * 60
+        busy = lambda waiting, mtime=now - 60: state.liveness(
+            self.cfg, beat, True, "", now, [], {"waiting on": waiting}, mtime)[0]
+        self.assertEqual(busy("agent (P2 author implementer)"), "background")
+        self.assertEqual(busy("make check on P1"), "background")
+        self.assertEqual(busy("control"), "idle")
+        self.assertEqual(busy("nothing (control pushes and merges)"), "idle")
+        self.assertEqual(busy("agent", mtime=now - 31 * 60), "idle")  # a stale status is not believed
+
+    def test_background_shells_reads_the_process_tree(self):
+        children = {10: [11, 12], 11: [13], 12: []}
+        cmd = {11: "/bin/bash -c source /home/u/.claude/shell-snapshots/s.sh && eval make check",
+               12: "node mcp-server.js", 13: "make check"}
+        with mock.patch.object(state, "_cmdline", side_effect=lambda p: cmd[p]), \
+             mock.patch.object(state, "_started_epoch", return_value=500.0):
+            self.assertEqual(state.background_shells(10, children), [("make check", 500.0)])
+            self.assertEqual(state.background_shells(99, children), [])
+
+    def test_real_child_shell_is_seen(self):
+        # this process stands in for Claude: a child bash whose cmdline names a shell snapshot
+        # a compound command, so bash stays as the parent instead of exec-ing sleep
+        child = subprocess.Popen(["bash", "-c", "source /dev/null # shell-snapshots\nsleep 30; true"])
+        self.addCleanup(lambda: (child.kill(), child.wait()))
+        time.sleep(0.2)
+        shells = state.background_shells(os.getpid(), state._children_map())
+        self.assertEqual(len(shells), 1)
+        self.assertEqual(shells[0][0], "sleep 30")
+        self.assertLess(abs(shells[0][1] - time.time()), 30)
+
+
+class CheckTests(Tmp):
+    def test_check_reports_missing_paths_and_a_broken_config(self):
+        self.assertEqual(state.check(self.cfg), ["decisions file missing: " + str((self.root / "DECISIONS.md").resolve())])
+        self.cfg_path.write_text(self.cfg_path.read_text() + "\n[broken\n")
+        self.assertTrue(any("config does not load" in p for p in state.check(self.cfg)))
+
+    def test_old_errors_drop_out(self):
+        state.record_error("factory_guard", "boom", now=time.time() - 2 * 86400)
+        self.assertEqual(state.recent_errors(), [])
+        state.record_error("factory_guard", "boom")
+        self.assertEqual(state.recent_errors()[0]["count"], 2)
+
+
 class AskTests(Tmp):
     def setUp(self):
         super().setUp()
@@ -313,15 +375,20 @@ class GuardTests(Tmp):
         self.control = state.Identity("ctl", "control")
 
     def test_blocks(self):
-        for cmd in ['pkill -f "pytest --cov"', "pkill -9 -f make", "killall python",
-                    "rm -rf $(cat list.txt)"]:
+        for cmd in ['pkill -f "pytest --cov"', "pkill -9 -f make", "pkill --full make", "killall python",
+                    "rm -rf $(cat list.txt)", "rm -rf `cat list.txt`"]:
             self.assertIsNotNone(self.check(self.cfg, self.control, cmd), cmd)
-        for cmd in ["git push origin main", "gh pr merge 12", "gh pr create --fill", "git tag v1"]:
+        for cmd in ["git push origin main", "git -C /repo push", "git --no-pager push origin x",
+                    "gh pr merge 12", "gh pr create --fill", "git tag v1", "git tag -a v1 -m msg",
+                    "git tag -s v1", "git tag -d v1", "gh api repos/o/r/pulls/5/merge -X PUT",
+                    "gh api -X POST repos/o/r/merges -f base=main"]:
             self.assertIsNotNone(self.check(self.cfg, self.worker, cmd), cmd)
             self.assertIsNone(self.check(self.cfg, self.control, cmd), cmd)
 
     def test_allows(self):
         for cmd in ["kill 1234", "pkill -u me sleep", "git tag -l", "git tag --list 'v*'", "git tag",
+                    "git tag -n", "git tag --contains HEAD", "git -C /repo status", "git log --oneline",
+                    "git merge main", "gh api repos/o/r/pulls/5", "git tag; echo done",
                     "git log --oneline", "rm -rf /tmp/x", 'rm -rf "${D:?}"', "gh pr view 12",
                     "echo pushing; git status"]:
             self.assertIsNone(self.check(self.cfg, self.worker, cmd), cmd)
@@ -340,13 +407,24 @@ class GuardTests(Tmp):
                              capture_output=True, text=True, timeout=20)
         self.assertEqual((out.returncode, out.stdout), (0, ""))
 
-    def test_guard_fails_open_without_config(self):
+    def test_guard_fails_open_without_config_but_leaves_a_trace(self):
         hook = TOOLS / "hooks" / "factory_guard.py"
         env = {**os.environ, "FACTORY_CONFIG": str(self.root / "missing.toml"), "FACTORY_SESSION": "w"}
         ev = {"session_id": "x", "tool_name": "Bash", "tool_input": {"command": "pkill -f x"}}
-        out = subprocess.run([sys.executable, str(hook)], input=json.dumps(ev), env=env,
-                             capture_output=True, text=True, timeout=20)
-        self.assertEqual((out.returncode, out.stdout), (0, ""))
+        for _ in range(2):
+            out = subprocess.run([sys.executable, str(hook)], input=json.dumps(ev), env=env,
+                                 capture_output=True, text=True, timeout=20)
+            self.assertEqual((out.returncode, out.stdout), (0, ""))
+        errs = state.recent_errors()
+        self.assertEqual(len(errs), 1)  # the same failure twice is one entry
+        self.assertEqual((errs[0]["source"], errs[0]["count"]), ("factory_guard", 2))
+        self.assertIn("missing.toml", errs[0]["message"])
+
+    def test_invalid_pattern_is_recorded_and_checked(self):
+        self.cfg.guard.append(config.GuardRule(pattern="(", message="broken", roles=[]))
+        self.assertIsNone(self.check(self.cfg, self.worker, "anything"))
+        self.assertTrue(any("invalid" in e["message"] for e in state.recent_errors()))
+        self.assertTrue(any("not a valid pattern" in p for p in state.check(self.cfg)))
 
     def test_heartbeat_hook_is_silent_and_writes(self):
         hook = TOOLS / "hooks" / "factory_heartbeat.py"

@@ -26,8 +26,13 @@ def main() -> None:
         ident = state.identify(cfg, event.get("session_id"))
         if ident:
             state.record_beat(cfg, ident, event)
-    except Exception:  # never break a session over a heartbeat
-        pass
+    except Exception as exc:  # never break a session over a heartbeat; leave a trace instead
+        try:
+            from factory import state
+
+            state.record_error("factory_heartbeat", f"{type(exc).__name__}: {exc}")
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

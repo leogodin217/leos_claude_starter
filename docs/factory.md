@@ -15,7 +15,7 @@ Background and evidence: the vault research note *the control session as an acci
 | Worker | A session with a role, a brief, a workspace, a status file and a heartbeat | identity from `$FACTORY_SESSION` or the tmux name `claude-<name>` |
 | Status | What the worker says it is doing: `<name>.md` of `key: value` lines | read from `status_dirs` |
 | Heartbeat | What the hooks see, whether or not the model remembers to write | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
-| Liveness | working, in tool, idle, needs input, stale, long tool, dead, blocked, ended | `state.liveness` |
+| Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests | `state.liveness` |
 | Ask → decision | A question for the owner, and the ruling recorded for it | a worker's `ask:` line, or `factory ask` (question, options, recommendation, impact); answers in `<state_dir>/answers/` |
 | Guards | The rules a script can decide from the command alone | `hooks/factory_guard.py` with `[[guard.rules]]` from the project config |
 | Policy | Owner judgement no script can check | a file the project names (`paths.policy`); briefs point to it |
@@ -73,7 +73,8 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 
 | Command | Use |
 |---|---|
-| `status` | Sessions (those needing attention first), open asks, plan progress. `--json`, `--all` |
+| `status` | Problems first, then running sessions (attention first), open asks, plan progress. Finished sessions are counted; `--all` lists them. `--json` |
+| `check` | Validates the config, every guard pattern and the configured paths, and reports hook failures from the last 24 h. Exit 1 on any problem. Run it after editing the project config |
 | `watch --timeout 30` | Blocks until a session needs attention or goes idle, or the owner answers; prints only that. Run it as a background task in place of screen-scraping watchers |
 | `inbox [--mark-seen]` | Owner answers control has not picked up |
 | `ask --session S --question Q [--option O]... [--recommendation R] [--impact I]` | Raise a structured decision; the same question twice is one ask |
@@ -101,7 +102,13 @@ fail open, so they are safe to register for every session in `~/.claude/settings
 }
 ```
 
-Sessions started before the hooks were registered show `no heartbeat` until they are restarted.
+Running sessions pick up a settings change without a restart; a session shows `no heartbeat` only until
+its next event.
+
+**Failing open, but not silently.** A hook that cannot load the config, or meets a guard pattern that does
+not compile, allows the call and records the failure in `~/.local/state/factory/errors.json` (one entry
+per distinct failure, with a count). `factory check`, `factory status`, `factory watch` and the page's red
+banner all report it, so a broken config cannot switch the guards off unnoticed.
 
 ## Plans with items
 
