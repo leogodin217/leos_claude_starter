@@ -133,6 +133,19 @@ class BeatTests(Tmp):
             self.assertEqual((b["state"], b["message"]), ("needs-input", "needs permission"))
             b = state.record_beat(self.cfg, ident, self.ev("Stop"), now=1300)
             self.assertEqual(b["state"], "idle")
+            # an internal agent stopping after the turn does not wake the session
+            b = state.record_beat(self.cfg, ident, self.ev("SubagentStop"), now=1300)
+            self.assertEqual(b["state"], "idle")
+            b = state.record_beat(self.cfg, ident, self.ev("Notification",
+                                  message="Claude is waiting for your input"), now=1300)
+            self.assertEqual(b["state"], "idle")
+            b = state.record_beat(self.cfg, ident, self.ev("Notification", notification_type="idle_prompt",
+                                  message="anything"), now=1300)
+            self.assertEqual(b["state"], "idle")
+            b = state.record_beat(self.cfg, ident, self.ev("Notification", notification_type="permission_prompt",
+                                  message="Claude needs your permission to use Bash"), now=1300)
+            self.assertEqual(b["state"], "needs-input")
+            b = state.record_beat(self.cfg, ident, self.ev("Stop"), now=1300)
         on_disk = json.loads((self.cfg.beats_dir / "w1.json").read_text())
         self.assertEqual(on_disk["at"], 1300)
 

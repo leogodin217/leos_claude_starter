@@ -154,7 +154,6 @@ EVENT_STATE = {
     "PreToolUse": "in-tool",
     "PostToolUse": "working",
     "Stop": "idle",
-    "SubagentStop": "working",
     "Notification": "needs-input",
     "SessionEnd": "ended",
 }
@@ -172,13 +171,23 @@ def _tool_summary(tool: str | None, tool_input: dict | None) -> str | None:
     return f"{tool}: {detail[:160]}" if detail else tool
 
 
+def _is_idle_prompt(event: dict) -> bool:
+    kind = str(event.get("notification_type") or "")
+    if kind:
+        return kind == "idle_prompt"
+    return "waiting for your input" in str(event.get("message") or "").lower()
+
+
 def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = None) -> dict:
     """Fold one hook event into the session's beat file and return it."""
     now = time.time() if now is None else now
     path = cfg.beats_dir / f"{ident.name}.json"
     beat = read_json(path) or {}
     name = event.get("hook_event_name", "")
+    # Events not listed (SubagentStop: internal agents also stop after the turn ends) keep the state.
     state = EVENT_STATE.get(name, beat.get("state", "working"))
+    if name == "Notification" and _is_idle_prompt(event):
+        state = "idle"  # "waiting for your input" after a minute idle is not a question
 
     if beat.get("session_id") != event.get("session_id") or not beat.get("pid"):
         pid, started = claude_pid()
@@ -202,6 +211,7 @@ def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = N
         beat["tool_started"] = None
     if name == "Notification":
         beat["message"] = event.get("message")
+        beat["notification_type"] = event.get("notification_type")
     elif name in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
         beat["message"] = None
     if name == "SessionEnd":
