@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""PreToolUse hook (matcher "Bash"): the factory's rules that a script can check.
+
+The rules live in the project's factory config (`[[guard.rules]]`: pattern, message, roles),
+so they change without a restart. A rule with no roles applies to every factory session;
+otherwise only to sessions whose role is listed ("worker" or "control"). Subagents run inside
+their session's process, so they get its rules too.
+
+Sessions that are not factory sessions are never touched. It fails open: a missing or broken
+config allows the call, so a bad edit cannot freeze the factory. On a block it returns one
+line of reason; on an allow it prints nothing and adds no context.
+"""
+
+import json
+import os
+import re
+import sys
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), ".."))
+
+
+def check(cfg, ident, command: str) -> str | None:
+    for rule in cfg.guard:
+        if rule.roles and ident.role not in rule.roles:
+            continue
+        try:
+            if re.search(rule.pattern, command):
+                return rule.message
+        except re.error:
+            continue
+    return None
+
+
+def main() -> int:
+    try:
+        event = json.load(sys.stdin)
+        if event.get("tool_name") != "Bash":
+            return 0
+        from factory import config, state
+
+        cfg = config.load()
+        ident = state.identify(cfg, event.get("session_id"))
+        if not ident:
+            return 0
+        reason = check(cfg, ident, (event.get("tool_input") or {}).get("command", ""))
+    except Exception:
+        return 0
+    if reason:
+        print(json.dumps({"hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": f"factory rule: {reason}",
+        }}))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

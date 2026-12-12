@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Factory status</title>
+<style>
+  :root {
+    --bg: #f7f7f5; --panel: #ffffff; --ink: #1d1d1b; --muted: #6b6b66; --line: #e3e2dd;
+    --bar: #d9d8d2; --fill: #3d6fb6; --done: #3f8f5a;
+    --warn: #b7791f; --bad: #c2412d; --ok: #3d6fb6; --idle: #8a8a84;
+    --warn-bg: #fbf3e4; --bad-bg: #fbeae6;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #161615; --panel: #1f1f1d; --ink: #ecebe6; --muted: #9d9c95; --line: #33332f;
+      --bar: #3a3a36; --fill: #6f9be0; --done: #6dbb86;
+      --warn: #e0a84a; --bad: #ec7a63; --ok: #6f9be0; --idle: #8a8a84;
+      --warn-bg: #2e2617; --bad-bg: #33201b;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 18px 28px 6px; }
+  header h1 { font-size: 18px; margin: 0; font-weight: 600; }
+  header .meta { color: var(--muted); font-size: 13px; }
+  header .attn { margin-left: auto; font-weight: 600; }
+  main { display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 20px; padding: 12px 28px 40px; }
+  @media (max-width: 1000px) { main { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; }
+  section h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted);
+               margin: 0 0 10px; font-weight: 600; display: flex; gap: 8px; align-items: baseline; }
+  section h2 .count { color: var(--ink); }
+  .col { display: flex; flex-direction: column; gap: 20px; min-width: 0; }
+  .empty { color: var(--muted); font-style: italic; }
+
+  .bar { height: 8px; background: var(--bar); border-radius: 4px; overflow: hidden; }
+  .bar > i { display: block; height: 100%; background: var(--fill); }
+  .bar.done > i { background: var(--done); }
+  .plan { padding: 8px 0 12px; border-bottom: 1px solid var(--line); }
+  .plan:last-child { border-bottom: 0; }
+  .plan-title { display: flex; gap: 10px; align-items: baseline; margin-bottom: 6px; }
+  .plan-title b { font-weight: 600; }
+  .plan-title .pct { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--muted); }
+  .repos { color: var(--muted); font-size: 12px; }
+  .sections { display: grid; grid-template-columns: 2.2em minmax(0, 1fr) 90px 4.5em; gap: 4px 10px;
+              align-items: center; margin-top: 10px; font-size: 13px; }
+  .sections .k { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .sections .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .sections .n { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+  .sections .bar { height: 6px; }
+  .items { margin-top: 8px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { border: 1px solid var(--line); border-radius: 4px; padding: 1px 7px; font-size: 12px; }
+  .chip.ready { border-color: var(--fill); color: var(--fill); }
+  .chip.done { color: var(--done); }
+
+  .sess { display: grid; grid-template-columns: 9.5em minmax(0, 1fr); gap: 2px 12px; padding: 9px 0;
+          border-bottom: 1px solid var(--line); }
+  .sess:last-child { border-bottom: 0; }
+  .sess .name { font-weight: 600; overflow-wrap: anywhere; }
+  .sess .kv { color: var(--muted); font-size: 13px; }
+  .sess .kv b { color: var(--ink); font-weight: 500; }
+  .badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 0 7px; border-radius: 10px;
+           border: 1px solid currentColor; }
+  .l-working, .l-in-tool { color: var(--ok); }
+  .l-idle, .l-ended, .l-unknown, .l-not-running { color: var(--idle); }
+  .l-stale, .l-long-tool, .l-no-heartbeat, .l-needs-input { color: var(--warn); }
+  .l-dead, .l-blocked { color: var(--bad); }
+  .sess.attn { background: var(--warn-bg); margin: 0 -16px; padding-left: 16px; padding-right: 16px; }
+  .sess.bad { background: var(--bad-bg); }
+
+  details.recent { margin-top: 10px; font-size: 13px; }
+  details.recent summary { cursor: pointer; color: var(--muted); padding: 4px 0; }
+  .mini { display: grid; grid-template-columns: 9.5em minmax(0, 1fr) 6em; gap: 12px; padding: 3px 0;
+          border-top: 1px solid var(--line); }
+  .mini b { font-weight: 500; overflow-wrap: anywhere; }
+  .mini span { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .mini time { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
+  .ask { border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 6px;
+         padding: 10px 12px; margin-bottom: 10px; }
+  .ask.answered { border-left-color: var(--done); opacity: .75; }
+  .ask .who { font-size: 12px; color: var(--muted); }
+  .ask .q { margin: 4px 0 8px; white-space: pre-wrap; }
+  .ask .rec { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .ask .opts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+  .ask textarea { width: 100%; min-height: 54px; resize: vertical; font: inherit; color: inherit;
+                  background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 6px; }
+  button { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
+           border-radius: 4px; padding: 3px 10px; cursor: pointer; }
+  button.primary { background: var(--fill); border-color: var(--fill); color: #fff; }
+  button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--fill); outline-offset: 1px; }
+  .row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
+  .row .msg { font-size: 12px; color: var(--muted); }
+
+  .dec { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
+  .dec:last-child { border-bottom: 0; }
+  .dec time { color: var(--muted); font-variant-numeric: tabular-nums; margin-right: 6px; }
+  .dec.answer { border-left: 3px solid var(--done); padding-left: 8px; }
+  .dec .src { color: var(--muted); font-size: 11px; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .dec .more { color: var(--fill); cursor: pointer; }
+  #filter { width: 100%; font: inherit; padding: 4px 8px; margin-bottom: 8px; color: inherit;
+            background: var(--bg); border: 1px solid var(--line); border-radius: 4px; }
+  .err { color: var(--bad); padding: 0 28px; }
+</style>
+</head>
+<body>
+<header>
+  <h1 id="title">Factory</h1>
+  <span class="meta" id="updated">loading…</span>
+  <span class="attn" id="attn"></span>
+</header>
+<div class="err" id="err"></div>
+<main>
+  <div class="col">
+    <section aria-labelledby="h-asks"><h2 id="h-asks">Decisions needed <span class="count" id="n-asks"></span></h2><div id="asks"></div></section>
+    <section aria-labelledby="h-plans"><h2 id="h-plans">Progress</h2><div id="plans"></div></section>
+  </div>
+  <div class="col">
+    <section aria-labelledby="h-sess"><h2 id="h-sess">Sessions <span class="count" id="n-sess"></span></h2><div id="sessions"></div></section>
+    <section aria-labelledby="h-dec"><h2 id="h-dec">Decisions and milestones</h2>
+      <input id="filter" type="search" placeholder="Filter decisions" aria-label="Filter decisions">
+      <div id="decisions"></div></section>
+  </div>
+</main>
+<script>
+const ATTN = new Set(["blocked", "dead", "long tool", "stale", "needs input"]);
+const BAD = new Set(["blocked", "dead"]);
+const drafts = {};
+let snap = null;
+
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const cls = s => "l-" + String(s).replace(/\s+/g, "-");
+const pct = f => Math.round((f || 0) * 100);
+function ago(ts) {
+  if (!ts) return "–";
+  const m = (snap.now - ts) / 60;
+  return m < 1 ? "now" : m < 120 ? `${Math.round(m)} min ago` : m < 2880 ? `${(m / 60).toFixed(1)} h ago` : `${Math.round(m / 1440)} d ago`;
+}
+const bar = (f, done) => `<div class="bar${done ? " done" : ""}" role="progressbar" aria-valuenow="${pct(f)}" aria-valuemin="0" aria-valuemax="100"><i style="width:${pct(f)}%"></i></div>`;
+
+function renderPlans(plans) {
+  if (!plans.length) return `<p class="empty">No active plans.</p>`;
+  plans = [...plans].sort((a, b) => (a.fraction === null) - (b.fraction === null));
+  return plans.map(p => {
+    const secs = p.sections.map(s => `
+      <span class="k">${esc(s.key)}</span>
+      <span class="t" title="${esc(s.title)}">${esc(s.title)}</span>
+      ${bar(s.fraction, s.fraction >= 1)}
+      <span class="n">${s.done ? "done" : s.total ? `${s.ticked}/${s.total}` : "–"}</span>`).join("");
+    const items = p.items.length ? `<div class="items">${p.items.map(i => {
+      const st = i.status.toLowerCase();
+      const c = i.ready ? "ready" : ["done","complete","merged","accepted"].includes(st) ? "done" : "";
+      return `<span class="chip ${c}" title="${esc(i.title)} ${esc(i.unit)} ${esc(i.tier)} depends on: ${esc(i.depends_on.join(", ") || "nothing")}">${esc(i.id)} · ${esc(i.ready ? "ready" : i.status || "todo")}</span>`;
+    }).join("")}</div>` : "";
+    return `<div class="plan">
+      <div class="plan-title"><b>${esc(p.title)}</b><span class="pct">${p.fraction === null ? "not tracked" : pct(p.fraction) + "%"}</span></div>
+      ${p.fraction === null ? "" : bar(p.fraction, p.fraction >= 1)}
+      <div class="repos">${esc(p.repos.join(" · "))} · updated ${esc(p.updated)}</div>
+      ${items}
+      ${p.sections.length ? `<div class="sections">${secs}</div>` : ""}
+    </div>`;
+  }).join("");
+}
+
+function renderSessions(list) {
+  const active = list.filter(s => s.running || ATTN.has(s.liveness));
+  const recent = list.filter(s => !(s.running || ATTN.has(s.liveness)));
+  const head = active.length ? active.sort((a, b) => ATTN.has(b.liveness) - ATTN.has(a.liveness)).map(sessionCard).join("")
+                             : `<p class="empty">No session running.</p>`;
+  const tail = recent.length ? `<details class="recent"><summary>Recently finished (${recent.length})</summary>${recent.map(s => `
+      <div class="mini"><b>${esc(s.name)}</b><span>${esc((s.status || {}).phase || "")}</span><time>${ago(s.status_mtime)}</time></div>`).join("")}</details>` : "";
+  return head + tail;
+}
+
+function sessionCard(s) {
+    const st = s.status || {};
+    const kv = (k, label) => st[k] ? `<div class="kv">${label}: <b>${esc(st[k])}</b></div>` : "";
+    const rowCls = BAD.has(s.liveness) ? "attn bad" : ATTN.has(s.liveness) ? "attn" : "";
+    return `<div class="sess ${rowCls}">
+      <div><div class="name">${esc(s.name)}</div>${s.source ? `<div class="kv">${esc(s.source)}</div>` : ""}
+        <span class="badge ${cls(s.liveness)}">${esc(s.liveness)}</span></div>
+      <div>
+        ${s.detail ? `<div class="kv">${esc(s.detail)}</div>` : ""}
+        ${kv("task", "task")}${kv("phase", "phase")}${kv("doing", "doing")}${kv("waiting on", "waiting on")}${kv("last gate", "last gate")}
+        <div class="kv">status written ${ago(s.status_mtime)}${s.beat ? ` · heartbeat ${ago(s.beat.at)}` : ""}</div>
+      </div></div>`;
+}
+
+function renderAsks(asks) {
+  if (!asks.length) return `<p class="empty">Nothing waiting on you.</p>`;
+  return asks.map(a => `<div class="ask${a.answered ? " answered" : ""}" data-id="${esc(a.id)}">
+      <div class="who">${esc(a.session)} · ${esc(a.id)}${a.answered ? " · answered, waiting for control" : ""}</div>
+      <div class="q">${esc(a.question)}</div>
+      ${a.recommendation ? `<div class="rec">Recommends: ${esc(a.recommendation)}</div>` : ""}
+      ${a.impact ? `<div class="rec">Impact: ${esc(a.impact)}</div>` : ""}
+      ${a.options.length ? `<div class="opts">${a.options.map(o => `<button type="button" data-opt="${esc(o)}">${esc(o)}</button>`).join("")}</div>` : ""}
+      <textarea aria-label="Answer for ${esc(a.session)}" placeholder="Your answer">${esc(drafts[a.id] || "")}</textarea>
+      <div class="row"><button class="primary" type="button" data-send>${a.answered ? "Replace answer" : "Send to control"}</button><span class="msg"></span></div>
+    </div>`).join("");
+}
+
+function renderDecisions(list) {
+  const q = document.getElementById("filter").value.toLowerCase();
+  const shown = list.filter(d => !q || (d.text + " " + d.source).toLowerCase().includes(q));
+  if (!shown.length) return `<p class="empty">No decisions${q ? " match" : ""}.</p>`;
+  return shown.map(d => {
+    const long = d.text.length > 260;
+    const text = long ? `${esc(d.text.slice(0, 260))}… <span class="more" tabindex="0" role="button">more</span>` : esc(d.text);
+    return `<div class="dec${d.source === "answer" ? " answer" : ""}" data-full="${esc(d.text)}"><time>${esc(d.at)}</time>${text}<div class="src">${esc(d.source)}</div></div>`;
+  }).join("");
+}
+
+function render() {
+  const s = snap;
+  document.getElementById("title").textContent = `Factory · ${s.project}`;
+  document.getElementById("updated").textContent = `updated ${new Date(s.now * 1000).toLocaleTimeString()}`;
+  const attn = s.sessions.filter(x => ATTN.has(x.liveness)).length;
+  const open = s.asks.filter(a => !a.answered).length;
+  const parts = [];
+  if (open) parts.push(`${open} decision${open > 1 ? "s" : ""} needed`);
+  if (attn) parts.push(`${attn} session${attn > 1 ? "s" : ""} need${attn > 1 ? "" : "s"} attention`);
+  const a = document.getElementById("attn");
+  a.textContent = parts.join(" · ");
+  a.style.color = attn ? "var(--bad)" : "var(--warn)";
+  document.title = (open + attn ? `(${open + attn}) ` : "") + `Factory · ${s.project}`;
+
+  document.getElementById("plans").innerHTML = renderPlans(s.plans);
+  document.getElementById("n-sess").textContent = s.sessions.filter(x => x.running).length + " running";
+  const open_ = document.querySelector("details.recent")?.open;
+  document.getElementById("sessions").innerHTML = renderSessions(s.sessions);
+  if (open_) document.querySelector("details.recent").open = true;
+  document.getElementById("n-asks").textContent = open || "";
+  const asksEl = document.getElementById("asks");
+  if (!asksEl.contains(document.activeElement)) asksEl.innerHTML = renderAsks(s.asks);
+  document.getElementById("decisions").innerHTML = renderDecisions(s.decisions);
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("/api/state");
+    if (!r.ok) throw new Error(`HTTP ${r.status}`);
+    snap = await r.json();
+    document.getElementById("err").textContent = "";
+    render();
+  } catch (e) {
+    document.getElementById("err").textContent = `Cannot read state: ${e.message}`;
+  }
+}
+
+document.getElementById("asks").addEventListener("input", e => {
+  const card = e.target.closest(".ask");
+  if (card && e.target.tagName === "TEXTAREA") drafts[card.dataset.id] = e.target.value;
+});
+document.getElementById("asks").addEventListener("click", async e => {
+  const card = e.target.closest(".ask");
+  if (!card) return;
+  const ta = card.querySelector("textarea");
+  if (e.target.dataset.opt !== undefined) { ta.value = e.target.dataset.opt; drafts[card.dataset.id] = ta.value; ta.focus(); return; }
+  if (e.target.dataset.send === undefined) return;
+  const msg = card.querySelector(".msg");
+  if (!ta.value.trim()) { msg.textContent = "Write an answer first."; return; }
+  msg.textContent = "Sending…";
+  const r = await fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"},
+                                        body: JSON.stringify({id: card.dataset.id, answer: ta.value})});
+  if (r.ok) { delete drafts[card.dataset.id]; msg.textContent = "Saved for control."; ta.blur(); setTimeout(refresh, 300); }
+  else { msg.textContent = `Not saved: ${(await r.json()).error || r.status}`; }
+});
+document.getElementById("decisions").addEventListener("click", e => {
+  if (e.target.classList.contains("more")) { const d = e.target.closest(".dec"); const src = d.querySelector(".src").outerHTML; d.innerHTML = d.innerHTML.split("</time>")[0] + "</time>" + esc(d.dataset.full) + src; }
+});
+document.getElementById("filter").addEventListener("input", () => snap && (document.getElementById("decisions").innerHTML = renderDecisions(snap.decisions)));
+
+refresh();
+setInterval(refresh, 15000);
+</script>
+</body>
+</html>
