@@ -318,6 +318,7 @@ QUALITY RULES (mandatory):
 - Remove stale comments (sprint changelog comments, "# Future:", scaffolding markers)
 - No code duplication — if you copy-paste and modify, extract a shared function instead
 - Place tests in the module directory matching the code under test (e.g., tests/journeys/ for journey code). Never create sprint-named test files or a tests/sprints/ directory.
+- If the repo's CLAUDE.md names a development-loop test target, develop behaviour changes against it. If it names a tool that shows a check can fail (mutants), run it for every check you add or change. Do not run a target CLAUDE.md reserves for the end of a sprint or for a merge gate.
 
 CODE NAVIGATION (mandatory — cclsp-first for any named symbol; never Grep/Read whole files for one. Backend: basedpyright; all tools work):
 - find_definition / find_references: where defined / all usages
@@ -369,6 +370,8 @@ done
 ```
 
 The per-package `make test` targets truncate output: one summary line on pass, ~60 lines on fail.
+
+A target that the repo's `CLAUDE.md` reserves for the end of a sprint or for a merge gate is never a phase gate. If `gates.tests` lists one, do not run it: stop and report it as a planning error.
 
 **If any test command fails:** STOP automation immediately. Report:
 - The failing command
@@ -680,6 +683,8 @@ git grep -n "    pass$" -- ':(glob)**/src/**/*.py'
 ```
 
 Pre-commit is not run here — every phase's implementer and reviewer already validated the files they touched.
+
+If the repo's `CLAUDE.md` names an end-of-sprint target (a slow suite that runs once on the final tree), name it in the presentation with its exact command and say whether it has run. Run it here only when `CLAUDE.md` or the launch message says the sprint session runs it.
 
 ### Present to User
 

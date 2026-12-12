@@ -223,6 +223,16 @@ Specifically flag:
 Each should be replaced with an exact-value assertion against the
 fixture's known state.
 
+**The repo's own test standard.** If the repo's `CLAUDE.md` points at an
+assertion standard or at a registry of mechanisms and the tests that decide
+them, read new and changed tests against it as well. If the repo has a
+committed tool that shows a check can fail (mutants), a phase that adds or
+changes a check is reviewed with it: each mutant killed or surviving as its
+entry says.
+
+**Flag:** A new or changed mechanism with no registry entry, in a repo that
+keeps such a registry.
+
 **Flag:** Any test group of ≥3 with identical bodies modulo literals.
 
 **Flag:** Any `len(x) > 0`-style assertion against a fixture whose row

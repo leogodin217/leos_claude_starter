@@ -145,28 +145,46 @@ aesthetics, or anything that wouldn't change what an implementer produces.
 
 ---
 
-## Phase 2: Present findings
+## Phase 2: Resolve
 
-Present all findings in a single summary table with columns: severity,
-category, description. Include enough context (doc section, snippets) for the
-user to understand each issue without reading further.
+You own the resolution. Do not ask "discuss or fix"; resolve every finding in
+the doc, then report.
 
-Then ask: **"Do you want to discuss any of these, or should I just fix them?"**
+- **Missing spec, contract gap, inconsistency, principle, drift findings** →
+  fix directly in the doc.
+- **Design questions** with several valid approaches, and **feature-incomplete
+  findings** (extend the design, or defer with an explicit call-out) → decide
+  them yourself. Think the question through deeply before deciding.
+  - **Criterion: the best architecture** — the choice you would defend a year
+    from now. Churn and implementation cost are factors, not the criterion;
+    do not pick an option because it is the least change.
+  - **Record each decision in the doc** as a numbered decision: the options
+    considered, why the others lost, and what would change the call.
+- **A decision the designer already recorded that you believe is wrong** →
+  re-decide it with your reasons, and mark it in the doc and in your summary
+  as a **disagreement** with the designer's decision.
 
-## Phase 3: Resolution
+**Escalate only these** — present options, impact and your recommendation,
+and leave the doc's choice open until answered:
+1. it contradicts an owner ruling or a recorded `decision` note;
+2. it removes an ability the system has today;
+3. it changes what an author writes or a consumer reads beyond what the
+   design's Problem asked for;
+4. it drops or defers scope the design set out to deliver.
 
-- **Design questions** with multiple valid approaches → present options and wait for user decision.
-- **Feature-incomplete findings** → present as a design question. Lay out options (extend the design, defer with explicit call-out) and wait for user decision before changing the doc.
-- **Missing spec, contract gap, inconsistency, principle, drift findings** → fix directly if the user says "fix them."
-- **User wants to discuss specific items** → discuss, then fix after agreement.
+Everything else is yours to decide. Being unsure is not a reason to escalate:
+think harder, decide, and record what would change the call.
 
-## Phase 4: Completion
+## Phase 3: Completion
 
-Summarize what changed. If significant issues remain, the user may request another round.
+Commit the doc if you are working on a branch. If significant issues remain
+that need another review round, say so.
 
 ## Output
 
 After each round, summarize:
-- Issues found: N (by severity)
-- Resolved: N
-- Remaining: N (with brief list)
+- Issues found: N (by severity), and what you fixed (one line each)
+- Decisions you took (numbered, one line each with the reason)
+- Disagreements with the designer's recorded decisions, if any
+- Escalations, if any (each one of the four kinds above, with options,
+  impact and your recommendation) — usually none
