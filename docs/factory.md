@@ -1,0 +1,125 @@
+# Factory kit
+
+A control session drives work through worker sessions: it reads plans, briefs workers, rules on their
+questions, accepts their work and merges it. This kit is the part of that setup a script can carry:
+liveness, the rules a script can check, a status page for the owner, and a way for the owner to answer.
+It is general; a project tailors it with one TOML file.
+
+Background and evidence: the vault research note *the control session as an accidental software factory*.
+
+## Primitives
+
+| Primitive | What it is | In this kit |
+|---|---|---|
+| Plan | Work items with dependencies; the factory's input | `plans.py` reads plan notes: numbered sections with checkboxes, or an `## Items` table |
+| Worker | A session with a role, a brief, a workspace, a status file and a heartbeat | identity from `$FACTORY_SESSION` or the tmux name `claude-<name>` |
+| Status | What the worker says it is doing: `<name>.md` of `key: value` lines | read from `status_dirs` |
+| Heartbeat | What the hooks see, whether or not the model remembers to write | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
+| Liveness | working, in tool, idle, needs input, stale, long tool, dead, blocked, ended | `state.liveness` |
+| Ask → decision | A question for the owner, and the ruling recorded for it | a worker's `ask:` line, or `factory ask` (question, options, recommendation, impact); answers in `<state_dir>/answers/` |
+| Guards | The rules a script can decide from the command alone | `hooks/factory_guard.py` with `[[guard.rules]]` from the project config |
+| Policy | Owner judgement no script can check | a file the project names (`paths.policy`); briefs point to it |
+| Observer | Reads the state, shows it, carries the owner's answers back | `factory status`, `factory watch`, `factory ui` |
+
+Not here yet, on purpose: a scheduler that starts ready items, briefs and pipelines per tier, and the
+gate and memory caps. Those stay in the project's control folder until a second project needs them.
+
+## Configuration: three layers
+
+1. **Workflow**: this kit (`tools/factory`, `tools/hooks/factory_*.py`). No project names in it.
+2. **Project**: a `factory.toml`, kept in the project's coordinating repo:
+
+   ```toml
+   [project]
+   name = "myproject"
+
+   [paths]
+   state_dir   = "~/.local/state/factory/myproject"   # beats, answers, asks (the kit writes here)
+   status_dirs = ["~/.claude/handoffs/control/status"] # workers write <name>.md here
+   decisions   = ["~/.claude/handoffs/control/DECISIONS.md"]  # "- YYYY-MM-DD HH:MM ruling" lines
+   policy      = "policy.md"                           # relative to this file
+
+   [plans]
+   vault = "MyVault"         # via ~/.config/note.json; or dir = "/path/to/plans"
+   folder = "plans"
+   statuses = ["active"]
+
+   [sessions]
+   tmux_prefix = "claude-"
+   control = ["control"]     # session names with the control role; all others are workers
+
+   [liveness]
+   stale_minutes = 15        # working, but no event for this long
+   tool_budget_minutes = 45  # one tool call running longer than this
+   screen_patterns = ["Please run /login"]
+
+   [[guard.rules]]
+   pattern = '\bgit\s+push\b'
+   message = "do not push; control does that"
+   roles = ["worker"]        # omit to apply to every factory session
+   ```
+
+3. **Machine**: `~/.config/factory.json` points at the project file:
+
+   ```json
+   {"default": "myproject", "projects": {"myproject": "/home/me/projects/coord/factory.toml"}}
+   ```
+
+   `$FACTORY_CONFIG` (a path) or `$FACTORY_PROJECT` (a name) override it per process.
+
+## Commands
+
+Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
+
+| Command | Use |
+|---|---|
+| `status` | Sessions (those needing attention first), open asks, plan progress. `--json`, `--all` |
+| `watch --timeout 30` | Blocks until a session needs attention or goes idle, or the owner answers; prints only that. Run it as a background task in place of screen-scraping watchers |
+| `inbox [--mark-seen]` | Owner answers control has not picked up |
+| `ask --session S --question Q [--option O]... [--recommendation R] [--impact I]` | Raise a structured decision; the same question twice is one ask |
+| `answer <id> "<text>"` | Answer from the command line |
+| `ui [--port 8765]` | The status page on localhost: progress, sessions, decisions needed (with an answer box), decisions and milestones |
+
+## Installing the hooks
+
+Both hooks do nothing in sessions that are not factory sessions, add no context when they allow, and
+fail open, so they are safe to register for every session in `~/.claude/settings.json`:
+
+```json
+{
+  "hooks": {
+    "PreToolUse":       [{"matcher": "*",    "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
+                         {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_guard.py"}]}],
+    "PostToolUse":      [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
+    "Notification":     [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
+    "Stop":             [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
+    "SubagentStop":     [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
+    "SessionStart":     [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
+    "SessionEnd":       [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}]
+  }
+}
+```
+
+Sessions started before the hooks were registered show `no heartbeat` until they are restarted.
+
+## Plans with items
+
+A plan note may carry an `## Items` table; then progress counts items and the page marks the ones ready
+to start (every dependency done):
+
+```markdown
+## Items
+| id | unit | depends-on | tier | status | title |
+|---|---|---|---|---|---|
+| policy | ecosystem | - | authoring | done | Owner-policy file |
+| hooks | starter | - | small | todo | Heartbeat and guard hooks |
+| ui | starter | hooks | small | todo | Status page |
+```
+
+Without one, progress comes from the `## <n>. <title>` sections and their checkboxes (a heading with DONE
+counts as done).
+
+## Tests
+
+`cd tools && python3 -m unittest discover -s factory/tests -t .`

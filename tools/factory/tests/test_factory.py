@@ -1,0 +1,394 @@
+"""Tests for the factory kit. Run from tools/: python3 -m unittest discover -s factory/tests -t ."""
+
+from __future__ import annotations
+
+import io
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import textwrap
+import threading
+import time
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from unittest import mock
+
+TOOLS = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(TOOLS))
+
+from factory import config, plans, state  # noqa: E402
+
+GUARD_TOML = r"""
+[[guard.rules]]
+pattern = '\bpkill\b[^|;&]*\s-\w*f|\bkillall\b'
+message = "kill by PID"
+
+[[guard.rules]]
+pattern = '\bgit\s+push\b|\bgh\s+pr\s+(create|merge)\b|\bgit\s+tag\s+(?!-l\b|--list\b)[^-\s]'
+message = "control pushes"
+roles = ["worker"]
+
+[[guard.rules]]
+pattern = '\brm\s[^|;&]*\$\('
+message = "literal rm"
+"""
+
+
+class Tmp(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        (self.root / "status").mkdir()
+        (self.root / "plans").mkdir()
+        self.cfg_path = self.root / "factory.toml"
+        self.cfg_path.write_text(textwrap.dedent(f"""
+            [project]
+            name = "t"
+            [paths]
+            state_dir = "state"
+            status_dirs = ["status"]
+            decisions = ["DECISIONS.md"]
+            [plans]
+            dir = "plans"
+            [sessions]
+            control = ["ctl"]
+            [liveness]
+            stale_minutes = 10
+            tool_budget_minutes = 30
+            """) + GUARD_TOML)
+        self.cfg = config.load(self.cfg_path)
+        # No real tmux in tests.
+        p1 = mock.patch.object(state, "_tmux_sessions", return_value=set())
+        p2 = mock.patch.object(state, "_screen_tail", return_value="")
+        p1.start(); p2.start()
+        self.addCleanup(p1.stop); self.addCleanup(p2.stop)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+
+class ConfigTests(Tmp):
+    def test_relative_paths_resolve_against_the_config_file(self):
+        self.assertEqual(self.cfg.state_dir, (self.root / "state").resolve())
+        self.assertEqual(self.cfg.status_dirs, [(self.root / "status").resolve()])
+        self.assertEqual(len(self.cfg.guard), 3)
+        self.assertEqual(self.cfg.guard[1].roles, ["worker"])
+
+    def test_single_status_dir_still_accepted(self):
+        p = self.root / "one.toml"
+        p.write_text('[paths]\nstatus_dir = "status"\ndecisions = "D.md"\n')
+        c = config.load(p)
+        self.assertEqual(len(c.status_dirs), 1)
+        self.assertEqual(len(c.decisions), 1)
+
+    def test_missing_registry_is_a_config_error(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(config, "MACHINE_REGISTRY", self.root / "nope.json"):
+            with self.assertRaises(config.ConfigError):
+                config.load()
+
+    def test_machine_registry_names_the_project(self):
+        reg = self.root / "factory.json"
+        reg.write_text(json.dumps({"default": "t", "projects": {"t": str(self.cfg_path)}}))
+        with mock.patch.dict(os.environ, {}, clear=True), mock.patch.object(config, "MACHINE_REGISTRY", reg):
+            self.assertEqual(config.load().name, "t")
+
+
+class StatusParseTests(unittest.TestCase):
+    def test_several_fields_on_one_line_and_continuations(self):
+        s = state.parse_status(textwrap.dedent("""\
+            session: dv2-impl   task: /implement-sprint defects-visible-2   updated: 2026-12-12 09:20
+            phase: P2 (corrupt runs) — source step
+            doing: implementer running
+              then the author step
+            waiting on: agent (P2 source implementer)
+            ask: none
+            """))
+        self.assertEqual(s["session"], "dv2-impl")
+        self.assertEqual(s["task"], "/implement-sprint defects-visible-2")
+        self.assertEqual(s["updated"], "2026-12-12 09:20")
+        self.assertEqual(s["doing"], "implementer running then the author step")
+        self.assertEqual(s["waiting on"], "agent (P2 source implementer)")
+        self.assertEqual(s["ask"], "none")
+
+
+class BeatTests(Tmp):
+    def ev(self, name, **kw):
+        return {"hook_event_name": name, "session_id": "sid", "cwd": "/w", "transcript_path": "/t", **kw}
+
+    def test_events_drive_the_state(self):
+        ident = state.Identity("w1", "worker")
+        with mock.patch.object(state, "claude_pid", return_value=(os.getpid(), None)):
+            b = state.record_beat(self.cfg, ident, self.ev("PreToolUse", tool_name="Bash",
+                                  tool_input={"command": "make test\nsecond line"}), now=1000)
+            self.assertEqual(b["state"], "in-tool")
+            self.assertEqual(b["tool"], "Bash: make test")
+            b = state.record_beat(self.cfg, ident, self.ev("PostToolUse", tool_name="Bash"), now=1100)
+            self.assertEqual((b["state"], b["tool"]), ("working", None))
+            b = state.record_beat(self.cfg, ident, self.ev("Notification", message="needs permission"), now=1200)
+            self.assertEqual((b["state"], b["message"]), ("needs-input", "needs permission"))
+            b = state.record_beat(self.cfg, ident, self.ev("Stop"), now=1300)
+            self.assertEqual(b["state"], "idle")
+        on_disk = json.loads((self.cfg.beats_dir / "w1.json").read_text())
+        self.assertEqual(on_disk["at"], 1300)
+
+    def classify(self, beat, now, in_tmux=True, screen=""):
+        return state.liveness(self.cfg, beat, in_tmux, screen, now)[0]
+
+    def test_liveness(self):
+        me = os.getpid()
+        base = {"pid": me, "pid_started": None, "at": 1000}
+        self.assertEqual(self.classify(None, 1000), "no heartbeat")
+        self.assertEqual(self.classify(None, 1000, in_tmux=False), "not running")
+        self.assertEqual(self.classify({**base, "state": "working"}, 1000 + 5 * 60), "working")
+        self.assertEqual(self.classify({**base, "state": "working"}, 1000 + 11 * 60), "stale")
+        self.assertEqual(self.classify({**base, "state": "idle"}, 1000 + 99 * 60), "idle")
+        tool = {**base, "state": "in-tool", "tool": "Bash: make test", "tool_started": 1000}
+        self.assertEqual(self.classify(tool, 1000 + 20 * 60), "in tool")
+        self.assertEqual(self.classify(tool, 1000 + 31 * 60), "long tool")
+        self.assertEqual(self.classify({**base, "state": "needs-input"}, 1000), "needs input")
+        self.assertEqual(self.classify({**base, "state": "ended"}, 1000), "ended")
+        self.assertEqual(self.classify({**base, "state": "idle"}, 1000, screen="x Please run /login x"), "blocked")
+
+    def test_dead_process(self):
+        p = subprocess.Popen([sys.executable, "-c", "pass"]); p.wait()
+        beat = {"pid": p.pid, "pid_started": None, "at": 1000, "state": "working"}
+        self.assertEqual(self.classify(beat, 1001), "dead")
+
+    def test_reused_pid_counts_as_dead(self):
+        beat = {"pid": os.getpid(), "pid_started": "1", "at": 1000, "state": "working"}
+        self.assertEqual(self.classify(beat, 1001), "dead")
+
+    def test_identify_from_env_and_cache(self):
+        with mock.patch.dict(os.environ, {"FACTORY_SESSION": "ctl"}, clear=False):
+            self.assertEqual(state.identify(self.cfg, "s1"), state.Identity("ctl", "control"))
+        # cached: env no longer needed
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(state.identify(self.cfg, "s1"), state.Identity("ctl", "control"))
+            self.assertIsNone(state.identify(self.cfg, "s2"))
+            self.assertEqual((self.cfg.ids_dir / "s2").read_text().strip(), "-")
+
+    def test_identify_from_tmux_prefix(self):
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(state, "_tmux_session_name", return_value="claude-w9"):
+            self.assertEqual(state.identify(self.cfg, None), state.Identity("w9", "worker"))
+        with mock.patch.dict(os.environ, {}, clear=True), \
+             mock.patch.object(state, "_tmux_session_name", return_value="other"):
+            self.assertIsNone(state.identify(self.cfg, None))
+
+
+class AskTests(Tmp):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(state, "_tmux_sessions", return_value={"a", "b"})
+        p.start(); self.addCleanup(p.stop)
+
+    def write_status(self, name, ask):
+        (self.root / "status" / f"{name}.md").write_text(f"session: {name}\nphase: x\nask: {ask}\n")
+
+    def test_asks_answers_and_inbox(self):
+        self.write_status("a", "none (items in the report)")
+        self.write_status("b", "D8: refuse or warn? recommend refuse")
+        sess = state.sessions(self.cfg, screens=False)
+        asks = state.open_asks(self.cfg, sess)
+        self.assertEqual([a["session"] for a in asks], ["b"])
+        self.assertFalse(asks[0]["answered"])
+
+        state.write_answer(self.cfg, asks[0], "refuse", now=time.time())
+        state.write_answer(self.cfg, asks[0], "refuse, and file a finding")  # replaces, not doubles
+        self.assertEqual(len(state.answers(self.cfg)), 1)
+        self.assertTrue(state.open_asks(self.cfg, sess)[0]["answered"])
+
+        box = state.inbox(self.cfg, mark_seen=True)
+        self.assertEqual([a["answer"] for a in box], ["refuse, and file a finding"])
+        self.assertEqual(state.inbox(self.cfg), [])
+        self.assertTrue(any(d["source"] == "answer" for d in state.decisions(self.cfg)))
+
+    def test_finished_sessions_raise_no_asks(self):
+        self.write_status("gone", "still asking?")  # not in tmux, no heartbeat
+        self.write_status("b", "live question")
+        asks = state.open_asks(self.cfg, state.sessions(self.cfg, screens=False))
+        self.assertEqual([a["session"] for a in asks], ["b"])
+        # a session whose heartbeat says it ended raises none either
+        state.write_json(self.cfg.beats_dir / "b.json", {"state": "ended", "at": time.time()})
+        self.assertEqual(state.open_asks(self.cfg, state.sessions(self.cfg, screens=False)), [])
+
+    def test_seen_answer_closes_a_structured_ask(self):
+        ask = {"id": "q1", "session": "w", "question": "Q?"}
+        state.write_json(self.cfg.asks_dir / "q1.json", ask)
+        state.write_answer(self.cfg, ask, "yes")
+        self.assertTrue(state.open_asks(self.cfg, [])[0]["answered"])
+        state.inbox(self.cfg, mark_seen=True)
+        self.assertEqual(state.open_asks(self.cfg, []), [])
+
+    def test_structured_ask_is_idempotent(self):
+        from factory import cli
+        args = ["--config", str(self.cfg_path), "ask", "--session", "w", "--question", "Q?",
+                "--option", "a", "--option", "b", "--recommendation", "a", "--impact", "small"]
+        with mock.patch("sys.stdout", io.StringIO()):
+            cli.main(args); cli.main(args)
+        asks = state.open_asks(self.cfg, [])
+        self.assertEqual(len(asks), 1)
+        self.assertEqual(asks[0]["options"], ["a", "b"])
+
+    def test_decisions_newest_first_from_several_files(self):
+        (self.root / "DECISIONS.md").write_text(
+            "# Decisions\n- 2026-12-01 10:00 first\n  continued\n- 2026-12-03 09:00 third\n")
+        ds = state.decisions(self.cfg)
+        self.assertEqual([d["text"] for d in ds], ["third", "first continued"])
+
+
+class PlanTests(Tmp):
+    def test_sections_and_items(self):
+        p = self.root / "plans" / "p.md"
+        p.write_text(textwrap.dedent("""\
+            ---
+            type: plan
+            status: active
+            updated: 2026-12-12
+            repos:
+              - composite
+              - forge
+            ---
+            # A plan
+
+            ## 1. First DONE
+            - [ ] stale box
+            ## 2. Second
+            - [x] a
+            - [ ] b
+              - [x] nested counts too
+            ## Items
+            | id | unit | depends-on | tier | status |
+            |---|---|---|---|---|
+            | a | composite | - | small | done |
+            | b | forge | a | mechanism | todo |
+            | c | forge | a, b | small | todo |
+
+            ## Log
+            - 2026-12-12: active → active (S5 sprint 1 landed)
+            - 2026-12-11: created
+            """))
+        plan = plans.parse(p)
+        self.assertEqual(plan.repos, ["composite", "forge"])
+        self.assertEqual([(s.key, s.done, s.ticked, s.total) for s in plan.sections],
+                         [("1", True, 0, 1), ("2", False, 2, 3)])
+        self.assertEqual({i.id: i.ready for i in plan.items}, {"a": False, "b": True, "c": False})
+        self.assertAlmostEqual(plan.fraction, 1 / 3)  # items win over sections
+        self.assertEqual(plan.log, [{"at": "2026-12-12", "text": "S5 sprint 1 landed"},
+                                    {"at": "2026-12-11", "text": "created"}])
+        self.assertEqual([x.slug for x in plans.load(self.root / "plans", ["active"])], ["p"])
+        self.assertEqual(plans.load(self.root / "plans", ["complete"]), [])
+
+    def test_plan_with_nothing_to_measure(self):
+        p = self.root / "plans" / "q.md"
+        p.write_text("---\nstatus: active\n---\n# Q\n\n## Goal\ntext\n")
+        self.assertIsNone(plans.parse(p).fraction)
+
+
+class GuardTests(Tmp):
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, str(TOOLS / "hooks"))
+        import factory_guard
+        self.check = factory_guard.check
+        self.worker = state.Identity("w", "worker")
+        self.control = state.Identity("ctl", "control")
+
+    def test_blocks(self):
+        for cmd in ['pkill -f "pytest --cov"', "pkill -9 -f make", "killall python",
+                    "rm -rf $(cat list.txt)"]:
+            self.assertIsNotNone(self.check(self.cfg, self.control, cmd), cmd)
+        for cmd in ["git push origin main", "gh pr merge 12", "gh pr create --fill", "git tag v1"]:
+            self.assertIsNotNone(self.check(self.cfg, self.worker, cmd), cmd)
+            self.assertIsNone(self.check(self.cfg, self.control, cmd), cmd)
+
+    def test_allows(self):
+        for cmd in ["kill 1234", "pkill -u me sleep", "git tag -l", "git tag --list 'v*'", "git tag",
+                    "git log --oneline", "rm -rf /tmp/x", 'rm -rf "${D:?}"', "gh pr view 12",
+                    "echo pushing; git status"]:
+            self.assertIsNone(self.check(self.cfg, self.worker, cmd), cmd)
+
+    def test_hook_end_to_end(self):
+        hook = TOOLS / "hooks" / "factory_guard.py"
+        env = {**os.environ, "FACTORY_CONFIG": str(self.cfg_path), "FACTORY_SESSION": "w"}
+        env.pop("TMUX", None)
+        ev = {"session_id": "x1", "tool_name": "Bash", "tool_input": {"command": "git push"}}
+        out = subprocess.run([sys.executable, str(hook)], input=json.dumps(ev), env=env,
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual(out.returncode, 0)
+        self.assertEqual(json.loads(out.stdout)["hookSpecificOutput"]["permissionDecision"], "deny")
+        ev["tool_input"]["command"] = "git status"
+        out = subprocess.run([sys.executable, str(hook)], input=json.dumps(ev), env=env,
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual((out.returncode, out.stdout), (0, ""))
+
+    def test_guard_fails_open_without_config(self):
+        hook = TOOLS / "hooks" / "factory_guard.py"
+        env = {**os.environ, "FACTORY_CONFIG": str(self.root / "missing.toml"), "FACTORY_SESSION": "w"}
+        ev = {"session_id": "x", "tool_name": "Bash", "tool_input": {"command": "pkill -f x"}}
+        out = subprocess.run([sys.executable, str(hook)], input=json.dumps(ev), env=env,
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual((out.returncode, out.stdout), (0, ""))
+
+    def test_heartbeat_hook_is_silent_and_writes(self):
+        hook = TOOLS / "hooks" / "factory_heartbeat.py"
+        env = {**os.environ, "FACTORY_CONFIG": str(self.cfg_path), "FACTORY_SESSION": "hb"}
+        ev = {"hook_event_name": "PreToolUse", "session_id": "h1", "tool_name": "Bash",
+              "tool_input": {"command": "sleep 1"}}
+        out = subprocess.run([sys.executable, str(hook)], input=json.dumps(ev), env=env,
+                             capture_output=True, text=True, timeout=20)
+        self.assertEqual((out.returncode, out.stdout, out.stderr), (0, "", ""))
+        beat = json.loads((self.cfg.beats_dir / "hb.json").read_text())
+        self.assertEqual((beat["state"], beat["tool"]), ("in-tool", "Bash: sleep 1"))
+        # a session that is not a factory session writes nothing
+        env.pop("FACTORY_SESSION"); env.pop("TMUX", None)
+        ev["session_id"] = "other"
+        subprocess.run([sys.executable, str(hook)], input=json.dumps(ev), env=env, text=True, timeout=20)
+        self.assertEqual(sorted(p.name for p in self.cfg.beats_dir.iterdir()), ["hb.json"])
+
+
+class ServerTests(Tmp):
+    def setUp(self):
+        super().setUp()
+        from factory.server import make_handler
+        from http.server import ThreadingHTTPServer
+        (self.root / "status" / "b.md").write_text("session: b\nask: which way?\n")
+        p = mock.patch.object(state, "_tmux_sessions", return_value={"b"})
+        p.start(); self.addCleanup(p.stop)
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.cfg))
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def tearDown(self):
+        self.httpd.shutdown(); self.httpd.server_close()
+        super().tearDown()
+
+    def post(self, body, origin=None):
+        req = urllib.request.Request(self.base + "/api/answer", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json", **({"Origin": origin} if origin else {})})
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def test_page_state_and_answer(self):
+        with urllib.request.urlopen(self.base + "/", timeout=10) as r:
+            self.assertIn(b"Decisions needed", r.read())
+        with urllib.request.urlopen(self.base + "/api/state", timeout=10) as r:
+            snap = json.loads(r.read())
+        ask = snap["asks"][0]
+        self.assertEqual(self.post({"id": ask["id"], "answer": "left"}, origin="http://evil.example"), 403)
+        self.assertEqual(self.post({"id": "nope", "answer": "x"}), 404)
+        self.assertEqual(self.post({"id": ask["id"], "answer": "  "}), 400)
+        self.assertEqual(self.post({"id": ask["id"], "answer": "left"}, origin=self.base), 200)
+        self.assertEqual([a["answer"] for a in state.inbox(self.cfg)], ["left"])
+
+
+if __name__ == "__main__":
+    unittest.main()

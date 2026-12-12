@@ -1,0 +1,454 @@
+"""Factory state on disk: who the session is, its heartbeat, its status, decisions and answers.
+
+Two writers, never the same file:
+- the session (the model) rewrites `<status_dir>/<name>.md` with "key: value" lines;
+- the hooks write `<state_dir>/beats/<name>.json`, so liveness never depends on the model remembering.
+
+Everything here is a read or an atomic rewrite, so any step can be repeated safely.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import subprocess
+import tempfile
+import time
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+from .config import Config
+
+# ---------------------------------------------------------------- files
+
+
+def write_json(path: Path, data: dict) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    with os.fdopen(fd, "w") as f:
+        json.dump(data, f, indent=1)
+    os.replace(tmp, path)
+
+
+def read_json(path: Path) -> dict | None:
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------- identity
+
+
+@dataclass
+class Identity:
+    name: str
+    role: str  # "worker" or "control"
+
+
+def _tmux_session_name() -> str | None:
+    if not os.environ.get("TMUX"):
+        return None
+    cmd = ["tmux", "display-message", "-p"]
+    if os.environ.get("TMUX_PANE"):
+        cmd += ["-t", os.environ["TMUX_PANE"]]
+    try:
+        out = subprocess.run(cmd + ["#S"], capture_output=True, text=True, timeout=2)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return out.stdout.strip() or None
+
+
+def identify(cfg: Config, session_id: str | None) -> Identity | None:
+    """The factory session this process belongs to, or None for any other session.
+
+    `$FACTORY_SESSION` names it; otherwise a tmux session called `<tmux_prefix><name>`.
+    The answer is cached per Claude session id, so tmux is asked once per session.
+    """
+    cache = cfg.ids_dir / session_id if session_id else None
+    if cache is not None:
+        try:
+            line = cache.read_text().strip()
+            if line == "-":
+                return None
+            name, role = line.split("\t")
+            return Identity(name, role)
+        except (OSError, ValueError):
+            pass
+
+    name = os.environ.get("FACTORY_SESSION")
+    if not name:
+        tmux = _tmux_session_name()
+        if tmux and tmux.startswith(cfg.tmux_prefix):
+            name = tmux[len(cfg.tmux_prefix):]
+    ident = None
+    if name:
+        role = os.environ.get("FACTORY_ROLE") or (
+            "control" if name in cfg.control_sessions else "worker"
+        )
+        ident = Identity(name, role)
+
+    if cache is not None:
+        try:
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(f"{ident.name}\t{ident.role}\n" if ident else "-\n")
+        except OSError:
+            pass
+    return ident
+
+
+# ---------------------------------------------------------------- processes
+
+
+def _stat(pid: int) -> list[str] | None:
+    try:
+        raw = Path(f"/proc/{pid}/stat").read_text()
+    except OSError:
+        return None
+    # comm may contain spaces; it is wrapped in the last parentheses.
+    head, _, tail = raw.rpartition(")")
+    return [head.split("(", 1)[1]] + tail.split()
+
+
+def claude_pid(start: int | None = None) -> tuple[int | None, str | None]:
+    """Walk up from `start` (default: our parent) to the Claude Code process.
+
+    Returns its pid and start time, so a reader can tell a live process from a reused pid.
+    """
+    pid = start or os.getppid()
+    for _ in range(8):
+        st = _stat(pid)
+        if st is None:
+            return None, None
+        comm = st[0]
+        try:
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
+        except OSError:
+            cmdline = ""
+        if comm == "claude" or re.search(r"(^|/)claude(\s|$)", cmdline):
+            return pid, st[20]  # field 22 of /proc/pid/stat: start time
+        ppid = int(st[2])
+        if ppid <= 1:
+            return None, None
+        pid = ppid
+    return None, None
+
+
+def pid_alive(pid: int | None, started: str | None) -> bool | None:
+    if not pid:
+        return None
+    st = _stat(pid)
+    if st is None:
+        return False
+    return started is None or st[20] == started
+
+
+# ---------------------------------------------------------------- heartbeat
+
+EVENT_STATE = {
+    "SessionStart": "idle",
+    "UserPromptSubmit": "working",
+    "PreToolUse": "in-tool",
+    "PostToolUse": "working",
+    "Stop": "idle",
+    "SubagentStop": "working",
+    "Notification": "needs-input",
+    "SessionEnd": "ended",
+}
+
+
+def _tool_summary(tool: str | None, tool_input: dict | None) -> str | None:
+    if not tool:
+        return None
+    detail = ""
+    if isinstance(tool_input, dict):
+        for key in ("command", "description", "file_path", "pattern", "prompt"):
+            if tool_input.get(key):
+                detail = str(tool_input[key]).splitlines()[0]
+                break
+    return f"{tool}: {detail[:160]}" if detail else tool
+
+
+def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = None) -> dict:
+    """Fold one hook event into the session's beat file and return it."""
+    now = time.time() if now is None else now
+    path = cfg.beats_dir / f"{ident.name}.json"
+    beat = read_json(path) or {}
+    name = event.get("hook_event_name", "")
+    state = EVENT_STATE.get(name, beat.get("state", "working"))
+
+    if beat.get("session_id") != event.get("session_id") or not beat.get("pid"):
+        pid, started = claude_pid()
+        beat.update(pid=pid, pid_started=started)
+
+    beat.update(
+        session=ident.name,
+        role=ident.role,
+        session_id=event.get("session_id"),
+        transcript=event.get("transcript_path"),
+        cwd=event.get("cwd"),
+        event=name,
+        state=state,
+        at=now,
+    )
+    if name == "PreToolUse":
+        beat["tool"] = _tool_summary(event.get("tool_name"), event.get("tool_input"))
+        beat["tool_started"] = now
+    elif name in ("PostToolUse", "Stop", "SessionEnd", "UserPromptSubmit"):
+        beat["tool"] = None
+        beat["tool_started"] = None
+    if name == "Notification":
+        beat["message"] = event.get("message")
+    elif name in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
+        beat["message"] = None
+    if name == "SessionEnd":
+        beat["end_reason"] = event.get("reason")
+    write_json(path, beat)
+    return beat
+
+
+# ---------------------------------------------------------------- status files
+
+_FIELD = re.compile(r"([a-z][a-z ]{0,24}):\s")
+
+
+def parse_status(text: str) -> dict[str, str]:
+    """Parse "key: value" lines; one line may hold several fields split by 2+ spaces."""
+    out: dict[str, str] = {}
+    last = None
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        parts = re.split(r"\s{2,}(?=[a-z][a-z ]{0,24}:\s)", line.strip())
+        m0 = _FIELD.match(parts[0])
+        if not m0 and last:  # a continuation line
+            out[last] += " " + line.strip()
+            continue
+        for part in parts:
+            m = _FIELD.match(part)
+            if m:
+                last = m.group(1).strip()
+                out[last] = part[m.end():].strip()
+    return out
+
+
+def _tmux_sessions(prefix: str) -> set[str]:
+    try:
+        out = subprocess.run(
+            ["tmux", "list-sessions", "-F", "#S"], capture_output=True, text=True, timeout=3
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return set()
+    return {s[len(prefix):] for s in out.stdout.split() if s.startswith(prefix)}
+
+
+def _screen_tail(prefix: str, name: str, lines: int = 40) -> str:
+    try:
+        out = subprocess.run(
+            ["tmux", "capture-pane", "-p", "-t", f"{prefix}{name}", "-S", f"-{lines}"],
+            capture_output=True, text=True, timeout=3,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ""
+    return out.stdout
+
+
+@dataclass
+class Session:
+    name: str
+    status: dict[str, str] = field(default_factory=dict)
+    status_mtime: float | None = None
+    beat: dict | None = None
+    source: str = ""
+    in_tmux: bool = False
+    liveness: str = "unknown"
+    detail: str = ""
+
+
+def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: float) -> tuple[str, str]:
+    """Classify a session: ok states first, then the ones control must look at."""
+    for pat in cfg.screen_patterns:
+        if pat and pat in screen:
+            return "blocked", f"screen shows {pat!r}"
+    if beat is None:
+        return ("no heartbeat", "running in tmux; hooks not reporting") if in_tmux else ("not running", "")
+    state = beat.get("state")
+    if state == "ended":
+        return "ended", beat.get("end_reason") or ""
+    alive = pid_alive(beat.get("pid"), beat.get("pid_started"))
+    if alive is False:
+        return "dead", f"process {beat.get('pid')} is gone; last event {beat.get('event')}"
+    age = (now - beat.get("at", now)) / 60
+    if state == "needs-input":
+        return "needs input", beat.get("message") or ""
+    if state == "in-tool":
+        ran = (now - (beat.get("tool_started") or now)) / 60
+        if ran > cfg.tool_budget_minutes:
+            return "long tool", f"{beat.get('tool')} for {ran:.0f} min"
+        return "in tool", f"{beat.get('tool')} for {ran:.0f} min"
+    if state == "working" and age > cfg.stale_minutes:
+        return "stale", f"no event for {age:.0f} min"
+    if state == "idle":
+        return "idle", f"for {age:.0f} min"
+    return "working", f"last event {age:.0f} min ago"
+
+
+# States control must look at. "no heartbeat" is left out: until the hooks are registered it is
+# every session's state; it shows as a warning, not an alarm.
+ATTENTION = {"blocked", "dead", "long tool", "stale", "needs input"}
+
+
+def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> list[Session]:
+    now = time.time() if now is None else now
+    found: dict[str, Session] = {}
+    for d in cfg.status_dirs:
+        for p in d.glob("*.md") if d.is_dir() else []:
+            try:
+                mtime = p.stat().st_mtime
+                s = found.setdefault(p.stem, Session(p.stem))
+                if s.status_mtime and s.status_mtime >= mtime:
+                    continue  # the same name in two folders: the newer file wins
+                s.status = parse_status(p.read_text())
+                s.status_mtime = mtime
+                s.source = d.parent.name if d.name == "status" else d.name
+            except OSError:
+                pass
+    if cfg.beats_dir.is_dir():
+        for p in cfg.beats_dir.glob("*.json"):
+            found.setdefault(p.stem, Session(p.stem)).beat = read_json(p)
+    live = _tmux_sessions(cfg.tmux_prefix)
+    for name in live:
+        found.setdefault(name, Session(name)).in_tmux = True
+    for s in found.values():
+        screen = _screen_tail(cfg.tmux_prefix, s.name) if (screens and s.in_tmux) else ""
+        s.liveness, s.detail = liveness(cfg, s.beat, s.in_tmux, screen, now)
+    return sorted(found.values(), key=lambda s: -(s.status_mtime or (s.beat or {}).get("at") or 0))
+
+
+def is_running(s: Session) -> bool:
+    """The session's process is (as far as we can tell) still there."""
+    if s.beat is not None:
+        return s.liveness not in ("ended", "dead", "not running")
+    return s.in_tmux
+
+
+def is_current(s: Session, now: float, days: float = 2) -> bool:
+    """Live, or touched recently: what a status view shows by default."""
+    if s.in_tmux or s.liveness in ATTENTION:
+        return True
+    latest = max(s.status_mtime or 0, (s.beat or {}).get("at") or 0)
+    return now - latest < days * 86400
+
+
+# ---------------------------------------------------------------- decisions
+
+_DECISION = re.compile(r"^- (\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)\s+(.*)")
+
+
+def decisions(cfg: Config, limit: int = 50) -> list[dict]:
+    """Rulings, newest first. One per "- <date> <text>" line in the decisions file."""
+    out: list[dict] = []
+    for f in cfg.decisions:
+        if not f.is_file():
+            continue
+        label = f.parent.name
+        last = None
+        for line in f.read_text().splitlines():
+            m = _DECISION.match(line)
+            if m:
+                last = {"at": m.group(1), "text": m.group(2), "source": label}
+                out.append(last)
+            elif line.startswith("  ") and last:
+                last["text"] += " " + line.strip()
+            else:
+                last = None
+    for a in answers(cfg):
+        out.append({
+            "at": datetime.fromtimestamp(a["at"]).strftime("%Y-%m-%d %H:%M"),
+            "text": f"Owner answered {a['session']}: {a['answer']} (asked: {a['ask']})",
+            "source": "answer",
+        })
+    out.sort(key=lambda d: d["at"], reverse=True)
+    return out[:limit]
+
+
+# ---------------------------------------------------------------- asks and answers
+
+
+def ask_id(session: str, ask: str) -> str:
+    return hashlib.sha1(f"{session}\n{ask}".encode()).hexdigest()[:12]
+
+
+def answers(cfg: Config) -> list[dict]:
+    if not cfg.answers_dir.is_dir():
+        return []
+    out = [read_json(p) for p in sorted(cfg.answers_dir.glob("*.json"))]
+    return [a for a in out if a]
+
+
+_NO_ASK = re.compile(r"^(none|no|n/a|-)\b", re.I)
+
+
+def open_asks(cfg: Config, sess: list[Session], now: float | None = None) -> list[dict]:
+    """Decisions needed: the `ask:` field of each current session, plus structured asks in asks_dir."""
+    now = time.time() if now is None else now
+    answered = {a["id"] for a in answers(cfg)}
+    out = []
+    seen = {a["id"] for a in answers(cfg) if a.get("seen")}
+    for s in sess:
+        # A finished session's ask is history: control ruled on it or the session moved on.
+        if not is_running(s):
+            continue
+        text = s.status.get("ask", "").strip()
+        if text and not _NO_ASK.match(text):
+            i = ask_id(s.name, text)
+            out.append({
+                "id": i, "session": s.name, "question": text, "options": [],
+                "recommendation": "", "impact": "", "answered": i in answered,
+            })
+    if cfg.asks_dir.is_dir():
+        for p in sorted(cfg.asks_dir.glob("*.json")):
+            a = read_json(p)
+            if not a or a.get("closed") or a.get("id", p.stem) in seen:
+                continue
+            out.append({
+                "id": a.get("id", p.stem), "session": a.get("session", ""),
+                "question": a.get("question", ""), "options": a.get("options", []),
+                "recommendation": a.get("recommendation", ""), "impact": a.get("impact", ""),
+                "answered": a.get("id", p.stem) in answered,
+            })
+    return out
+
+
+def write_answer(cfg: Config, ask: dict, answer: str, now: float | None = None) -> dict:
+    """Record the owner's answer. Re-answering the same ask replaces the earlier answer."""
+    now = time.time() if now is None else now
+    rec = {
+        "id": ask["id"], "session": ask["session"], "ask": ask["question"],
+        "answer": answer.strip(), "at": now, "seen": False,
+    }
+    write_json(cfg.answers_dir / f"{ask['id']}.json", rec)
+    return rec
+
+
+def inbox(cfg: Config, mark_seen: bool = False) -> list[dict]:
+    """Answers control has not picked up yet."""
+    out = []
+    for p in sorted(cfg.answers_dir.glob("*.json")) if cfg.answers_dir.is_dir() else []:
+        a = read_json(p)
+        if a and not a.get("seen"):
+            out.append(a)
+            if mark_seen:
+                a["seen"] = True
+                write_json(p, a)
+    return out
+
+
+def session_dict(s: Session) -> dict:
+    d = asdict(s)
+    if s.beat:
+        d["beat"] = {k: v for k, v in s.beat.items() if k not in ("pid_started",)}
+    return d
