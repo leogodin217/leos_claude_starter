@@ -315,8 +315,14 @@ def _step_detail(work: Path, step: str) -> str:
         text = (work / name).read_text() if name else ""
     except OSError:
         return ""
-    bad = [l for l in text.splitlines() if re.search(r"exit=[1-9]", l)]
-    return "\n".join(bad[:10] + ["--"] + text.splitlines()[-10:])
+    # each failing "<name>: exit=N" line with the indented lines under it (what it found)
+    out, keep = [], False
+    for line in text.splitlines():
+        if line[:1] not in (" ", "\t"):
+            keep = bool(re.search(r"exit=[1-9]", line))
+        if keep:
+            out.append(line)
+    return "\n".join(out[:40]) if out else "\n".join(text.splitlines()[-10:])
 
 
 def read_peaks(c: Ctx) -> Result:

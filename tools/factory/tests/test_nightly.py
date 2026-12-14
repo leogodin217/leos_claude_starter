@@ -285,12 +285,16 @@ class ReaderTests(Project):
         (work / "x-every").mkdir(parents=True)
         (work / "SUMMARY.txt").write_text("# real_emit ...\n1 corrupt: exit=0\n2 checks every: exit=1\n# status=1\n")
         (work / "checks-every.log").write_text(
-            "visibility: exit=1\n  visibility: 65744 defects x 6 modes, 3 MISSING/UNCLASSIFIED, 0 MISDECLARED\n")
+            "visibility: exit=1\n  visibility: 65744 defects x 6 modes, 3 MISSING/UNCLASSIFIED, 0 MISDECLARED\n"
+            "orphan_keys: exit=0\n  orphan_keys: OK=15 BAD=0\n")
         (work / "x-every" / "runs.tsv").write_text("source\t0\t634944\t0:02.88\talways [madvise] never\n")
         res = nightly.read_real_emit(self.ctx({"work": "{out}/work", "world": "nhs"}, exit=1, reader="real-emit"))
         self.assertEqual([o.subject for o in res.observations], ["2 checks every", "MISSING every"])
         self.assertTrue(all(o.severity == SEVERE for o in res.observations))
         self.assertIn("3 MISSING", res.observations[1].detail)
+        self.assertEqual(res.observations[0].detail.splitlines(),
+                         ["visibility: exit=1", "  visibility: 65744 defects x 6 modes, 3 MISSING/UNCLASSIFIED, 0 MISDECLARED"],
+                         "the failing checker's block, not the passing one's")
         self.assertEqual(res.exports[0]["config"], "every/source")
         self.assertEqual(res.exports[0]["thp"], "madvise")
         self.assertAlmostEqual(res.exports[0]["wall_s"], 2.88)
