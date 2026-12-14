@@ -221,6 +221,13 @@ class NightTests(Project):
         rec, _ = self.run_night(2, hour=15, only="alpha:suite")  # by hand: a second run that day
         self.assertEqual(rec["night"], "2026-12-02-2")
 
+    def test_the_night_pauses_between_checks_for_waiting_sessions(self):
+        self.cfg.nightly.yield_s = 7
+        self.cfg.nightly.checks = self.cfg.nightly.checks[:2]
+        pauses = []
+        nightly.Night(self.cfg, now=datetime(2026, 12, 1, 2, 0), out=lambda *_: None, sleep=pauses.append).run()
+        self.assertEqual(pauses, [7], "one pause between two checks, none before the first")
+
     def test_a_second_night_is_refused_while_one_runs(self):
         import fcntl
         self.store.mkdir(parents=True)
