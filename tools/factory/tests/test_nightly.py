@@ -14,6 +14,7 @@ import unittest
 from contextlib import redirect_stdout
 from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
 from factory import cli, config, nightly, signals, timing
 from factory.signals import SEVERE, WARN
@@ -305,6 +306,9 @@ class ReaderTests(Project):
         (records / "w-a.json").write_text(json.dumps(rec("w", "a.yaml")))
         (records / "w-new.json").write_text(json.dumps(rec("w", "new.yaml")))
         opts = {"records": "{out}/records", "kit": str(kit), "seed": str(seed)}
+        dwb = mock.patch.object(sys, "dont_write_bytecode", False)  # as an ordinary run has it
+        dwb.start()
+        self.addCleanup(dwb.stop)
         res = nightly.read_clean_identity(self.ctx(opts, reader="clean-identity",
                                                    log="v/b.yaml: kit exit 124\n", exit=1))
         subjects = {o.subject: o for o in res.observations}
