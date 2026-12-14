@@ -33,6 +33,55 @@ class GuardRule:
     roles: list[str]  # "worker", "control"; empty means every factory session
 
 
+READERS = ("pytest", "clean-identity", "real-emit", "peaks")
+"""How the nightly runner reads a check's output (factory/nightly.py)."""
+
+
+@dataclass
+class NightlyRepo:
+    name: str
+    path: Path   # the main checkout; the nightly worktree is <worktrees>/nightly-<name>
+    sync: str    # shell command run in the nightly worktree after the reset
+
+
+@dataclass
+class NightlyCheck:
+    repo: str
+    name: str
+    reader: str
+    command: str          # bash; {tree} the nightly worktree, {out} the check's output dir
+    timeout_min: float
+    options: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def key(self) -> str:
+        return f"{self.repo}:{self.name}"
+
+
+@dataclass
+class Nightly:
+    store: Path
+    worktrees: Path
+    gate: Path
+    at: str                 # "HH:MM": the timer's hour and the window's start
+    latest_start: str       # a scheduled start after this is skipped
+    keep_nights: int
+    window: int             # rolling median over this many earlier points
+    min_points: int
+    drift_pct: float
+    persist: int
+    large_pct: float
+    floor_wall_s: float
+    floor_peak_mb: float
+    coverage_drop_pt: float
+    yield_s: float          # pause between checks, so a session waiting on the gate goes first
+    repos: list[NightlyRepo]
+    checks: list[NightlyCheck]
+
+    def repo(self, name: str) -> NightlyRepo:
+        return next(r for r in self.repos if r.name == name)
+
+
 @dataclass
 class Config:
     name: str
@@ -49,6 +98,8 @@ class Config:
     tool_budget_minutes: float
     screen_patterns: list[str]
     guard: list[GuardRule] = field(default_factory=list)
+    timing_log: Path | None = None
+    nightly: Nightly | None = None
 
     @property
     def beats_dir(self) -> Path:
@@ -142,6 +193,8 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
     ]
 
     return Config(
+        timing_log=_path(raw.get("timing", {}).get("log"), base) or state_dir / "timing.jsonl",
+        nightly=_nightly(raw.get("nightly"), base, path),
         name=name,
         path=path,
         state_dir=state_dir,
@@ -156,4 +209,64 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
         tool_budget_minutes=float(live.get("tool_budget_minutes", 45)),
         screen_patterns=list(live.get("screen_patterns", ["Please run /login"])),
         guard=guard,
+    )
+
+
+def _hhmm(value: str, what: str, path: Path) -> str:
+    try:
+        h, m = (int(x) for x in value.split(":"))
+        if not (0 <= h < 24 and 0 <= m < 60):
+            raise ValueError
+    except (ValueError, AttributeError):
+        raise ConfigError(f"{path}: nightly.{what} must be HH:MM, not {value!r}") from None
+    return f"{h:02d}:{m:02d}"
+
+
+def _nightly(raw: dict | None, base: Path, path: Path) -> Nightly | None:
+    if not raw:
+        return None
+    repos = [
+        NightlyRepo(name=r["name"], path=_path(r["path"], base), sync=r.get("sync", ""))
+        for r in raw.get("repos", [])
+    ]
+    names = {r.name for r in repos}
+    checks = []
+    for c in raw.get("checks", []):
+        try:
+            check = NightlyCheck(
+                repo=c["repo"], name=c["name"], reader=c["reader"], command=c["command"],
+                timeout_min=float(c["timeout_min"]),
+                options={k: str(v) for k, v in c.get("options", {}).items()},
+            )
+        except KeyError as exc:
+            raise ConfigError(f"{path}: a nightly check lacks {exc.args[0]!r}") from None
+        if check.repo not in names:
+            raise ConfigError(f"{path}: nightly check {check.key} names no [[nightly.repos]] entry")
+        if check.reader not in READERS:
+            raise ConfigError(f"{path}: nightly check {check.key}: reader {check.reader!r} is not one of {', '.join(READERS)}")
+        checks.append(check)
+    keys = [c.key for c in checks]
+    if len(set(keys)) != len(keys):
+        raise ConfigError(f"{path}: two nightly checks share a repo:name")
+    try:
+        store = _path(raw["store"], base)
+        worktrees = _path(raw["worktrees"], base)
+        gate = _path(raw["gate"], base)
+    except KeyError as exc:
+        raise ConfigError(f"{path}: nightly lacks {exc.args[0]!r}") from None
+    return Nightly(
+        store=store, worktrees=worktrees, gate=gate,
+        at=_hhmm(raw.get("at", "02:00"), "at", path),
+        latest_start=_hhmm(raw.get("latest_start", "05:00"), "latest_start", path),
+        keep_nights=int(raw.get("keep_nights", 3)),
+        window=int(raw.get("window", 7)),
+        min_points=int(raw.get("min_points", 3)),
+        drift_pct=float(raw.get("drift_pct", 20)),
+        persist=int(raw.get("persist", 3)),
+        large_pct=float(raw.get("large_pct", 50)),
+        floor_wall_s=float(raw.get("floor_wall_s", 2)),
+        floor_peak_mb=float(raw.get("floor_peak_mb", 64)),
+        coverage_drop_pt=float(raw.get("coverage_drop_pt", 0.5)),
+        yield_s=float(raw.get("yield_s", 30)),
+        repos=repos, checks=checks,
     )

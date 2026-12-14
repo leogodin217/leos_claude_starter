@@ -107,6 +107,10 @@
   .problems b { color: var(--bad); }
   .problems li { margin: 2px 0; overflow-wrap: anywhere; }
   .l-background { color: var(--ok); }
+  .l-severe, .l-fail { color: var(--bad); }
+  .l-warn, .l-skipped { color: var(--warn); }
+  .l-pass { color: var(--ok); }
+  .l-watched, .l-promoted, .l-dismissed, .l-running { color: var(--idle); }
 </style>
 </head>
 <body>
@@ -120,6 +124,7 @@
 <main>
   <div class="col">
     <section aria-labelledby="h-asks"><h2 id="h-asks">Decisions needed <span class="count" id="n-asks"></span></h2><div id="asks"></div></section>
+    <section aria-labelledby="h-night" id="night-sec" hidden><h2 id="h-night">Nightly <span class="count" id="n-night"></span></h2><div id="nightly"></div></section>
     <section aria-labelledby="h-plans"><h2 id="h-plans">Progress</h2><div id="plans"></div></section>
   </div>
   <div class="col">
@@ -217,6 +222,25 @@ function renderDecisions(list) {
   }).join("");
 }
 
+function renderNightly(n) {
+  const gib = kb => kb ? `${(kb / 1048576).toFixed(1)} GiB` : "";
+  const l = n.last;
+  let head = `<p class="empty">No night has run yet.</p>`;
+  if (l && l.status === "skipped") head = `<div class="kv"><span class="badge l-skipped">skipped</span> ${esc(l.night)}: ${esc(l.reason || "")}</div>`;
+  else if (l) {
+    const mins = l.end ? `${Math.round((l.end - l.start) / 60)} min` : "running";
+    head = `<div class="kv"><span class="badge ${cls(l.status || "running")}">${esc(l.status || "running")}</span>
+      <b>${esc(l.night)}</b>: ${l.passed}/${l.checks} checks exit 0, ${mins}${l.max_peak_kb ? `, max peak ${gib(l.max_peak_kb)} (THP ${esc(l.thp)})` : ""}
+      ${l.failed.length ? `<br>failed: ${esc(l.failed.join(", "))}` : ""}</div>`;
+  }
+  const rows = n.signals.slice(0, 8).map(x => `<div class="sess">
+      <div><span class="badge ${cls(x.severity)}">${esc(x.severity)}</span>${x.state !== "open" ? ` <span class="badge ${cls(x.state)}">${esc(x.state)}</span>` : ""}</div>
+      <div><div class="name">${esc(x.key.repo)}/${esc(x.key.check)}</div><div class="kv">${esc(x.title)}</div>
+        <div class="kv">${x.nights} night${x.nights === 1 ? "" : "s"}, since ${esc(x.first_night)} · ${esc(x.id.slice(-8))}</div></div></div>`).join("");
+  const more = n.signals.length > 8 ? `<p class="empty">… and ${n.signals.length - 8} more (python3 -m factory signals)</p>` : "";
+  return head + rows + more;
+}
+
 function render() {
   const s = snap;
   document.getElementById("title").textContent = `Factory · ${s.project}`;
@@ -235,6 +259,11 @@ function render() {
   pb.hidden = !s.problems.length;
   pb.innerHTML = s.problems.length ? `<b>The factory is partly blind or unguarded</b><ul>${s.problems.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
   document.getElementById("plans").innerHTML = renderPlans(s.plans);
+  document.getElementById("night-sec").hidden = !s.nightly;
+  if (s.nightly) {
+    document.getElementById("nightly").innerHTML = renderNightly(s.nightly);
+    document.getElementById("n-night").textContent = s.nightly.untriaged ? `${s.nightly.untriaged} untriaged` : "";
+  }
   document.getElementById("n-sess").textContent = s.sessions.filter(x => x.running).length + " running";
   const open_ = document.querySelector("details.recent")?.open;
   document.getElementById("sessions").innerHTML = renderSessions(s.sessions);

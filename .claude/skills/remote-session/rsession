@@ -61,15 +61,19 @@ spawn)
         exit 1
     fi
     claude_bin="$(command -v claude)"
+    # A factory role set by the caller (control spawns workers with FACTORY_ROLE=worker) reaches the
+    # session, so the owner-only SessionStart reminder of nightly signals stays silent there.
+    role=()
+    [ -n "${FACTORY_ROLE:-}" ] && role=(-e "FACTORY_ROLE=$FACTORY_ROLE")
     sysprompt=""
     for f in "$dir"/.claude/*-system-prompt.md; do
         [ -e "$f" ] && sysprompt="$f" && break
     done
     if [ -n "$sysprompt" ]; then
-        tmux new-session -d -s "$session" -c "$dir" -x 200 -y 50 \
+        tmux new-session -d -s "$session" "${role[@]}" -c "$dir" -x 200 -y 50 \
             "$claude_bin" --dangerously-skip-permissions --system-prompt-file "$sysprompt"
     else
-        tmux new-session -d -s "$session" -c "$dir" -x 200 -y 50 \
+        tmux new-session -d -s "$session" "${role[@]}" -c "$dir" -x 200 -y 50 \
             "$claude_bin" --dangerously-skip-permissions
     fi
     tmux set-window-option -t "$session" remain-on-exit on
