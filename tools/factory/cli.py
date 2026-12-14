@@ -9,17 +9,21 @@
   ui        serve the status page on localhost
   snapshot  the whole state as JSON (what the page reads)
   timings   each timing-log series (repo + command) against its rolling median
+  nightly   run the nightly heavy checks (run, plan = dry run, install-timer)
+  signals   the nightly's signals; triage them (dismiss, watch, promote)
 """
 
 from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 import time
+from pathlib import Path
 from dataclasses import asdict
 
-from . import config, plans, state, timing
+from . import config, plans, signals, state, timing
 
 
 def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = True) -> dict:
@@ -45,7 +49,27 @@ def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = Tru
             for p in pl
         ],
         "policy": str(cfg.policy) if cfg.policy else None,
+        "nightly": nightly_snapshot(cfg),
     }
+
+
+def nightly_snapshot(cfg: config.Config) -> dict | None:
+    """The last night's run and the signals not closed, for status and the page."""
+    if cfg.nightly is None:
+        return None
+    from .nightly import last_run
+
+    store = cfg.nightly.store
+    last = last_run(store)
+    if last:
+        checks = last.get("checks", [])
+        last = {k: last.get(k) for k in ("night", "start", "end", "status", "reason", "thp", "untriaged")} | {
+            "checks": len(checks), "passed": sum(1 for c in checks if c.get("exit") == 0),
+            "max_peak_kb": max((c.get("peak_rss_kb") or 0 for c in checks), default=0) or None,
+            "failed": [f"{c['repo']}:{c['check']}" for c in checks if c.get("exit") not in (0, None)]}
+    live = [s for s in signals.load_all(store) if s["state"] != "closed"]
+    live.sort(key=lambda s: (s["state"] != signals.UNTRIAGED, s["severity"] != signals.SEVERE, s["first_night"]))
+    return {"last": last, "signals": live, "untriaged": sum(1 for s in live if s["state"] == signals.UNTRIAGED)}
 
 
 def _ago(ts: float | None, now: float) -> str:
@@ -90,6 +114,25 @@ def cmd_status(cfg, args) -> int:
     print(f"\ndecisions needed: {len(open_asks)}")
     for a in open_asks:
         print(f"   [{a['id']}] {a['session']}: {a['question'][:140]}")
+    nightly = snap.get("nightly")
+    if nightly:
+        print("\nnightly")
+        last = nightly["last"]
+        if not last:
+            print("   no night has run yet")
+        elif last["status"] == "skipped":
+            print(f"   {last['night']}: skipped ({last['reason']})")
+        else:
+            mins = f"{(last['end'] - last['start']) / 60:.0f} min" if last.get("end") else "running"
+            peak = f", max peak {last['max_peak_kb'] / 1048576:.1f} GiB (THP {last['thp']})" if last.get("max_peak_kb") else ""
+            failed = f"; failed: {', '.join(last['failed'])}" if last["failed"] else ""
+            print(f"   {last['night']}: {last['status'] or 'running'}, {last['passed']}/{last['checks']} checks exit 0, {mins}{peak}{failed}")
+        open_ = [x for x in nightly["signals"] if x["state"] == signals.UNTRIAGED]
+        print(f"   untriaged signals: {len(open_)}" + ("" if not open_ else "   (python3 -m factory signals)"))
+        for x in open_[:5]:
+            print(f" {'!' if x['severity'] == signals.SEVERE else ' '} {signals.format_signal(x)[:150]}")
+        if len(open_) > 5:
+            print(f"   ... and {len(open_) - 5} more")
     print("\nplans")
     for p in snap["plans"]:
         pct = "  –" if p["fraction"] is None else f"{p['fraction'] * 100:3.0f}%"
@@ -194,6 +237,90 @@ def cmd_timings(cfg, args) -> int:
     return 0
 
 
+def _need_nightly(cfg) -> bool:
+    if cfg.nightly is None:
+        print(f"factory: {cfg.path} has no [nightly] section", file=sys.stderr)
+        return False
+    return True
+
+
+def cmd_nightly(cfg, args) -> int:
+    from . import nightly
+
+    if not _need_nightly(cfg):
+        return 2
+    if args.action == "install-timer":
+        units = nightly.unit_files(cfg)
+        if args.print:
+            for name, text in units.items():
+                print(f"# ~/.config/systemd/user/{name}\n{text}")
+            return 0
+        d = Path("~/.config/systemd/user").expanduser()
+        d.mkdir(parents=True, exist_ok=True)
+        for name, text in units.items():
+            (d / name).write_text(text)
+            print(f"wrote {d / name}")
+        for cmd in (["systemctl", "--user", "daemon-reload"],
+                    ["systemctl", "--user", "enable", "--now", "factory-nightly.timer"]):
+            r = subprocess.run(cmd, capture_output=True, text=True)
+            print(f"{' '.join(cmd)}: exit {r.returncode} {r.stderr.strip()}")
+            if r.returncode:
+                return 1
+        return 0
+    try:
+        rec = nightly.Night(cfg, scheduled=args.scheduled, dry_run=args.action == "plan" or args.dry_run,
+                            only=args.only).run()
+    except nightly.Busy as exc:
+        print(f"nightly: {exc}")
+        return 0 if args.scheduled else 1
+    return 0 if rec.get("status") in ("pass", "dry-run", "skipped", "already-ran") else 1
+
+
+def cmd_signals(cfg, args) -> int:
+    if not _need_nightly(cfg):
+        return 2
+    store = cfg.nightly.store
+    if args.action in ("dismiss", "watch", "promote"):
+        state_ = {"dismiss": "dismissed", "watch": "watched", "promote": "promoted"}[args.action]
+        try:
+            sig = signals.triage(store, args.id, state_, reason=args.reason or "", note=args.note)
+        except signals.TriageError as exc:
+            print(f"signals: {exc}", file=sys.stderr)
+            return 1
+        print(f"{state_}: {signals.format_signal(sig)}")
+        if sig.get("accept") and state_ == "dismissed":
+            print(f"   accepted as the new normal: {sig['accept']}")
+        return 0
+    if args.action == "show":
+        sig = signals.get(store, args.id)
+        if sig is None:
+            print(f"signals: no single signal matches {args.id!r}", file=sys.stderr)
+            return 1
+        print(json.dumps(sig, indent=1))
+        return 0
+    sigs = signals.load_all(store)
+    shown = sigs if args.all else [s for s in sigs if s["state"] != "closed"]
+    if args.json:
+        print(json.dumps(shown, indent=1))
+        return 0
+    open_ = [s for s in shown if s["state"] == signals.UNTRIAGED]
+    print(f"nightly signals in {store}: {signals.summary_line(open_)}")
+    for group, label in ((signals.UNTRIAGED, "untriaged"), ("watched", "watched"), ("promoted", "promoted"),
+                         ("dismissed", "dismissed"), ("closed", "closed")):
+        items = [s for s in shown if s["state"] == group]
+        if items:
+            print(f"\n{label}")
+            for s in sorted(items, key=lambda s: (s["severity"] != signals.SEVERE, s["first_night"])):
+                print(f"  {signals.format_signal(s)}")
+                if group == signals.UNTRIAGED and s.get("detail"):
+                    for line in s["detail"].splitlines()[:3]:
+                        print(f"        {line[:140]}")
+    if open_:
+        print("\ntriage: signals dismiss <id> --reason R | watch <id> | promote <id> --note <vault slug>"
+              " (write the finding with /note first); signals show <id> for the whole record")
+    return 0
+
+
 def cmd_ui(cfg, args) -> int:
     from .server import serve
 
@@ -249,6 +376,23 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--repo")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_timings)
+
+    p = sub.add_parser("nightly")
+    p.add_argument("action", choices=["run", "plan", "install-timer"])
+    p.add_argument("--scheduled", action="store_true", help="the timer's run: window and once-per-night rules apply")
+    p.add_argument("--dry-run", action="store_true", help="print what would run; run nothing")
+    p.add_argument("--only", help="repo or repo:check")
+    p.add_argument("--print", action="store_true", help="install-timer: print the unit files only")
+    p.set_defaults(fn=cmd_nightly)
+
+    p = sub.add_parser("signals")
+    p.add_argument("action", nargs="?", default="list", choices=["list", "show", "dismiss", "watch", "promote"])
+    p.add_argument("id", nargs="?")
+    p.add_argument("--reason")
+    p.add_argument("--note", help="promote: the vault note (finding) slug")
+    p.add_argument("--all", action="store_true", help="list closed signals too")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_signals)
 
     p = sub.add_parser("ui")
     p.add_argument("--host", default="127.0.0.1")
