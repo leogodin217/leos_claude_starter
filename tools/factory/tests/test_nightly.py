@@ -228,6 +228,16 @@ class NightTests(Project):
         nightly.Night(self.cfg, now=datetime(2026, 12, 1, 2, 0), out=lambda *_: None, sleep=pauses.append).run()
         self.assertEqual(pauses, [7], "one pause between two checks, none before the first")
 
+    def test_the_timer_units(self):
+        with mock.patch.dict(os.environ, {"PATH": "/mnt/c/WINDOWS:/home/x/.vscode-server/bin:/usr/bin"}):
+            units = nightly.unit_files(self.cfg)
+        svc, tmr = units["factory-nightly.service"], units["factory-nightly.timer"]
+        self.assertIn(f"Environment=PATH={Path.home()}/.local/bin:/usr/local/bin:/usr/bin:/bin\n", svc)
+        self.assertIn("nightly run --scheduled", svc)
+        self.assertIn(f"Environment=FACTORY_CONFIG={self.cfg_path}", svc)
+        self.assertIn("OnCalendar=*-*-* 02:00:00", tmr)
+        self.assertIn("Persistent=true", tmr)
+
     def test_a_second_night_is_refused_while_one_runs(self):
         import fcntl
         self.store.mkdir(parents=True)

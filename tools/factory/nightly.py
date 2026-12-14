@@ -639,11 +639,9 @@ def _q(a: str) -> str:
 
 def unit_files(cfg: _config.Config) -> dict[str, str]:
     n = cfg.nightly
-    path = os.environ.get("PATH", "/usr/bin:/bin")
-    home = Path.home()
-    want = f"{home}/.local/bin"
-    if want not in path.split(":"):
-        path = f"{want}:{path}"
+    # A fixed PATH, not the installing shell's (editor and Windows entries come and go):
+    # uv in ~/.local/bin; git, make, rsync, flock and timeout in /usr/bin.
+    path = f"{Path.home()}/.local/bin:/usr/local/bin:/usr/bin:/bin"
     return {
         "factory-nightly.service": f"""[Unit]
 Description=Factory nightly heavy checks ({cfg.name})
