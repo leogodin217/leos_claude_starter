@@ -31,7 +31,7 @@ nested() {  # nested <mode> <cmd...>: inside a gate's command; run at once if th
   case "$FACTORY_GATE_HELD:$1" in
     exclusive:*|parallel:parallel|parallel:slot|slot:slot) "${@:2}"; exit $? ;;
   esac
-  echo "gate: a $1 run inside a $FACTORY_GATE_HELD gate would wait forever on its own lock; run it outside the gate" >&2
+  echo "gate: this $1 run is inside a gate that holds $FACTORY_GATE_HELD, so it would wait forever on its own lock; run it outside the gate" >&2
   exit 2
 }
 if [[ $1 == --exclusive ]]; then
