@@ -1,0 +1,101 @@
+"""Shared test scaffolding: a project config in a temp dir, and environment for child processes."""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest import mock
+
+TOOLS = Path(__file__).resolve().parents[2]
+if str(TOOLS) not in sys.path:
+    sys.path.insert(0, str(TOOLS))
+
+from factory import config, state  # noqa: E402
+
+GATE_SRC = TOOLS / "factory" / "gate"
+
+
+class Project(unittest.TestCase):
+    """A temp project: factory.toml (plus `extra_toml`), a state dir, errors kept in the temp dir."""
+
+    extra_toml = ""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.root = Path(self._tmp.name)
+        (self.root / "status").mkdir()
+        self.cfg_path = self.root / "factory.toml"
+        self.cfg_path.write_text(textwrap.dedent("""
+            [project]
+            name = "t"
+            [paths]
+            state_dir = "state"
+            status_dirs = ["status"]
+            """) + textwrap.dedent(self.extra_toml))
+        self.errors = self.root / "errors.json"
+        for p in (mock.patch.object(state, "ERRORS", self.errors),
+                  mock.patch.dict(os.environ, self.child_env()),
+                  mock.patch.object(state, "_tmux_session_name", return_value=None)):
+            p.start()
+            self.addCleanup(p.stop)
+        self.cfg = config.load(self.cfg_path)
+
+    def child_env(self, **extra) -> dict:
+        env = {"FACTORY_CONFIG": str(self.cfg_path), "FACTORY_ERRORS": str(self.errors),
+               "FACTORY_KIT": str(TOOLS)}
+        return {**env, **extra}
+
+    def env(self, **extra) -> dict:
+        env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE", "GATE_SERIES",
+                                                               "FACTORY_TIMING_ID", "FACTORY_SESSION")}
+        return {**env, **self.child_env(), **extra}
+
+    def gate_copy(self) -> Path:
+        """The real gate, copied, so its locks live in the temp dir and never touch the machine's."""
+        d = self.root / "gate"
+        d.mkdir(exist_ok=True)
+        g = d / "gate"
+        shutil.copy(GATE_SRC, g)
+        g.chmod(0o755)
+        return g
+
+    def hold(self, lock: Path):
+        """Hold a gate lock from the test process; returns the fd (close it to release)."""
+        fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o644)
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        self.addCleanup(lambda: _close(fd))
+        return fd
+
+    def git(self, cwd: Path, *args: str) -> str:
+        return subprocess.run(["git", "-C", str(cwd), *args], check=True, capture_output=True,
+                              text=True, env=self.git_env()).stdout.strip()
+
+    def git_env(self) -> dict:
+        return {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+                "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+                "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+    def make_repo(self, path: Path, files: dict[str, str] | None = None) -> Path:
+        path.mkdir(parents=True)
+        self.git(path, "init", "-q", "-b", "main")
+        for name, text in (files or {"README": "x\n"}).items():
+            (path / name).parent.mkdir(parents=True, exist_ok=True)
+            (path / name).write_text(text)
+        self.git(path, "add", "-A")
+        self.git(path, "commit", "-q", "-m", "init")
+        return path
+
+
+def _close(fd: int) -> None:
+    try:
+        os.close(fd)
+    except OSError:
+        pass

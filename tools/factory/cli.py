@@ -8,6 +8,7 @@
   answer    answer an open ask from the command line
   ui        serve the status page on localhost
   snapshot  the whole state as JSON (what the page reads)
+  timings   each timing-log series (repo + command) against its rolling median
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ import sys
 import time
 from dataclasses import asdict
 
-from . import config, plans, state
+from . import config, plans, state, timing
 
 
 def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = True) -> dict:
@@ -178,6 +179,21 @@ def cmd_answer(cfg, args) -> int:
     return 0
 
 
+def cmd_timings(cfg, args) -> int:
+    n = cfg.nightly
+    window = args.window or (n.window if n else 10)
+    drift = n.drift_pct if n else 20.0
+    rows = timing.report_rows(timing.read(cfg.timing_log), window, drift, args.kind, args.repo)
+    if args.json:
+        print(json.dumps(rows, indent=1))
+    elif not rows:
+        print(f"no timing lines in {cfg.timing_log}")
+    else:
+        print(f"timing log {cfg.timing_log}: last run against the median of up to {window} earlier successful runs")
+        print(timing.format_report(rows))
+    return 0
+
+
 def cmd_ui(cfg, args) -> int:
     from .server import serve
 
@@ -226,6 +242,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("id")
     p.add_argument("text")
     p.set_defaults(fn=cmd_answer)
+
+    p = sub.add_parser("timings")
+    p.add_argument("--window", type=int, help="earlier successful runs in the median (default: nightly.window or 10)")
+    p.add_argument("--kind", choices=["run", "export", "test"])
+    p.add_argument("--repo")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_timings)
 
     p = sub.add_parser("ui")
     p.add_argument("--host", default="127.0.0.1")

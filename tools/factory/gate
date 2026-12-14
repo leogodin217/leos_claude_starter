@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Shared machine gate (control2). Usage:
+#   gate <cmd...>              long suite: one of three slots
+#   gate --exclusive <cmd...>  heavy run (example worlds, exports, real emits): all three slots
+#   gate --parallel <cmd...>   force parallel mode (detected automatically otherwise)
+# A parallel suite (pytest -n / xdist, ~5 GB at 12 workers) also takes gatep.lock, so only
+# one runs at a time, beside at most two serial suites. 2026-12-14, after forge PR #100.
+#
+# Timing (2026-12-14): every run appends one JSON line to the factory timing log through the
+# factory kit's wrapper ($FACTORY_KIT/factory/timing.py, default the starter's main checkout).
+# Without the kit the command runs bare, exactly as before. The locks live beside this file:
+# install it by copying, never by a symlink. Source: leos_claude_starter tools/factory/gate.
+D=$(dirname "$(readlink -f "$0")")
+QUEUED=$(date +%s.%N)
+KIT=${FACTORY_KIT:-$HOME/projects/leos_claude_starter/tools}
+PY=${FACTORY_PYTHON:-/usr/bin/python3}  # not a venv python3 that PATH may point at
+run() {  # run <mode> <cmd...>
+  if [[ -f $KIT/factory/timing.py ]]; then
+    "$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from factory.timing import gate_main; sys.exit(gate_main(sys.argv[2:]))' \
+      "$KIT" --mode "$1" --queued "$QUEUED" -- "${@:2}"
+  else
+    "${@:2}"
+  fi
+}
+if [[ $1 == --exclusive ]]; then
+  shift; exec 7>"$D/gate.lock" 8>"$D/gate2.lock" 9>"$D/gate3.lock"; flock 7; flock 8; flock 9; run exclusive "$@"; exit $?
+fi
+PAR=0
+if [[ $1 == --parallel ]]; then shift; PAR=1; fi
+# Detect: an explicit xdist flag, or `make [-C dir] test|check` whose Makefile runs pytest -n.
+for a in "$@"; do [[ $a == -n || $a == -n[0-9]* || $a == --numprocesses* ]] && PAR=1; done
+if [[ $PAR == 0 && $1 == make ]]; then
+  dir=.; tgt=; prev=
+  for a in "${@:2}"; do
+    if [[ $prev == -C ]]; then dir=$a; elif [[ $a == test || $a == check ]]; then tgt=$a; fi; prev=$a
+  done
+  [[ -n $tgt ]] && grep -qE 'pytest .*(-n |--numprocesses)' "$dir/Makefile" 2>/dev/null && PAR=1
+fi
+MODE=slot
+if [[ $PAR == 1 ]]; then exec 6>"$D/gatep.lock"; flock 6; MODE=parallel; fi
+while :; do
+  for s in gate.lock gate2.lock gate3.lock; do
+    exec 9>"$D/$s"
+    if flock -n 9; then run $MODE "$@"; rc=$?; flock -u 9; exit $rc; fi
+  done
+  sleep 10
+done
