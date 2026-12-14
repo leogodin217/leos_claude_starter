@@ -214,6 +214,33 @@ class GateTests(Project):
         self.run_gate("make", "-C", str(self.root), "--dry-run", "test")
         self.assertEqual(self.lines()[0]["mode"], "slot")
 
+    def nested(self, outer: list[str], inner: list[str]):
+        """`gate <outer> gate <inner> python -c ...` under a timeout: a deadlock fails the test, not the suite."""
+        cmd = [str(self.gate), *outer, str(self.gate), *inner, PY, "-c", "print('inner ran')"]
+        return subprocess.run(["timeout", "20", *cmd], env=self.env(), cwd=self.root, capture_output=True,
+                              text=True, timeout=60)
+
+    def test_a_nested_gate_runs_at_once_when_the_held_lock_covers_it(self):
+        for outer, inner in ((["--exclusive"], ["--exclusive"]), (["--exclusive"], []), (["--parallel"], []),
+                             (["--parallel"], ["--parallel"]), ([], [])):
+            r = self.nested(outer, inner)
+            self.assertEqual((r.returncode, r.stdout), (0, "inner ran\n"), (outer, inner, r.stderr))
+        modes = [l["mode"] for l in self.lines()]
+        self.assertEqual(modes, ["exclusive", "exclusive", "parallel", "parallel", "slot"],
+                         "one timing line per outer run: the nested run is part of it")
+
+    def test_a_nested_gate_its_parent_cannot_cover_refuses_at_once(self):
+        for outer, inner in (([], ["--exclusive"]), ([], ["--parallel"]), (["--parallel"], ["--exclusive"])):
+            r = self.nested(outer, inner)
+            self.assertEqual(r.returncode, 2, (outer, inner, r.stderr))
+            self.assertIn("would wait forever on its own lock", r.stderr)
+
+    def test_the_marker_names_the_held_mode(self):
+        show = [PY, "-c", "import os; print(os.environ.get('FACTORY_GATE_HELD'))"]
+        self.assertEqual(self.run_gate("--exclusive", *show).stdout, "exclusive\n")
+        self.assertEqual(self.run_gate(*show).stdout, "slot\n")
+        self.assertEqual(self.run_gate("--parallel", *show).stdout, "parallel\n")
+
     def test_without_the_kit_the_command_runs_bare(self):
         r = self.run_gate(PY, "-c", "raise SystemExit(6)", FACTORY_KIT=str(self.root / "nokit"))
         self.assertEqual(r.returncode, 6)

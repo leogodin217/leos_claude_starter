@@ -55,7 +55,8 @@ class Project(unittest.TestCase):
 
     def env(self, **extra) -> dict:
         env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE", "GATE_SERIES",
-                                                               "FACTORY_TIMING_ID", "FACTORY_SESSION")}
+                                                               "FACTORY_TIMING_ID", "FACTORY_SESSION",
+                                                               "FACTORY_GATE_HELD")}
         return {**env, **self.child_env(), **extra}
 
     def gate_copy(self) -> Path:

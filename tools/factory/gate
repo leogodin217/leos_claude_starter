@@ -10,6 +10,11 @@
 # factory kit's wrapper ($FACTORY_KIT/factory/timing.py, default the starter's main checkout).
 # Without the kit the command runs bare, exactly as before. The locks live beside this file:
 # install it by copying, never by a symlink. Source: leos_claude_starter tools/factory/gate.
+#
+# Nesting (2026-12-14): the command runs with FACTORY_GATE_HELD=<mode>. A gate called inside it
+# (a kit script that gates its own steps) runs its command at once, untimed, when the held mode
+# covers its own (exclusive covers all; parallel covers slot and parallel; slot covers slot);
+# otherwise it refuses with exit 2 instead of waiting forever on its parent's lock.
 D=$(dirname "$(readlink -f "$0")")
 QUEUED=$(date +%s.%N)
 KIT=${FACTORY_KIT:-$HOME/projects/leos_claude_starter/tools}
@@ -22,8 +27,18 @@ run() {  # run <mode> <cmd...>
     "${@:2}"
   fi
 }
+nested() {  # nested <mode> <cmd...>: inside a gate's command; run at once if the held lock covers <mode>
+  case "$FACTORY_GATE_HELD:$1" in
+    exclusive:*|parallel:parallel|parallel:slot|slot:slot) "${@:2}"; exit $? ;;
+  esac
+  echo "gate: a $1 run inside a $FACTORY_GATE_HELD gate would wait forever on its own lock; run it outside the gate" >&2
+  exit 2
+}
 if [[ $1 == --exclusive ]]; then
-  shift; exec 7>"$D/gate.lock" 8>"$D/gate2.lock" 9>"$D/gate3.lock"; flock 7; flock 8; flock 9; run exclusive "$@"; exit $?
+  shift
+  [[ -n $FACTORY_GATE_HELD ]] && nested exclusive "$@"
+  exec 7>"$D/gate.lock" 8>"$D/gate2.lock" 9>"$D/gate3.lock"; flock 7; flock 8; flock 9
+  export FACTORY_GATE_HELD=exclusive; run exclusive "$@"; exit $?
 fi
 PAR=0
 if [[ $1 == --parallel ]]; then shift; PAR=1; fi
@@ -37,7 +52,10 @@ if [[ $PAR == 0 && $1 == make ]]; then
   [[ -n $tgt ]] && grep -qE 'pytest .*(-n |--numprocesses)' "$dir/Makefile" 2>/dev/null && PAR=1
 fi
 MODE=slot
-if [[ $PAR == 1 ]]; then exec 6>"$D/gatep.lock"; flock 6; MODE=parallel; fi
+[[ $PAR == 1 ]] && MODE=parallel
+[[ -n $FACTORY_GATE_HELD ]] && nested $MODE "$@"
+if [[ $PAR == 1 ]]; then exec 6>"$D/gatep.lock"; flock 6; fi
+export FACTORY_GATE_HELD=$MODE
 while :; do
   for s in gate.lock gate2.lock gate3.lock; do
     exec 9>"$D/$s"

@@ -132,6 +132,11 @@ is killed outright is folded into the log as `killed` by the next reader, from `
 `$GATE_SERIES` names a series when the command line carries paths that change per run; `kind` and
 `parent` leave room for other lines (the nightly writes `export` lines; `test` is reserved).
 
+The command runs with `FACTORY_GATE_HELD=<mode>`. A gate called inside it (a kit script that gates its own
+steps, run under an outer `--exclusive`) runs at once, untimed, when the held mode covers its own
+(exclusive covers all, parallel covers slot and parallel, slot covers slot), and otherwise refuses with
+exit 2: before this, a nested `--exclusive` waited forever on its parent's lock.
+
 Install the gate by copying `tools/factory/gate` (its locks live beside the copy); test the copy, then
 `mv` it over the old one.
 
