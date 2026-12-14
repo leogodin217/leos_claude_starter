@@ -315,6 +315,9 @@ def check(cfg: Config) -> list[str]:
         problems.append(f"plans folder missing: {cfg.plans_dir}")
     if cfg.policy and not cfg.policy.is_file():
         problems.append(f"policy file missing: {cfg.policy}")
+    if cfg.nightly is not None:
+        from .nightly import problems as nightly_problems
+        problems += nightly_problems(cfg.nightly)
     for e in recent_errors():
         problems.append(f"{e['source']} failed {e['count']}x, last {datetime.fromtimestamp(e['last']):%Y-%m-%d %H:%M}: {e['message']}")
     return problems

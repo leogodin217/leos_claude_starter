@@ -47,8 +47,28 @@ MANY = 20
 # ---------------------------------------------------------------- helpers
 
 
+PLACEHOLDERS = ("tree", "out")
+_PLACEHOLDER = re.compile(r"(?<!\$)\{(\w+)\}")  # {name}, but not bash's ${NAME}
+
+
 def template(text: str, tree: Path, out: Path) -> str:
     return text.replace("{tree}", str(tree)).replace("{out}", str(out))
+
+
+def problems(n: _config.Nightly) -> list[str]:
+    """What `factory check` reports about the nightly section."""
+    out = []
+    if not (n.gate.is_file() and os.access(n.gate, os.X_OK)):
+        out.append(f"nightly gate is not an executable file: {n.gate}")
+    for r in n.repos:
+        if not (r.path / ".git").exists():
+            out.append(f"nightly repo {r.name}: {r.path} is not a git checkout")
+    for c in n.checks:
+        for text in [c.command, *c.options.values()]:
+            for name in _PLACEHOLDER.findall(text):
+                if name not in PLACEHOLDERS:
+                    out.append(f"nightly check {c.key}: unknown placeholder {{{name}}} (known: {{tree}}, {{out}})")
+    return out
 
 
 def opt_path(check: _config.NightlyCheck, name: str, tree: Path, out: Path) -> Path | None:
@@ -585,10 +605,10 @@ class Night:
             res.points += [Point(check.repo, check.name, "check", "wall_s", wall, ok)]
             if line.get("peak_rss_kb"):
                 res.points.append(Point(check.repo, check.name, "check", "peak_kb", line["peak_rss_kb"], ok))
+        commit = _git("rev-parse", "HEAD", cwd=tree).stdout.strip() or None
         exports = [{"v": 1, "kind": "export", "id": uuid.uuid4().hex[:16], "source": "nightly",
                     "series": f"nightly {check.repo} {check.name} {e['world']}/{e['config']}",
-                    "repo": check.repo, "commit": _git("rev-parse", "HEAD", cwd=tree).stdout.strip() or None,
-                    "start": t0, "parent": tid, **e} for e in res.exports]
+                    "repo": check.repo, "commit": commit, "start": t0, "parent": tid, **e} for e in res.exports]
         timing.append(self.cfg.timing_log, exports)
         entry.update(summary=res.summary, problems=len(res.observations), exports=len(exports))
         self.say(f"nightly [{check.key}] exit {p.returncode}{' (timed out)' if timed_out else ''}, "

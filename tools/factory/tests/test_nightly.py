@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from unittest import mock
 
-from factory import cli, config, nightly, signals, timing
+from factory import cli, config, nightly, signals, state, timing
 from factory.signals import SEVERE, WARN
 from factory.tests._support import Project
 
@@ -337,6 +337,28 @@ class ConfigTests(Project):
                 """) + body + "\n")
             with self.assertRaisesRegex(config.ConfigError, msg):
                 config.load(self.cfg_path)
+
+    def test_check_reports_a_bad_gate_repo_and_placeholder(self):
+        self.cfg_path.write_text(self.cfg_path.read_text() + textwrap.dedent(f"""
+            [nightly]
+            store = "s"
+            worktrees = "w"
+            gate = "{self.root}/no-gate"
+            [[nightly.repos]]
+            name = "a"
+            path = "{self.root}/not-a-repo"
+            [[nightly.checks]]
+            repo = "a"
+            name = "c"
+            reader = "pytest"
+            command = "echo ${{HOME}} {{tree}} {{outt}}"
+            timeout_min = 1
+            """))
+        found = state.check(config.load(self.cfg_path))
+        self.assertTrue(any("gate is not an executable" in p for p in found), found)
+        self.assertTrue(any("not a git checkout" in p for p in found), found)
+        self.assertEqual([p for p in found if "placeholder" in p],
+                         ["nightly check a:c: unknown placeholder {outt} (known: {tree}, {out})"])
 
     def test_no_nightly_section(self):
         self.assertIsNone(self.cfg.nightly)
