@@ -470,9 +470,12 @@ class ServerTests(Tmp):
 
     def test_page_state_and_answer(self):
         with urllib.request.urlopen(self.base + "/", timeout=10) as r:
-            self.assertIn(b"Decisions needed", r.read())
+            page = r.read()
+        self.assertIn(b"Decisions needed", page)
+        self.assertIn(b"renderNightly(s.nightly)", page)
         with urllib.request.urlopen(self.base + "/api/state", timeout=10) as r:
             snap = json.loads(r.read())
+        self.assertIsNone(snap["nightly"])  # no [nightly] section: the card stays hidden
         ask = snap["asks"][0]
         self.assertEqual(self.post({"id": ask["id"], "answer": "left"}, origin="http://evil.example"), 403)
         self.assertEqual(self.post({"id": "nope", "answer": "x"}), 404)

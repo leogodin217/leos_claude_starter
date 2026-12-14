@@ -20,9 +20,13 @@ Background and evidence: the vault research note *the control session as an acci
 | Guards | The rules a script can decide from the command alone | `hooks/factory_guard.py` with `[[guard.rules]]` from the project config |
 | Policy | Owner judgement no script can check | a file the project names (`paths.policy`); briefs point to it |
 | Observer | Reads the state, shows it, carries the owner's answers back | `factory status`, `factory watch`, `factory ui` |
+| Gate | One machine-wide lock for long and heavy runs: three slots, `--exclusive` takes all three, one parallel suite at a time | `gate` (source here; the project installs a copy where its sessions call it) |
+| Timing log | One JSON line per gate run: repo, commit, command, mode, wait, wall, exit, peak RSS of the whole run, THP | `timing.py`, `factory timings` |
+| Nightly | Heavy checks on each fleet repo's main, one at a time under `gate --exclusive`, from a systemd user timer | `nightly.py`, `factory nightly` |
+| Signal | One problem a night found, keyed by repo + check + subject, triaged by the owner | `signals.py`, `factory signals`, `hooks/factory_signals.py` |
 
 Not here yet, on purpose: a scheduler that starts ready items, briefs and pipelines per tier, and the
-gate and memory caps. Those stay in the project's control folder until a second project needs them.
+memory caps. Those stay in the project's control folder until a second project needs them.
 
 ## Configuration: three layers
 
@@ -79,7 +83,13 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `inbox [--mark-seen]` | Owner answers control has not picked up |
 | `ask --session S --question Q [--option O]... [--recommendation R] [--impact I]` | Raise a structured decision; the same question twice is one ask |
 | `answer <id> "<text>"` | Answer from the command line |
-| `ui [--port 8765]` | The status page on localhost: progress, sessions, decisions needed (with an answer box), decisions and milestones |
+| `ui [--port 8765]` | The status page on localhost: progress, sessions, decisions needed (with an answer box), the last night and its signals, decisions and milestones |
+| `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (repo + command) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct` |
+| `nightly run [--scheduled] [--only repo[:check]]` | One night (see below). `--scheduled` (the timer) applies the window and once-a-night rules |
+| `nightly plan` | The night as a dry run: every step and command, nothing run |
+| `nightly install-timer [--print]` | Writes `~/.config/systemd/user/factory-nightly.{service,timer}` and enables the timer |
+| `signals [--all] [--json]`, `signals show <id>` | Untriaged, watched, promoted and dismissed signals (`--all`: closed too) |
+| `signals dismiss <id> --reason R`, `watch <id>`, `promote <id> --note <slug>` | Triage. `<id>` may be the 8-character hash `signals` prints |
 
 ## Installing the hooks
 
@@ -109,6 +119,76 @@ its next event.
 not compile, allows the call and records the failure in `~/.local/state/factory/errors.json` (one entry
 per distinct failure, with a count). `factory check`, `factory status`, `factory watch` and the page's red
 banner all report it, so a broken config cannot switch the guards off unnoticed.
+
+## Timing log
+
+The gate runs each command through `timing.gate_main` (it finds the kit at `$FACTORY_KIT`, default
+the starter's main checkout, and runs the command bare when the kit is absent). The wrapper keeps the
+gate's locks and output exactly as they were (the command inherits the lock descriptors), samples the
+summed RSS of the command's process tree once a second, keeps the largest single process's peak exact
+(`max_proc_rss_kb`, as `/usr/bin/time -v` reports it), passes the exit code through (`128+N` for a
+signal) and appends one line to `[timing] log` (default `<state_dir>/timing.jsonl`). A run whose wrapper
+is killed outright is folded into the log as `killed` by the next reader, from `<log>.running/`.
+`$GATE_SERIES` names a series when the command line carries paths that change per run; `kind` and
+`parent` leave room for other lines (the nightly writes `export` lines; `test` is reserved).
+
+Install the gate by copying `tools/factory/gate` (its locks live beside the copy); test the copy, then
+`mv` it over the old one.
+
+## Nightly checks
+
+```toml
+[nightly]
+store = "~/.local/state/factory/myproject/nightly"   # runs/, signals/, nights/, baselines/, metrics.jsonl
+worktrees = "~/projects/worktrees"                   # nightly-<repo> under it
+gate = "~/.claude/handoffs/control/gate"
+at = "02:00"                 # the timer, and the start of the window
+latest_start = "05:00"       # a scheduled start after this is a skipped night
+yield_s = 30                 # pause between checks: a session waiting on the gate goes first
+keep_nights = 3              # output dirs kept; records, signals and metrics are kept
+window = 7                   # metric median over this many earlier points...
+min_points = 3               # ...once there are this many
+drift_pct = 20               # a rise past this on `persist` nights in a row: warn
+persist = 3
+large_pct = 50               # a rise past this at once: severe
+floor_wall_s = 2             # rises smaller than these never count
+floor_peak_mb = 64
+coverage_drop_pt = 0.5
+
+[[nightly.repos]]
+name = "forge"
+path = "~/projects/forge"    # the main checkout; never touched beyond `git fetch`
+sync = "uv sync --locked"
+
+[[nightly.checks]]
+repo = "forge"
+name = "suite"
+reader = "pytest"            # pytest | clean-identity | real-emit | peaks
+timeout_min = 25
+command = "uv run pytest -q --cov=forge --cov-report=json:{out}/coverage.json"
+[nightly.checks.options]
+coverage = "{out}/coverage.json"
+```
+
+A night: per repo, `git fetch origin main`, then `<worktrees>/nightly-<repo>` is reset to origin/main
+(detached, `clean -ffdx` keeping `.venv`) and synced; each check runs as
+`GATE_SERIES="nightly <repo> <check>" <gate> --exclusive timeout <min> bash -c '<command>'` in that tree
+(`{tree}` and `{out}` are filled in; kits' own inner gates must be switched off with `GATE=`, since a
+nested `--exclusive` waits forever). A timeout is a severe signal, and the night goes on. The run record is
+`<store>/runs/<night>.json`. A new repo joins by config alone; a new kind of output needs a reader in
+`nightly.py`.
+
+Signals (`signals.py`): correctness problems (a failing test, a clean export or golden that moved, a
+real-emit step or MISSING) and failures or timeouts are `severe` at once; wall time and peak per check and
+per export, and coverage, flag against the median of earlier nights only when the rise persists or is
+large, and an open signal keeps the reference it opened with. A problem seen again updates its signal; one
+not seen again by a check that ran to the end closes it. Dismissing keeps the reason, restarts a timing
+series' median, and accepts what the signal carries (a clean-identity record into the baseline). Only
+promoted signals become findings, with the vault note named.
+
+The owner is reminded at session start by `hooks/factory_signals.py` (register it on `SessionStart`): two
+lines when untriaged signals exist, nothing otherwise, and nothing in a session started with
+`$FACTORY_ROLE` set (workers launched by control; `FACTORY_ROLE=worker rsession spawn ...` passes it on).
 
 ## Plans with items
 
