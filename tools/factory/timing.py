@@ -396,11 +396,11 @@ def _fmt_pct(p):
 
 
 def format_report(rows: list[dict]) -> str:
-    out = [f"{'kind':<7} {'repo':<16} {'series':<44} {'n':>3} {'exit':>6} {'wall':>7} {'median':>7} {'chg':>5}"
+    out = [f"{'kind':<7} {'repo':<16} {'series':<60} {'n':>3} {'exit':>6} {'wall':>7} {'median':>7} {'chg':>5}"
            f" {'peak':>6} {'median':>6} {'chg':>5} thp"]
     for r in rows:
         out.append(
-            f"{(r['kind'] or '-'):<7} {(r['repo'] or '-')[:16]:<16} {(r['series'] or '-')[:44]:<44} {r['runs']:>3}"
+            f"{(r['kind'] or '-'):<7} {(r['repo'] or '-')[:16]:<16} {(r['series'] or '-')[-60:]:<60} {r['runs']:>3}"
             f" {str(r['last_exit']):>6} {_fmt_s(r['last_wall_s']):>7} {_fmt_s(r['median_wall_s']):>7}"
             f" {_fmt_pct(r['wall_change_pct']):>5} {_fmt_kb(r['last_peak_kb']):>6} {_fmt_kb(r['median_peak_kb']):>6}"
             f" {_fmt_pct(r['peak_change_pct']):>5} {r['thp'] or '-'}{'  DRIFT' if r['drift'] else ''}")
