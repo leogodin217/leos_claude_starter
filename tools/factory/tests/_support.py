@@ -5,6 +5,7 @@ from __future__ import annotations
 import fcntl
 import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,7 +18,7 @@ TOOLS = Path(__file__).resolve().parents[2]
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-from factory import config, state  # noqa: E402
+from factory import config, state, timing  # noqa: E402
 
 GATE_SRC = TOOLS / "factory" / "gate"
 
@@ -41,7 +42,11 @@ class Project(unittest.TestCase):
             status_dirs = ["status"]
             """) + textwrap.dedent(self.extra_toml))
         self.errors = self.root / "errors.json"
+        self.quiet = self.root / "quiet"
+        self.kmsg = self.root / "kmsg"  # the kernel log the gate reads, empty
+        self.kmsg.touch()
         for p in (mock.patch.object(state, "ERRORS", self.errors),
+                  mock.patch.object(state, "QUIET", self.quiet),
                   mock.patch.dict(os.environ, self.child_env()),
                   mock.patch.object(state, "_tmux_session_name", return_value=None)):
             p.start()
@@ -50,13 +55,14 @@ class Project(unittest.TestCase):
 
     def child_env(self, **extra) -> dict:
         env = {"FACTORY_CONFIG": str(self.cfg_path), "FACTORY_ERRORS": str(self.errors),
-               "FACTORY_KIT": str(TOOLS)}
+               "FACTORY_KIT": str(TOOLS), "FACTORY_QUIET": str(self.quiet), "FACTORY_KMSG": str(self.kmsg)}
         return {**env, **extra}
 
     def env(self, **extra) -> dict:
         env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE", "GATE_SERIES",
                                                                "FACTORY_TIMING_ID", "FACTORY_SESSION",
-                                                               "FACTORY_GATE_HELD")}
+                                                               "FACTORY_GATE_HELD",
+                                                               "PYTEST_XDIST_AUTO_NUM_WORKERS")}
         return {**env, **self.child_env(), **extra}
 
     def gate_copy(self) -> Path:
@@ -93,6 +99,36 @@ class Project(unittest.TestCase):
         self.git(path, "add", "-A")
         self.git(path, "commit", "-q", "-m", "init")
         return path
+
+
+class GateProject(Project):
+    """The real gate's source, copied into the temp dir: the locks are private to the test."""
+
+    def setUp(self):
+        super().setUp()
+        self.gate = self.gate_copy()
+        self.locks = self.gate.parent
+
+    def run_gate(self, *args, **env):
+        return subprocess.run([str(self.gate), *args], env=self.env(**env), cwd=self.root,
+                              capture_output=True, text=True, timeout=60)
+
+    def start_gate(self, *args, **env):
+        p = subprocess.Popen([str(self.gate), *args], env=self.env(**env), cwd=self.root,
+                             start_new_session=True, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(self._kill, p)
+        return p
+
+    def _kill(self, p):
+        if p.poll() is None:
+            os.killpg(p.pid, signal.SIGKILL)
+            p.wait()
+        if p.stdout:
+            p.stdout.close()
+
+    def lines(self):
+        return timing.read(self.cfg.timing_log)
 
 
 def _close(fd: int) -> None:

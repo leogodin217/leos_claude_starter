@@ -65,6 +65,8 @@ class Tmp(unittest.TestCase):
         self.errors = self.root / "errors.json"
         p0 = mock.patch.object(state, "ERRORS", self.errors)
         p0.start(); self.addCleanup(p0.stop)
+        pq = mock.patch.object(state, "QUIET", self.root / "quiet")
+        pq.start(); self.addCleanup(pq.stop)
         p00 = mock.patch.dict(os.environ, {"FACTORY_ERRORS": str(self.errors)})
         p00.start(); self.addCleanup(p00.stop)
         # No real tmux in tests.

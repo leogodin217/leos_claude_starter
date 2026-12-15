@@ -65,7 +65,7 @@ class NightTests(Project):
             name = "suite"
             reader = "pytest"
             timeout_min = 1
-            command = "test -e {ctl}/fail && {{ echo 'FAILED tests/test_x.py::test_golden - AssertionError'; exit 1; }}; echo '3 passed'"
+            command = "test -e {ctl}/oom && . {ctl}/oom; test -e {ctl}/fail && {{ echo 'FAILED tests/test_x.py::test_golden - AssertionError'; exit 1; }}; echo '3 passed'"
 
             [[nightly.checks]]
             repo = "alpha"
@@ -197,6 +197,21 @@ class NightTests(Project):
         self.assertIn("nightly\n   2026-12-08:", text)
         self.assertIn("untriaged signals: 1", text)
         self.assertIn("export w/drip: wall time rose", text)
+
+    def test_a_check_killed_for_memory_is_run_once_more_and_read_from_the_second_run(self):
+        (self.ctl / "oom").write_text(textwrap.dedent(f"""
+            rm {self.ctl}/oom
+            echo "3,1,1,-;Out of memory: Killed process 9 (python) anon-rss:1048576kB, oom_score_adj:$(cat /proc/self/oom_score_adj)" >> $FACTORY_KMSG
+            echo "worker 'gw0' crashed while running 'tests/test_x.py::test_a'"
+            echo "FAILED tests/test_x.py::test_a - worker 'gw0' crashed while running"
+            echo "1 failed, 2 passed in 1.00s"
+            exit 1
+            """))
+        rec, _ = self.run_night(1, only="alpha:suite")
+        self.assertEqual((rec["status"], rec["checks"][0]["summary"]), ("pass", "0 failing"))
+        self.assertIsNone(self.sig("suite", "tests/test_x.py::test_a"), "the crashed test is no failure")
+        crash, rerun = timing.read(self.cfg.timing_log)
+        self.assertEqual((crash["exit"], rerun["exit"], rerun["id"]), (1, 0, rec["checks"][0]["timing_id"]))
 
     def test_dry_run_runs_nothing(self):
         rec, out = self.run_night(1, dry_run=True)

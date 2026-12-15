@@ -8,6 +8,7 @@
   answer    answer an open ask from the command line
   ui        serve the status page on localhost
   snapshot  the whole state as JSON (what the page reads)
+  quiet     the owner needs the machine: on, off, status (the gate reads it; running suites finish)
   timings   each timing-log series (repo + command) against its rolling median
   nightly   run the nightly heavy checks (run, plan = dry run, install-timer)
   signals   the nightly's signals; triage them (dismiss, watch, promote)
@@ -39,6 +40,7 @@ def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = Tru
         "project": cfg.name,
         "now": now,
         "problems": state.check(cfg),
+        "quiet": state.quiet(),
         "sessions": [{**state.session_dict(s), "running": state.is_running(s)} for s in shown],
         "hidden_sessions": len(sess) - len(shown),
         "asks": state.open_asks(cfg, sess),
@@ -79,6 +81,19 @@ def _ago(ts: float | None, now: float) -> str:
     return f"{m:.0f}m" if m < 120 else f"{m / 60:.1f}h" if m < 2880 else f"{m / 1440:.0f}d"
 
 
+def _machine(quiet: dict | None, now: float) -> str:
+    if quiet is None:
+        return "full use"
+    return f"QUIET for {_ago(quiet['since'], now)} (new gates: one parallel suite at a time, 6 workers)"
+
+
+def cmd_quiet(cfg, args) -> int:
+    if args.action != "status":
+        state.set_quiet(args.action == "on")
+    print(f"machine: {_machine(state.quiet(), time.time())}")
+    return 0
+
+
 def cmd_status(cfg, args) -> int:
     snap = snapshot(cfg, args.all, screens=not args.no_screens)
     if args.json:
@@ -87,6 +102,7 @@ def cmd_status(cfg, args) -> int:
     now = snap["now"]
     order = lambda s: (s["liveness"] not in state.ATTENTION, -(s["status_mtime"] or 0))
     print(f"factory {snap['project']}")
+    print(f"machine: {_machine(snap['quiet'], now)}")
     if snap["problems"]:
         print("\nPROBLEMS")
         for pr in snap["problems"]:
@@ -369,6 +385,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("id")
     p.add_argument("text")
     p.set_defaults(fn=cmd_answer)
+
+    p = sub.add_parser("quiet")
+    p.add_argument("action", nargs="?", default="status", choices=["on", "off", "status"])
+    p.set_defaults(fn=cmd_quiet)
 
     p = sub.add_parser("timings")
     p.add_argument("--window", type=int, help="earlier successful runs in the median (default: nightly.window or 10)")

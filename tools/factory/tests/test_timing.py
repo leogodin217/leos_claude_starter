@@ -13,7 +13,7 @@ import unittest
 from pathlib import Path
 
 from factory import timing
-from factory.tests._support import TOOLS, Project
+from factory.tests._support import TOOLS, GateProject, Project
 
 PY = sys.executable
 WRAP = [sys.executable, "-I", "-c",
@@ -43,11 +43,17 @@ class WrapperTests(Project):
         self.assertGreater(a["max_proc_rss_kb"], 1000)
         self.assertFalse(list(timing.running_dir(self.cfg.timing_log).glob("*.json")))
 
-    def test_a_signal_death_is_128_plus_n_and_still_logged(self):
+    def test_a_signal_death_is_128_plus_n_and_still_logged(self):  # twice: SIGKILL counts as a crash
         r = self.wrap(PY, "-c", "import os, signal; os.kill(os.getpid(), signal.SIGKILL)")
         self.assertEqual(r.returncode, 128 + 9)
-        (line,) = self.lines()
-        self.assertEqual((line["exit"], line["signal"], line["killed"]), (137, 9, False))
+        self.assertEqual([(l["exit"], l["signal"], l["killed"]) for l in self.lines()], [(137, 9, False)] * 2)
+
+    def test_an_oom_kill_is_not_claimed_without_a_score_of_its_own(self):
+        if Path("/proc/self/oom_score_adj").read_text().strip() != "0":
+            self.skipTest("this process has a score of its own")
+        log = "Killed process 9 (python) anon-rss:1048576kB, oom_score_adj:0"
+        r = self.wrap(PY, "-c", f"import sys; open({str(self.kmsg)!r}, 'a').write({log!r}); sys.exit(1)")
+        self.assertEqual((r.returncode, len(self.lines())), (1, 1), "0 is every ungated process's score")
 
     def test_a_missing_command_is_127_and_logged(self):
         r = self.wrap("/nonexistent/cmd")
@@ -134,34 +140,7 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(row["median_wall_s"], 100)
 
 
-class GateTests(Project):
-    """The real gate's source, copied into the temp dir: the locks are private to the test."""
-
-    def setUp(self):
-        super().setUp()
-        self.gate = self.gate_copy()
-        self.locks = self.gate.parent
-
-    def run_gate(self, *args, **env):
-        return subprocess.run([str(self.gate), *args], env=self.env(**env), cwd=self.root,
-                              capture_output=True, text=True, timeout=60)
-
-    def start_gate(self, *args, **env):
-        p = subprocess.Popen([str(self.gate), *args], env=self.env(**env), cwd=self.root,
-                             start_new_session=True, stdout=subprocess.PIPE, text=True)
-        self.addCleanup(self._kill, p)
-        return p
-
-    def _kill(self, p):
-        if p.poll() is None:
-            os.killpg(p.pid, signal.SIGKILL)
-            p.wait()
-        if p.stdout:
-            p.stdout.close()
-
-    def lines(self):
-        return timing.read(self.cfg.timing_log)
-
+class GateTests(GateProject):
     def test_slot_run_logs_and_passes_output_and_exit(self):
         r = self.run_gate(PY, "-c", "print('out'); raise SystemExit(4)")
         self.assertEqual((r.returncode, r.stdout), (4, "out\n"))
@@ -197,7 +176,7 @@ class GateTests(Project):
         time.sleep(1.5)
         self.assertIsNone(p.poll(), "a fourth run waits while all three slots are held")
 
-    def test_parallel_is_detected_and_takes_the_parallel_lock(self):
+    def test_parallel_is_detected_and_joins_the_parallel_lock(self):
         self.run_gate(PY, "-c", "pass", "-n", "4")
         (self.root / "Makefile").write_text("test:\n\tuv run pytest -n auto --maxprocesses 12\n")
         self.run_gate("make", "-C", str(self.root), "test", "-n", "--dry-run")  # make -n: prints only
@@ -206,7 +185,7 @@ class GateTests(Project):
         self.hold(self.locks / "gatep.lock")
         p = self.start_gate("--parallel", PY, "-c", "pass")
         time.sleep(1.5)
-        self.assertIsNone(p.poll(), "a second parallel suite waits for gatep.lock")
+        self.assertIsNone(p.poll(), "a parallel suite waits while gatep.lock is held exclusively")
         self.assertEqual(self.run_gate(PY, "-c", "print('serial')").stdout, "serial\n")
 
     def test_make_without_xdist_is_a_slot_run(self):

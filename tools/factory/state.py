@@ -264,6 +264,29 @@ def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = N
     return beat
 
 
+# ---------------------------------------------------------------- the quiet switch
+
+# Machine-level, like the gate that reads it: while the file exists, the gate admits one parallel
+# suite at a time at 6 workers (tools/factory/gate).
+QUIET = Path(os.environ.get("FACTORY_QUIET", "~/.local/state/factory/quiet")).expanduser()
+
+
+def set_quiet(on: bool) -> None:
+    if not on:
+        QUIET.unlink(missing_ok=True)
+    elif not QUIET.exists():  # a second "on" keeps the first one's time
+        QUIET.parent.mkdir(parents=True, exist_ok=True)
+        QUIET.touch()
+
+
+def quiet() -> dict | None:
+    """{"since": <time>} while the machine is quiet, else None. The file's existence is the switch."""
+    try:
+        return {"since": QUIET.stat().st_mtime}
+    except FileNotFoundError:
+        return None
+
+
 # ---------------------------------------------------------------- errors and checks
 
 # Machine-level, so a hook can record that it could not even load the project config.
