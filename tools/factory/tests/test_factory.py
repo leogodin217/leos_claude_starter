@@ -21,6 +21,7 @@ TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOLS))
 
 from factory import config, plans, state  # noqa: E402
+from factory.tests._support import own_environment  # noqa: E402
 
 GUARD_TOML = r"""
 [[guard.rules]]
@@ -67,8 +68,7 @@ class Tmp(unittest.TestCase):
         p0.start(); self.addCleanup(p0.stop)
         pq = mock.patch.object(state, "QUIET", self.root / "quiet")
         pq.start(); self.addCleanup(pq.stop)
-        p00 = mock.patch.dict(os.environ, {"FACTORY_ERRORS": str(self.errors)})
-        p00.start(); self.addCleanup(p00.stop)
+        own_environment(self, FACTORY_ERRORS=str(self.errors))
         # No real tmux in tests.
         p1 = mock.patch.object(state, "_tmux_sessions", return_value=set())
         p2 = mock.patch.object(state, "_screen_tail", return_value="")

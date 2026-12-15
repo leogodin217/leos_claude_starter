@@ -22,6 +22,19 @@ from factory import config, state, timing  # noqa: E402
 
 GATE_SRC = TOOLS / "factory" / "gate"
 
+SESSION_VARS = ("FACTORY_ROLE", "FACTORY_SESSION", "FACTORY_GATE_HELD", "FACTORY_TIMING_ID", "GATE_SERIES",
+                "PYTEST_XDIST_AUTO_NUM_WORKERS", "TMUX", "TMUX_PANE")
+"""What the session or gate that runs the kit suite sets for itself; no test may see it."""
+
+
+def own_environment(test: unittest.TestCase, **env: str) -> None:
+    """Until `test` ends, os.environ has `env` and none of SESSION_VARS."""
+    p = mock.patch.dict(os.environ, env)
+    p.start()
+    test.addCleanup(p.stop)
+    for k in SESSION_VARS:
+        os.environ.pop(k, None)  # the patch restores it
+
 
 class Project(unittest.TestCase):
     """A temp project: factory.toml (plus `extra_toml`), a state dir, errors kept in the temp dir."""
@@ -47,10 +60,10 @@ class Project(unittest.TestCase):
         self.kmsg.touch()
         for p in (mock.patch.object(state, "ERRORS", self.errors),
                   mock.patch.object(state, "QUIET", self.quiet),
-                  mock.patch.dict(os.environ, self.child_env()),
                   mock.patch.object(state, "_tmux_session_name", return_value=None)):
             p.start()
             self.addCleanup(p.stop)
+        own_environment(self, **self.child_env())
         self.cfg = config.load(self.cfg_path)
 
     def child_env(self, **extra) -> dict:
@@ -59,11 +72,7 @@ class Project(unittest.TestCase):
         return {**env, **extra}
 
     def env(self, **extra) -> dict:
-        env = {k: v for k, v in os.environ.items() if k not in ("TMUX", "TMUX_PANE", "GATE_SERIES",
-                                                               "FACTORY_TIMING_ID", "FACTORY_SESSION",
-                                                               "FACTORY_GATE_HELD",
-                                                               "PYTEST_XDIST_AUTO_NUM_WORKERS")}
-        return {**env, **self.child_env(), **extra}
+        return {**os.environ, **self.child_env(), **extra}
 
     def gate_copy(self) -> Path:
         """The real gate, copied, so its locks live in the temp dir and never touch the machine's."""
