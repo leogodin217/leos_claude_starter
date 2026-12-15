@@ -595,7 +595,7 @@ class Night:
                  "peak_rss_kb": line.get("peak_rss_kb") if line else None,
                  "max_proc_rss_kb": line.get("max_proc_rss_kb") if line else None,
                  "thp": line.get("thp") if line else timing.thp(), "log": str(log_path), "timing_id": tid}
-        text = log_path.read_text(errors="replace")
+        text = timing.last_attempt(log_path.read_text(errors="replace"))
         ctx = Ctx(check, tree, out, text, p.returncode, self.store)
         try:
             res = READERS[check.reader](ctx)

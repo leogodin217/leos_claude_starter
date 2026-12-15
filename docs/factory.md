@@ -20,7 +20,7 @@ Background and evidence: the vault research note *the control session as an acci
 | Guards | The rules a script can decide from the command alone | `hooks/factory_guard.py` with `[[guard.rules]]` from the project config |
 | Policy | Owner judgement no script can check | a file the project names (`paths.policy`); briefs point to it |
 | Observer | Reads the state, shows it, carries the owner's answers back | `factory status`, `factory watch`, `factory ui` |
-| Gate | One machine-wide lock for long and heavy runs: three slots, `--exclusive` takes all three, one parallel suite at a time | `gate` (source here; the project installs a copy where its sessions call it) |
+| Gate | One machine-wide lock for long and heavy runs: three slots, `--exclusive` takes all three; parallel suites share the slots, or run one at a time when the machine is quiet; a run killed for memory is re-run once | `gate` (source here; the project installs a copy where its sessions call it) |
 | Timing log | One JSON line per gate run: repo, commit, command, mode, wait, wall, exit, peak RSS of the whole run, THP | `timing.py`, `factory timings` |
 | Nightly | Heavy checks on each fleet repo's main, one at a time under `gate --exclusive`, from a systemd user timer | `nightly.py`, `factory nightly` |
 | Signal | One problem a night found, keyed by repo + check + subject, triaged by the owner | `signals.py`, `factory signals`, `hooks/factory_signals.py` |
@@ -84,6 +84,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `ask --session S --question Q [--option O]... [--recommendation R] [--impact I]` | Raise a structured decision; the same question twice is one ask |
 | `answer <id> "<text>"` | Answer from the command line |
 | `ui [--port 8765]` | The status page on localhost: progress, sessions, decisions needed (with an answer box), the last night and its signals, decisions and milestones |
+| `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
 | `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (repo + command) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct` |
 | `nightly run [--scheduled] [--only repo[:check]]` | One night (see below). `--scheduled` (the timer) applies the window and once-a-night rules |
 | `nightly plan` | The night as a dry run: every step and command, nothing run |
@@ -124,7 +125,8 @@ banner all report it, so a broken config cannot switch the guards off unnoticed.
 
 The gate runs each command through `timing.gate_main` (it finds the kit at `$FACTORY_KIT`, default
 the starter's main checkout, and runs the command bare when the kit is absent). The wrapper keeps the
-gate's locks and output exactly as they were (the command inherits the lock descriptors), samples the
+gate's locks and output exactly as they were (stdout passes through a pipe, so that the wrapper can count
+pytest's failures; on a terminal it is inherited; the command inherits the lock descriptors), samples the
 summed RSS of the command's process tree once a second, keeps the largest single process's peak exact
 (`max_proc_rss_kb`, as `/usr/bin/time -v` reports it), passes the exit code through (`128+N` for a
 signal) and appends one line to `[timing] log` (default `<state_dir>/timing.jsonl`). A run whose wrapper
@@ -139,6 +141,37 @@ exit 2: before this, a nested `--exclusive` waited forever on its parent's lock.
 
 Install the gate by copying `tools/factory/gate` (its locks live beside the copy); test the copy, then
 `mv` it over the old one.
+
+## Load: full use and quiet
+
+By default the three slots are the only limit: parallel suites run side by side, at whatever worker count
+they ask for. `factory quiet on` creates one machine-level file (`$FACTORY_QUIET`, default
+`~/.local/state/factory/quiet`); `off` removes it. The gate tests for the file at each admission attempt, so
+the switch starts no Python and a waiting run follows it. While it exists:
+
+- a parallel suite starts only when no other parallel suite runs, including one started before the switch;
+- every run admitted gets `PYTEST_XDIST_AUTO_NUM_WORKERS=6` (a lower preset is kept), which `-n auto`
+  honours. An explicit `-n N` is not changed; the gate says so on stderr;
+- the slots, `--exclusive` and serial suites are as always.
+
+## A crash is not a failure
+
+A command killed for memory is run once more, at once, in the same slot. The gate says so on stderr, and the
+second ending stands. The timing log gets two lines: the crash (`id` `<id>-crash`, `crash` the reason) and the
+re-run (the run's own `id`, `rerun_of`). What counts as killed for memory:
+
+| Ending | Re-run |
+|---|---|
+| The kernel log has an OOM kill of one of the run's processes, and the exit code is not 0 | yes: also when `make` reports it as exit 2, or pytest as a crashed worker and exit 1 |
+| Exit 137 without a kernel record | yes, except from a `timeout` command (its `-k` gives the same code) |
+| pytest counts more failed tests than crashed workers | no, whatever was killed |
+| SIGTERM, SIGINT or SIGHUP (to the wrapper or the command), or the gate itself is gone | no: someone stopped the run |
+| Any other exit: test failures, usage errors, a worker that crashed by itself | no |
+
+Each slot gives its run its own `oom_score_adj` (500 exclusive, 501-503 the slots). The kernel prints it in
+the OOM record, which is how the wrapper knows its own kill (on WSL2 the pid printed there belongs to another
+namespace), and it makes the kernel prefer a gate run, which can be re-run, over an editor or a session.
+A re-run repeats the whole command, so a gated command must be safe to repeat.
 
 ## Nightly checks
 

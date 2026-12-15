@@ -2,7 +2,8 @@
 
 The gate (tools/factory/gate, installed by copy where sessions call it) runs every command through
 `gate_main`, which runs the command as its child, samples the RSS of the child's whole process tree,
-and appends one line to the log when the command ends. A run whose wrapper is itself killed still
+and appends one line to the log when the command ends. A command killed for memory is a crash, not a
+failure: it is run once more, and the crash and the re-run are two lines (`_crash`). A run whose wrapper is itself killed still
 lands in the log: the wrapper keeps `<log>.running/<id>.json` fresh while it runs, and any reader
 folds an entry whose wrapper is gone into the log as `killed`.
 
@@ -18,6 +19,7 @@ import fcntl
 import json
 import os
 import re
+import select
 import shlex
 import signal
 import statistics
@@ -35,6 +37,7 @@ THP_PATH = Path("/sys/kernel/mm/transparent_hugepage/enabled")
 _PAGE_KB = os.sysconf("SC_PAGE_SIZE") // 1024
 SAMPLE_S = 1.0
 REFRESH_S = 10.0
+TEE_DRAIN_S = 5.0  # after the command ended: what is left in the pipe, or a process left behind that still writes
 
 
 def thp() -> str | None:
@@ -209,19 +212,124 @@ class _Sampler(threading.Thread):
                 self.on_refresh(self.peak)
 
 
+# ---------------------------------------------------------------- a crash or a failure
+
+KERNEL_LOG = Path(os.environ.get("FACTORY_KMSG", "/dev/kmsg"))
+RERUN_NOTE = "gate: running the command once more"
+_OOM_KILL = re.compile(r"Killed process \d+ \((.*?)\).*?anon-rss:(\d+)kB.*?oom_score_adj:(-?\d+)")
+_ANSI = re.compile(rb"\x1b\[[0-9;]*m")
+_PYTEST_END = re.compile(rb"^(?:=+ )?((?:\d+ [a-z]+(?:, )?)+) in \d[\d.]*s\b")
+_FAILED = re.compile(rb"(\d+) (?:failed|errors?)\b")
+_WORKER_CRASH = re.compile(rb"^worker '\w+' crashed while running ")
+
+
+class _KernelLog:
+    """The kernel log from now on. An OOM kill is this run's when it names this run's oom_score_adj:
+    the gate gives each slot its own value and every process of the run inherits it. The pid cannot
+    tell: on WSL2 the kernel logs the pid of an outer namespace."""
+
+    def __init__(self):
+        self.adj = int(Path("/proc/self/oom_score_adj").read_text())
+        self.fd = os.open(KERNEL_LOG, os.O_RDONLY | os.O_NONBLOCK)
+        os.lseek(self.fd, 0, os.SEEK_END)
+
+    def oom_kill(self) -> str | None:
+        """The run's first OOM kill since the start, described; None without one. Closes the log."""
+        data = b""
+        while True:
+            try:
+                chunk = os.read(self.fd, 8192)  # /dev/kmsg returns one record per read
+            except BrokenPipeError:
+                continue  # records were overwritten before they were read; go on with the oldest left
+            except BlockingIOError:
+                break
+            if not chunk:
+                break
+            data += chunk
+        os.close(self.fd)
+        for comm, rss, adj in _OOM_KILL.findall(data.decode(errors="replace")):
+            if self.adj != 0 and int(adj) == self.adj:  # 0 is every ungated process's value
+                return f"the kernel's OOM killer killed {comm} at {int(rss) / 1048576:.1f} GiB"
+        return None
+
+
+class _Tee(threading.Thread):
+    """Passes the command's stdout on unchanged and counts pytest's failed tests and crashed workers."""
+
+    def __init__(self, pipe):
+        super().__init__(daemon=True)
+        self.pipe, self.fd = pipe, pipe.fileno()
+        self.failed = self.crashed = 0
+        self.ended = threading.Event()
+
+    def run(self):
+        rest = b""
+        while True:
+            if not select.select([self.fd], [], [], 0.5)[0]:
+                if self.ended.is_set():
+                    break  # the command is gone; a process it left behind still holds the pipe
+                continue
+            chunk = os.read(self.fd, 65536)
+            if not chunk:
+                break
+            try:
+                view = memoryview(chunk)
+                while view:
+                    view = view[os.write(1, view):]
+            except OSError:
+                break  # our reader is gone: closing the pipe tells the command, as without the tee
+            *lines, rest = (rest + chunk).split(b"\n")
+            rest = rest[-4096:]
+            for line in lines:
+                self._count(line)
+        self._count(rest)
+        self.pipe.close()
+
+    def _count(self, line: bytes) -> None:
+        line = _ANSI.sub(b"", line)
+        if m := _PYTEST_END.match(line):
+            self.failed += sum(int(n) for n in _FAILED.findall(m[1]))
+        elif _WORKER_CRASH.match(line):
+            self.crashed += 1
+
+
+def _crash(cmd: list[str], code: int, kernel: _KernelLog | None, tee: _Tee | None) -> str | None:
+    """Why this ending is a crash (killed for memory), or None.
+
+    The kernel's own record decides: make turns a killed pytest into exit 2, and pytest turns a killed
+    xdist worker into a failed test and exit 1. Exit 137 alone also counts, except from `timeout`,
+    whose -k gives the same code. A run in which any test really failed is a failure, whatever else
+    was killed: pytest counts each crashed worker's test as failed, so only the surplus is real."""
+    oom = kernel.oom_kill() if kernel else None
+    if code in (0, 128 + signal.SIGHUP, 128 + signal.SIGINT, 128 + signal.SIGTERM):
+        return None
+    if tee and tee.failed > tee.crashed:
+        return None
+    if oom:
+        return oom
+    return "exit 137" if code == 137 and Path(cmd[0]).name != "timeout" else None
+
+
+def last_attempt(output: str) -> str:
+    """A gate run's captured output without the attempt that crashed, if it was run once more."""
+    return output.rpartition(RERUN_NOTE)[2]
+
+
 # ---------------------------------------------------------------- the wrapper
 
 
-def _start_record(mode: str, queued: float | None, cmd: list[str]) -> tuple[dict, Path]:
+def _start_record(mode: str, queued: float | None, cmd: list[str], run_id: str,
+                  rerun_of: str | None) -> tuple[dict, Path]:
     cfg = _config.load()
     log = cfg.timing_log
     fold_orphans(log)
     now = time.time()
     rec = {
-        "v": 1, "kind": "run", "id": os.environ.get("FACTORY_TIMING_ID") or uuid.uuid4().hex[:16],
+        "v": 1, "kind": "run", "id": run_id, "rerun_of": rerun_of,
         "source": "gate", "series": os.environ.get("GATE_SERIES") or shlex.join(cmd),
         "command": shlex.join(cmd), "cwd": os.getcwd(), "mode": mode, "session": _session_name(),
         "queued": queued, "start": now, "wait_s": round(now - queued, 3) if queued else None,
+        "auto_workers": os.environ.get("PYTEST_XDIST_AUTO_NUM_WORKERS"),  # 6 when the gate is quiet
         "thp": thp(), "parent": None,
         **repo_info(Path.cwd(), cmd, cfg),
     }
@@ -253,45 +361,101 @@ def _split(argv: list[str]) -> tuple[str, float | None, list[str]]:
     return mode, queued, cmd
 
 
+class _Control:
+    """The signals of one gate run. A run that was told to stop is never run again."""
+
+    def __init__(self):
+        self.proc: subprocess.Popen | None = None
+        self.signalled = False
+        self.parent = os.getppid()
+        # The terminal sends SIGINT/SIGQUIT to the whole foreground group, the command included:
+        # the wrapper only outlives it to log. Handlers (not SIG_IGN) are reset by exec in the child.
+        for sig in (signal.SIGINT, signal.SIGQUIT):
+            signal.signal(sig, self._note)
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, self._forward)
+
+    def _note(self, *_):
+        self.signalled = True
+
+    def _forward(self, sig, _frame):
+        self.signalled = True
+        if self.proc:
+            try:
+                self.proc.send_signal(sig)
+            except OSError:
+                pass
+
+    def stopped(self) -> bool:
+        """Signalled, or the gate that started us is gone: nobody waits for the result."""
+        return self.signalled or os.getppid() != self.parent
+
+
+def _tee_target() -> dict:
+    """Popen's streams for a counted stdout; none (inherit) on a terminal, which the command may ask about."""
+    try:
+        out = os.fstat(1)
+        if os.isatty(1):
+            return {}
+    except OSError:
+        return {}
+    try:
+        err = os.fstat(2)
+        same = (out.st_dev, out.st_ino) == (err.st_dev, err.st_ino)
+    except OSError:
+        same = False
+    # With 2>&1 both go through the one pipe, so their lines keep their order.
+    return {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT if same else None}
+
+
 def gate_main(argv: list[str]) -> int:
-    """`gate_main(["--mode", m, "--queued", t, "--", *cmd])`: run cmd, log it, return its exit code."""
+    """`gate_main(["--mode", m, "--queued", t, "--", *cmd])`: run cmd, log it, return its exit code.
+    A command killed for memory is run once more; the second ending stands, whatever it is."""
     mode, queued, cmd = _split(argv)
     if not cmd:
         return 0
-    rec = log = None
+    run_id = os.environ.get("FACTORY_TIMING_ID") or uuid.uuid4().hex[:16]
+    ctl = _Control()
+    code, crash = _attempt(cmd, mode, queued, ctl, run_id)
+    if crash:
+        print(f"gate: killed for memory ({crash}): a crash, not a failure\n{RERUN_NOTE}", file=sys.stderr, flush=True)
+        # The re-run keeps the run's id: it is the run of record for whoever looks the id up.
+        code, crash = _attempt(cmd, mode, None, ctl, run_id, rerun_of=f"{run_id}-crash")
+        if crash:
+            print(f"gate: killed for memory again ({crash}); not run a third time", file=sys.stderr)
+    return code
+
+
+def _attempt(cmd: list[str], mode: str, queued: float | None, ctl: _Control, run_id: str,
+             rerun_of: str | None = None) -> tuple[int, str | None]:
+    """Run cmd once and log it: its exit code, and why it crashed (None when it was told to stop)."""
+    rec = log = kernel = None
     try:
-        rec, log = _start_record(mode, queued, cmd)
+        rec, log = _start_record(mode, queued, cmd, run_id, rerun_of)
         _write_running(log, rec, 0)
     except Exception as exc:  # timing never stops a run; it leaves a trace for `factory check`
         state.record_error("gate timing", f"{type(exc).__name__}: {exc}")
         rec = None
-
-    proc_box: list[subprocess.Popen] = []
-
-    def forward(sig, _frame):
-        if proc_box:
-            try:
-                proc_box[0].send_signal(sig)
-            except OSError:
-                pass
-
-    # The terminal sends SIGINT/SIGQUIT to the whole foreground group, the command included:
-    # the wrapper only outlives it to log. Handlers (not SIG_IGN) are reset by exec in the child.
-    for sig in (signal.SIGINT, signal.SIGQUIT):
-        signal.signal(sig, lambda *_: None)
-    for sig in (signal.SIGTERM, signal.SIGHUP):
-        signal.signal(sig, forward)
+    try:
+        kernel = _KernelLog()
+    except (OSError, ValueError) as exc:
+        state.record_error("gate kernel log", f"only exit 137 counts as a crash: {type(exc).__name__}: {exc}")
 
     try:
-        proc = subprocess.Popen(cmd, close_fds=False)  # the gate's lock fds stay inherited, as before
+        proc = subprocess.Popen(cmd, close_fds=False, **_tee_target())  # the gate's lock fds stay inherited
     except OSError as exc:
         print(f"gate: {cmd[0]}: {exc.strerror}", file=sys.stderr)
         code = 127 if isinstance(exc, FileNotFoundError) else 126
         _finish(rec, log, code, 0, 0)
-        return code
-    proc_box.append(proc)
+        return code, None
+    ctl.proc = proc
+    if ctl.signalled:  # the signal came before there was a command to forward it to
+        proc.send_signal(signal.SIGTERM)
 
-    sampler = None
+    tee = sampler = None
+    if proc.stdout is not None:
+        tee = _Tee(proc.stdout)
+        tee.start()
     if rec is not None:
         sampler = _Sampler(proc.pid, lambda peak: _safe(_write_running, log, rec, peak))
         sampler.start()
@@ -300,13 +464,20 @@ def gate_main(argv: list[str]) -> int:
     code = os.waitstatus_to_exitcode(status)
     sig = -code if code < 0 else None
     code = 128 + sig if sig else code
+    if tee is not None:
+        tee.ended.set()
+        tee.join(TEE_DRAIN_S)
     peak = 0
     if sampler is not None:
         sampler.done.set()
         sampler.join(timeout=5)
         peak = sampler.peak
-    _finish(rec, log, code, peak, usage.ru_maxrss, sig)
-    return code
+    crash = _crash(cmd, code, kernel, tee)
+    if ctl.stopped():
+        crash = None
+    _finish(rec, log, code, peak, usage.ru_maxrss, sig, crash,
+            f"{run_id}-crash" if crash and rerun_of is None else run_id)
+    return code, crash
 
 
 def _safe(fn, *args):
@@ -316,16 +487,17 @@ def _safe(fn, *args):
         state.record_error("gate timing", f"{type(exc).__name__}: {exc}")
 
 
-def _finish(rec, log, code, peak, max_proc, sig=None) -> None:
+def _finish(rec, log, code, peak, max_proc, sig=None, crash=None, line_id=None) -> None:
     if rec is None:
         return
 
     def done():
         end = time.time()
-        rec.update(end=end, wall_s=round(end - rec["start"], 3), exit=code, signal=sig, killed=False,
-                   peak_rss_kb=max(peak, max_proc), max_proc_rss_kb=max_proc)
+        line = {**rec, "id": line_id or rec["id"], "end": end, "wall_s": round(end - rec["start"], 3),
+                "exit": code, "signal": sig, "killed": False, "crash": crash,
+                "peak_rss_kb": max(peak, max_proc), "max_proc_rss_kb": max_proc}
         with _Locked(log):
-            _append_unlocked(log, [rec])
+            _append_unlocked(log, [line])
             (running_dir(log) / f"{rec['id']}.json").unlink(missing_ok=True)
 
     _safe(done)

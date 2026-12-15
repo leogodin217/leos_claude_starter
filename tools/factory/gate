@@ -3,8 +3,21 @@
 #   gate <cmd...>              long suite: one of three slots
 #   gate --exclusive <cmd...>  heavy run (example worlds, exports, real emits): all three slots
 #   gate --parallel <cmd...>   force parallel mode (detected automatically otherwise)
-# A parallel suite (pytest -n / xdist, ~5 GB at 12 workers) also takes gatep.lock, so only
-# one runs at a time, beside at most two serial suites. 2026-12-14, after forge PR #100.
+#
+# Full use (owner, 2026-12-15): parallel suites (pytest -n / xdist, ~5 GB at 12 workers) run side
+# by side; the three slots are the only limit, and swapping is accepted. Each holds gatep.lock
+# shared, so that a quiet run can see it. (2026-12-14 to 12-15 gatep.lock admitted one at a time.)
+#
+# Quiet (owner, 2026-12-15): while the file $FACTORY_QUIET exists (`factory quiet on|off|status`;
+# default ~/.local/state/factory/quiet), a run admitted drops `-n auto` to 6 workers, and a parallel
+# suite waits until no other one runs. The file is read at every admission attempt, so a waiting run
+# follows a switch; a run already going is left alone. gateq.lock lets one quiet suite in at a time:
+# it waits for gatep.lock exclusively, then keeps it shared, so "off" admits others at once.
+#
+# Crashes (2026-12-15): the wrapper (factory/timing.py) re-runs a command killed for memory once, in
+# the same slot. Each slot sets its own oom_score_adj (500-503, inherited by the whole run): the
+# kernel then kills a gate run, which can be re-run, before an editor or a session, and the value in
+# its log line names the run (the pid there is useless on WSL2: another namespace's).
 #
 # Timing (2026-12-14): every run appends one JSON line to the factory timing log through the
 # factory kit's wrapper ($FACTORY_KIT/factory/timing.py, default the starter's main checkout).
@@ -19,6 +32,7 @@ D=$(dirname "$(readlink -f "$0")")
 QUEUED=$(date +%s.%N)
 KIT=${FACTORY_KIT:-$HOME/projects/leos_claude_starter/tools}
 PY=${FACTORY_PYTHON:-/usr/bin/python3}  # not a venv python3 that PATH may point at
+QUIET=${FACTORY_QUIET:-$HOME/.local/state/factory/quiet}
 run() {  # run <mode> <cmd...>
   if [[ -f $KIT/factory/timing.py ]]; then
     "$PY" -I -c 'import sys; sys.path.insert(0, sys.argv[1]); from factory.timing import gate_main; sys.exit(gate_main(sys.argv[2:]))' \
@@ -34,10 +48,25 @@ nested() {  # nested <mode> <cmd...>: inside a gate's command; run at once if th
   echo "gate: this $1 run is inside a gate that holds $FACTORY_GATE_HELD, so it would wait forever on its own lock; run it outside the gate" >&2
   exit 2
 }
+parallel_lock() {  # parallel_lock <quiet 0|1>: join the running parallel suites (fd 6), or fail
+  exec 6>"$D/gatep.lock"
+  if [[ $1 == 0 ]]; then flock -n -s 6; return; fi
+  exec 5>"$D/gateq.lock"
+  flock -n 5 && flock -n 6 && flock -s 6
+}
+admitted() {  # admitted <quiet 0|1> <oom_score_adj>: what the run inherits
+  if [[ $1 == 1 ]]; then
+    [[ $PYTEST_XDIST_AUTO_NUM_WORKERS =~ ^[1-6]$ ]] || export PYTEST_XDIST_AUTO_NUM_WORKERS=6
+    echo "gate: quiet is on: one parallel suite at a time, -n auto is $PYTEST_XDIST_AUTO_NUM_WORKERS workers (an explicit -n N is not changed)" >&2
+  fi
+  { echo "$2" > /proc/$$/oom_score_adj; } 2>/dev/null
+}
+quiet() { [[ -e $QUIET ]] && echo 1 || echo 0; }
 if [[ $1 == --exclusive ]]; then
   shift
   [[ -n $FACTORY_GATE_HELD ]] && nested exclusive "$@"
   exec 7>"$D/gate.lock" 8>"$D/gate2.lock" 9>"$D/gate3.lock"; flock 7; flock 8; flock 9
+  admitted "$(quiet)" 500
   export FACTORY_GATE_HELD=exclusive; run exclusive "$@"; exit $?
 fi
 PAR=0
@@ -54,12 +83,17 @@ fi
 MODE=slot
 [[ $PAR == 1 ]] && MODE=parallel
 [[ -n $FACTORY_GATE_HELD ]] && nested $MODE "$@"
-if [[ $PAR == 1 ]]; then exec 6>"$D/gatep.lock"; flock 6; fi
 export FACTORY_GATE_HELD=$MODE
 while :; do
-  for s in gate.lock gate2.lock gate3.lock; do
-    exec 9>"$D/$s"
-    if flock -n 9; then run $MODE "$@"; rc=$?; flock -u 9; exit $rc; fi
-  done
-  sleep 10
+  Q=$(quiet)
+  if [[ $PAR == 0 ]] || parallel_lock "$Q"; then
+    adj=500
+    for s in gate.lock gate2.lock gate3.lock; do
+      ((++adj))
+      exec 9>"$D/$s"
+      if flock -n 9; then admitted "$Q" $adj; run $MODE "$@"; rc=$?; flock -u 9; exit $rc; fi
+    done
+  fi
+  exec 5>&- 6>&-  # hold nothing while waiting
+  sleep 2
 done
