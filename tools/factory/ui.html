@@ -231,7 +231,8 @@ function renderNightly(n) {
     const mins = l.end ? `${Math.round((l.end - l.start) / 60)} min` : "running";
     head = `<div class="kv"><span class="badge ${cls(l.status || "running")}">${esc(l.status || "running")}</span>
       <b>${esc(l.night)}</b>: ${l.passed}/${l.checks} checks exit 0, ${mins}${l.max_peak_kb ? `, max peak ${gib(l.max_peak_kb)} (THP ${esc(l.thp)})` : ""}
-      ${l.failed.length ? `<br>failed: ${esc(l.failed.join(", "))}` : ""}</div>`;
+      ${l.failed.length ? `<br>failed: ${esc(l.failed.join(", "))}` : ""}
+      ${l.triaged.length ? `<br>failed with no untriaged signal: ${esc(l.triaged.join(", "))}` : ""}</div>`;
   }
   const rows = n.signals.slice(0, 8).map(x => `<div class="sess">
       <div><span class="badge ${cls(x.severity)}">${esc(x.severity)}</span>${x.state !== "open" ? ` <span class="badge ${cls(x.state)}">${esc(x.state)}</span>` : ""}</div>

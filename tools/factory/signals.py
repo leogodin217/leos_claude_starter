@@ -3,7 +3,8 @@
 The nightly runner reports what each check saw (`Observation`s for problems, `Point`s for metrics);
 `reconcile` turns a night of them into signals:
 - a new problem opens a signal (state `open`: untriaged);
-- a problem seen again updates its signal (last night, nights seen, history);
+- a problem seen again updates its signal (last night, nights seen, history); a triaged signal also
+  reopens when the problem's fingerprint is not the one it was triaged with, or when it has none;
 - a problem not seen again, by a check that ran to the end, closes its signal (state `closed`);
 - a metric (wall time, peak, coverage) flags against the median of its earlier points, only when the
   move persists or is large; while its signal is open the reference is frozen, so a regression that
@@ -41,7 +42,8 @@ class Observation:
     cls: str             # correctness | failure | timeout | infra | ...
     title: str
     detail: str = ""
-    fingerprint: str | None = None  # a change reopens a triaged signal; None: the subject alone
+    fingerprint: str | None = None  # what it reports: a change reopens a triaged signal. None: it cannot
+                                    # say what it reports, so it reopens whenever it is seen
     accept: dict | None = None      # what dismissal does: {"copy": [src, dst]} or {"remove": path}
 
 
@@ -259,12 +261,12 @@ def observe(store: Path, night: str, obs: Observation, value=None, reference=Non
 
 
 def _changed(sig: dict, obs: Observation) -> bool:
-    """A triaged signal reopens when what it reports changed since triage."""
+    """A triaged signal reopens when what it reports changed since triage, or cannot be compared."""
     if sig["cls"] in ("timing", "coverage"):
         # a new flag after a dismissal is judged on points since the dismissal: a new problem
         return sig["state"] == "dismissed"
     at_triage = (sig.get("triage") or {}).get("fingerprint")
-    return obs.fingerprint is not None and obs.fingerprint != at_triage
+    return obs.fingerprint is None or obs.fingerprint != at_triage
 
 
 def close(store: Path, sig: dict, night: str, why: str) -> None:

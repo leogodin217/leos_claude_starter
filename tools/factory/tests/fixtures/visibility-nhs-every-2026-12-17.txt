@@ -1,0 +1,36 @@
+193a67635fc2 tick_collision           history kind=cancer_clinic,record_id=2d12877e687b8e3f5596ce7d8558f0bf4395a6f597233279a56ab836893aa365,property=booking__next_opening,sim_time=64977323234483992 | source: FOUND log: 2 entries at 1737508523s (0 empty)
+193a67635fc2 tick_collision           history kind=cancer_clinic,record_id=2d12877e687b8e3f5596ce7d8558f0bf4395a6f597233279a56ab836893aa365,property=booking__next_opening,sim_time=64977323234483992 | dimensional: SCOPE(the config does not export the damaged table/column)
+193a67635fc2 tick_collision           history kind=cancer_clinic,record_id=2d12877e687b8e3f5596ce7d8558f0bf4395a6f597233279a56ab836893aa365,property=booking__next_opening,sim_time=64977323234483992 | base-end: SCOPE(a tape's-end snapshot has no time axis)
+a904cd3e0c0c tick_collision           history kind=patient,record_id=01d2b7729b50943f61a0546690d95836c75e78c5ffc1a0ae12e06aa3cfc5263f,property=status,sim_time=55293668853193826 | dimensional: MISSING(a history fact / SCD-2 version of 01d2b7729b50943f61a0546690d95836c75e78c5ffc1a0ae12e06aa3cfc5263f.status at 55293668853193826 does not carry the as-of value)
+985c591a4472 tick_collision           history kind=patient,record_id=2c2508fd27dcbae7ba630307b8988ea604ed1d59cc8c4ee1cb3790aadcfc967f,property=status,sim_time=69693664092530504 | dimensional: MISSING(a history fact / SCD-2 version of 2c2508fd27dcbae7ba630307b8988ea604ed1d59cc8c4ee1cb3790aadcfc967f.status at 69693664092530504 does not carry the as-of value)
+0d56a2d01d2f tick_collision           history kind=patient,record_id=5097d016f7b1f25d840f94447c811084450b93729b0d3c912f2e4683603f4b32,property=status,sim_time=25499857075524844 | dimensional: MISSING(a history fact / SCD-2 version of 5097d016f7b1f25d840f94447c811084450b93729b0d3c912f2e4683603f4b32.status at 25499857075524844 does not carry the as-of value)
+887863353e87 tick_collision           history kind=patient,record_id=53d49a9fa49fba39e8eeafe80c8c42800a70d467408abb02a27b7af4c8c64b6a,property=status,sim_time=22027776653164466 | dimensional: MISSING(a history fact / SCD-2 version of 53d49a9fa49fba39e8eeafe80c8c42800a70d467408abb02a27b7af4c8c64b6a.status at 22027776653164466 does not carry the as-of value)
+60eb9641618b tick_collision           history kind=patient,record_id=59b83e4f2f7716c95c9b440d57e098d2d168cb1553803a2c970ec4abbc9bbd39,property=status,sim_time=3834784760269847 | dimensional: MISSING(a history fact / SCD-2 version of 59b83e4f2f7716c95c9b440d57e098d2d168cb1553803a2c970ec4abbc9bbd39.status at 3834784760269847 does not carry the as-of value)
+5685cba4a005 tick_collision           history kind=patient,record_id=681cd5857395bda97ca7f2685fd98aa8d5c7b4735d50d13fe40fe7d78210d1a4,property=status,sim_time=47898756543870152 | dimensional: MISSING(a history fact / SCD-2 version of 681cd5857395bda97ca7f2685fd98aa8d5c7b4735d50d13fe40fe7d78210d1a4.status at 47898756543870152 does not carry the as-of value)
+99bff6974dc0 tick_collision           history kind=patient,record_id=6afa6468c238d0aa5fc61a0ba26d85e34ae27be47af369970bf08c6a212c401d,property=status,sim_time=28329134108623332 | dimensional: MISSING(a history fact / SCD-2 version of 6afa6468c238d0aa5fc61a0ba26d85e34ae27be47af369970bf08c6a212c401d.status at 28329134108623332 does not carry the as-of value)
+580c827f4845 tick_collision           history kind=patient,record_id=6b19e8c60a4c6715dcd43595d7cbd80e2cecc4e203600e2bf7e40eb6d4e40cde,property=status,sim_time=35212265418602511 | dimensional: MISSING(a history fact / SCD-2 version of 6b19e8c60a4c6715dcd43595d7cbd80e2cecc4e203600e2bf7e40eb6d4e40cde.status at 35212265418602511 does not carry the as-of value)
+bff4e3307e37 tick_collision           history kind=patient,record_id=8dda2960a0e7cc0d19a79f8d452486d801dc3e3d112eb1fdedc70fcfdb1c5c6f,property=status,sim_time=56197164122598060 | dimensional: MISSING(a history fact / SCD-2 version of 8dda2960a0e7cc0d19a79f8d452486d801dc3e3d112eb1fdedc70fcfdb1c5c6f.status at 56197164122598060 does not carry the as-of value)
+6c152e3fbb68 tick_collision           history kind=patient,record_id=9cc9d4f8101e39d4044f738cb52d16127b932138118137a46b281b3aac3bf8bf,property=status,sim_time=64667906834569911 | dimensional: MISSING(a history fact / SCD-2 version of 9cc9d4f8101e39d4044f738cb52d16127b932138118137a46b281b3aac3bf8bf.status at 64667906834569911 does not carry the as-of value)
+0500e6ea5cb6 tick_collision           history kind=patient,record_id=ac5cf51aa961c05bb9218b757ebbcaf039f733c5200d1299dba1d2a4b6e181ce,property=status,sim_time=23319734617039469 | dimensional: MISSING(a history fact / SCD-2 version of ac5cf51aa961c05bb9218b757ebbcaf039f733c5200d1299dba1d2a4b6e181ce.status at 23319734617039469 does not carry the as-of value)
+5563c29706df tick_collision           history kind=patient,record_id=ae434ac07252a3a9076c0fa4a451d739be7e723c39b4311ada06e0020ee4f614,property=status,sim_time=51745546115530974 | dimensional: MISSING(a history fact / SCD-2 version of ae434ac07252a3a9076c0fa4a451d739be7e723c39b4311ada06e0020ee4f614.status at 51745546115530974 does not carry the as-of value)
+e3bff50b9026 tick_collision           history kind=patient,record_id=c1cda56f524b95765cf66515d41cc57f478cca0a21ad73e29b543d08fe562bf8,property=status,sim_time=68106868776053729 | dimensional: MISSING(a history fact / SCD-2 version of c1cda56f524b95765cf66515d41cc57f478cca0a21ad73e29b543d08fe562bf8.status at 68106868776053729 does not carry the as-of value)
+8b89470f4c1f tick_collision           history kind=patient,record_id=c263c208ded402eb4f36289f05477dd1c0f5b3fd30e385ad95b8af3c8051e059,property=status,sim_time=28324210058257003 | dimensional: MISSING(a history fact / SCD-2 version of c263c208ded402eb4f36289f05477dd1c0f5b3fd30e385ad95b8af3c8051e059.status at 28324210058257003 does not carry the as-of value)
+61761645c5c2 tick_collision           history kind=patient,record_id=d1206600196a388abfab71c67daec2d892ae9ebc9e11f569e5c9f04811ebb124,property=status,sim_time=12422952664842618 | dimensional: MISSING(a history fact / SCD-2 version of d1206600196a388abfab71c67daec2d892ae9ebc9e11f569e5c9f04811ebb124.status at 12422952664842618 does not carry the as-of value)
+96980cb06c7e tick_collision           history kind=patient,record_id=d1b58a079242cb5d8d4a0c41f04544664bb8a8960f84f6b0ea6149c2355c242c,property=status,sim_time=63046080409948595 | dimensional: MISSING(a history fact / SCD-2 version of d1b58a079242cb5d8d4a0c41f04544664bb8a8960f84f6b0ea6149c2355c242c.status at 63046080409948595 does not carry the as-of value)
+== per class (verdict counts) ==
+class column_rename: FOUND=6
+class dangling_reference: FOUND=14 SCOPE=4
+class deleted_row: FOUND=18
+class dropped_event: FOUND=4896 SCOPE=2406
+class duplicate_row: FOUND=18
+class frozen_series_event: FOUND=9251 SCOPE=3073
+class interval_gap: FOUND=181 SCOPE=905
+class mispointed_reference: FOUND=14 SCOPE=4
+class missing_value: FOUND=15 SCOPE=3
+class mistyped_reference: FOUND=14 SCOPE=4
+class phantom_row: FOUND=18
+class tick_collision: FOUND=11433 MISSING=16 SCOPE=6131
+class typo_value: FOUND=6 SCOPE=12
+reference-unrenderable notices: base-end=0 base-slice=0 dimensional=0 source=0 stream=0 tier1=0 total=0
+closing versions in this tree: yes
+visibility: 6407 defects x 6 modes, 16 MISSING/UNCLASSIFIED, 0 MISDECLARED (a corrupter gap, not an export's)

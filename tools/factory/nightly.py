@@ -16,6 +16,19 @@ Readers (config `reader`):
                   kit's own differences(); options: records, kit, seed (first baseline)
   real-emit       the real-emit kit's SUMMARY.txt steps and MISSING counts; options: work
   peaks           the peaks kit's run lines; options: log
+
+Every problem carries a fingerprint of what it reports, so that a triaged signal reopens when that
+changes (signals.py):
+  a failing test      its error, pytest's `E` lines (or the summary line's reason); with many failing
+                      tests, every test's name and error
+  a moved export      each difference from the baseline
+  a failed export     its exit code and error lines
+  a real-emit step    each failing checker's failing cases; a failing export's mode, exit code and
+                      error; the files that differ between two runs; the exports over the peak limit
+  MISSING             the count and each case
+Totals of what was checked are left out: they move with every change to the checked repo, and the
+problem does not. So are the night's own paths, times and peaks. A problem whose output does not say
+what failed (a timeout, a crash, an exit code alone) has no fingerprint: it reopens every night.
 """
 
 from __future__ import annotations
@@ -101,6 +114,14 @@ def _fp(*parts: str) -> str:
     return hashlib.sha1("\n".join(parts).encode()).hexdigest()[:12]
 
 
+# What differs between two nights that report the same thing, besides the check's own folders: temp
+# folders (not the names under them), addresses, and the number of the pytest worker. No more than that:
+# a value masked here is a change no one sees.
+_VARYING = ((re.compile(r"/tmp/(pytest-of-[^/\s]+/pytest-\d+(/popen-gw\d+)?|[^\s/'\":,)]+)"), "<tmp>"),
+            (re.compile(r"\bkit-det\.\w+"), "<tmp>"),
+            (re.compile(r"\bat 0x[0-9a-f]+"), "at 0x"), (re.compile(r"\bgw\d+\b"), "gw"))
+
+
 @dataclass
 class Result:
     """What a reader made of one check's output."""
@@ -123,6 +144,17 @@ class Ctx:
     def obs(self, subject, severity, cls, title, detail="", **kw) -> Observation:
         return Observation(self.check.repo, self.check.name, subject, severity, cls, title, detail, **kw)
 
+    def reported(self, code: int | str, lines: list[str]) -> str | None:
+        """The fingerprint of an exit code or count and the lines that say what failed, in any order.
+        None without such a line: the code alone cannot tell one cause from another."""
+        said = []
+        for line in lines:
+            line = line.replace(str(self.out), "<out>").replace(str(self.tree), "<tree>")
+            for pattern, steady in _VARYING:
+                line = pattern.sub(steady, line)
+            said.append(line.strip())
+        return _fp(str(code), *sorted(said)) if any(said) else None
+
 
 # ---------------------------------------------------------------- readers
 
@@ -132,9 +164,39 @@ _ENTER = re.compile(r"^make\[\d+\]: Entering directory '([^']+)'")
 _LEAVE = re.compile(r"^make\[\d+\]: Leaving directory")
 
 
+_CASE = re.compile(r"^(?:FAILED|ERROR) ([^\s\[]+(?:\[.*?\])?)(?: - (.*))?$")
+_SECTION = re.compile(r"^_+ (?:ERROR collecting |ERROR at (?:setup|teardown) of )?(.+) _+$")
+
+
+def _errors(log: str) -> dict[str, list[str]]:
+    """The `E` lines of each failure section, by the test its heading names."""
+    out: dict[str, list[str]] = {}
+    name = None
+    for line in log.splitlines():
+        if m := _SECTION.match(line):
+            name = m.group(1)
+        elif line.startswith("==="):
+            name = None
+        elif name and line.startswith("E  "):
+            out.setdefault(name, []).append(line)
+    return out
+
+
+def _cause(line: str, errors: dict[str, list[str]]) -> list[str]:
+    """What the test of one summary line reported. The line itself carries no reason when the test's
+    name fills the terminal's width, so its section's errors come first."""
+    m = _CASE.match(line)
+    if not m:
+        return []
+    path, _, test = m.group(1).partition("::")
+    name, bracket, param = test.partition("[")
+    heading = name.replace("::", ".") + bracket + param if test else path
+    return errors.get(heading) or [m.group(2) or ""]
+
+
 def read_pytest(c: Ctx) -> Result:
     res = Result()
-    failures: dict[str, str] = {}
+    failures: dict[str, list[str]] = {}  # the node's summary lines: names that differ after a space share one
     dirs: list[Path] = []
     for line in c.log.splitlines():
         if m := _ENTER.match(line):
@@ -148,16 +210,22 @@ def read_pytest(c: Ctx) -> Result:
                     node = f"{dirs[-1].relative_to(c.tree)}/{node}"
                 except ValueError:
                     pass
-            failures.setdefault(node, line[:300])
+            failures.setdefault(node, []).append(line)
+    errors = _errors(c.log)
+    fps = {}
+    for node, lines in failures.items():
+        causes = [c.reported(node, _cause(line, errors)) for line in lines]
+        fps[node] = _fp(*sorted(causes)) if all(causes) else None
     if len(failures) > MANY:
         nodes = sorted(failures)
         res.observations.append(c.obs("many failures", SEVERE, "correctness",
                                       f"{len(nodes)} tests fail on main",
                                       "\n".join(nodes[:MANY]) + f"\n... and {len(nodes) - MANY} more",
-                                      fingerprint=_fp(*nodes)))
+                                      fingerprint=_fp(*nodes, *(fps[n] for n in nodes)) if all(fps.values()) else None))
     else:
-        for node, line in sorted(failures.items()):
-            res.observations.append(c.obs(node, SEVERE, "correctness", f"fails on main: {node}", line))
+        for node, lines in sorted(failures.items()):
+            res.observations.append(c.obs(node, SEVERE, "correctness", f"fails on main: {node}", lines[0][:300],
+                                          fingerprint=fps[node]))
     if c.exit != 0 and not failures:
         res.observations.append(c.obs(f"exit {c.exit}", SEVERE, "failure",
                                       f"exited {c.exit} with no failing test named", _tail(c.log)))
@@ -170,7 +238,7 @@ def read_pytest(c: Ctx) -> Result:
         except (OSError, ValueError, KeyError, TypeError):
             if c.exit == 0:
                 res.observations.append(c.obs("coverage report", WARN, "failure",
-                                              f"no coverage report at {cov}"))
+                                              f"no coverage report at {cov}", fingerprint=_fp("no report")))
     res.summary = f"{len(failures)} failing" + (f", {res.summary}" if res.summary else "")
     return res
 
@@ -211,15 +279,23 @@ def read_clean_identity(c: Ctx) -> Result:
         notes.append(f"baseline seeded from {seed}")
     differences = _load_kit_module(kit / "clean_identity.py").differences
 
+    failed: dict[tuple[str, str], tuple[int, list[str]]] = {}
+    said: list[str] = []  # what the kit printed since the export before
     for line in c.log.splitlines():
-        if m := _CI_LINE.match(line):
+        if m := _CI_FAIL.match(line):
+            failed[m["world"], m["config"]] = int(m["code"]), said
+            said = []
+        elif not (m := _CI_LINE.match(line)):
+            said += [] if line.startswith("run_all ") else [line]  # its heading has the night's time and commit
+        else:
+            said = []
             res.exports.append({"world": m["world"], "config": m["config"], "exit": int(m["exit"]),
                                 "wall_s": _wall(m["wall"]), "max_proc_rss_kb": int(m["peak"]),
                                 "thp": _thp(m["thp"])})
-    failed = {(m["world"], m["config"]): int(m["code"]) for line in c.log.splitlines() if (m := _CI_FAIL.match(line))}
-    for (w, cf), code in sorted(failed.items()):
+    for (w, cf), (code, said) in sorted(failed.items()):
         res.observations.append(c.obs(f"{w}/{cf}", SEVERE, "failure", f"{w}/{cf}: the export did not finish (kit exit {code})",
-                                      "\n".join(l for l in c.log.splitlines() if l.startswith(f"{w}/"))[-1500:]))
+                                      "\n".join(l for l in c.log.splitlines() if l.startswith(f"{w}/"))[-1500:],
+                                      fingerprint=c.reported(code, said)))
     tonight = {f.name: f for f in sorted(records.glob("*.json"))} if records and records.is_dir() else {}
     matched = adopted = 0
     for name, f in tonight.items():
@@ -248,7 +324,7 @@ def read_clean_identity(c: Ctx) -> Result:
                 if (rec["world"], rec["config"]) not in failed:
                     res.observations.append(c.obs(subject, WARN, "correctness", f"{subject}: in the baseline, not exported tonight",
                                                   "a published config removed from main, or a world the kit skipped",
-                                                  accept={"remove": str(b)}))
+                                                  fingerprint=_fp("not exported"), accept={"remove": str(b)}))
     if c.exit != 0 and not failed and not res.observations:
         res.observations.append(c.obs(f"exit {c.exit}", SEVERE, "failure", f"the kit exited {c.exit}", _tail(c.log)))
     for e in res.exports:
@@ -263,6 +339,19 @@ def read_clean_identity(c: Ctx) -> Result:
 
 _STEP = re.compile(r"^(\d+ [^:]+): exit=(\d+)$")
 _MISSING = re.compile(r"(\d+) MISSING")
+_CHECKER = re.compile(r"^(\w+): exit=([1-9]\d*)$")
+_MEASURED = re.compile(r" (wall|peak|peak_kB|thp)=('[^']*'|[^\s)]+)")
+
+# The lines in which each of the kit's checkers names a failing case (x-<bundle>/checks/<checker>.txt).
+_FAILING_CASE = {
+    "visibility": re.compile(r" \| \S+: (MISSING|UNCLASSIFIED|MISDECLARED|NEEDS-P3)"),
+    "orphan_keys": re.compile(r"^(CHECK|KEY) BAD "),
+    "contract_rules": re.compile(r"^(VERSION|UNREACHED|UNDECLARED|SHAPE|UNFOUNDED) "),
+    "one_row_collisions": re.compile(r"^ONE-ROW "),
+    "clean_absences": re.compile(r"^(FAIL |    )"),  # the item with its count, and its first five cases
+    "replay_snapshot": re.compile(r"^\s+UNDECLARED: "),
+    "reconcile_count": re.compile(r"  DIFFERS$"),
+}
 
 
 def read_real_emit(c: Ctx) -> Result:
@@ -276,14 +365,15 @@ def read_real_emit(c: Ctx) -> Result:
     for step, code in steps:
         if code != 0:
             res.observations.append(c.obs(step, SEVERE, "correctness", f"real-emit step failed: {step} (exit {code})",
-                                          _step_detail(work, step)))
+                                          _step_detail(work, step), fingerprint=c.reported(code, _step_cases(work, step))))
     for log in sorted(work.glob("checks-*.log")) if work and work.is_dir() else []:
         bundle = log.stem.removeprefix("checks-")
         for line in log.read_text().splitlines():
             m = _MISSING.search(line)
             if m and int(m.group(1)) > 0:
                 res.observations.append(c.obs(f"MISSING {bundle}", SEVERE, "correctness",
-                                              f"real emit: {m.group(1)} defects MISSING ({bundle})", line.strip()))
+                                              f"real emit: {m.group(1)} defects MISSING ({bundle})", line.strip(),
+                                              fingerprint=c.reported(m.group(1), _checker_cases(work, bundle, "visibility"))))
                 break
     for tsv in sorted(work.glob("x-*/runs.tsv")) if work and work.is_dir() else []:
         bundle = tsv.parent.name.removeprefix("x-")
@@ -305,24 +395,69 @@ def read_real_emit(c: Ctx) -> Result:
     return res
 
 
-def _step_detail(work: Path, step: str) -> str:
-    """The failing step's own log lines that name a non-zero exit, plus its tail."""
-    n, _, rest = step.partition(" ")
-    kind, _, which = rest.partition(" ")
+def _checker_cases(work: Path, bundle: str, checker: str) -> list[str]:
+    """The failing cases a checker named; none when it crashed before the end, or is not known here."""
+    try:
+        text = (work / f"x-{bundle}" / "checks" / f"{checker}.txt").read_text(errors="replace")
+    except OSError:
+        return []
+    case = _FAILING_CASE.get(checker)
+    if case is None or "Traceback (most recent call last)" in text:
+        return []
+    return [line for line in text.splitlines() if case.search(line)]
+
+
+def _step_log(work: Path, step: str) -> tuple[str, str, str]:
+    """A step's kind, its bundle and the text of its log."""
+    kind, _, which = step.partition(" ")[2].partition(" ")
     name = {"corrupt": "corrupt.log", "export": f"x-{which}.log", "checks": f"checks-{which}.log",
             "determinism": f"det-{which}.log", "peaks": "peaks.log"}.get(kind)
     try:
-        text = (work / name).read_text() if name else ""
+        return kind, which, (work / name).read_text() if name else ""
     except OSError:
-        return ""
-    # each failing "<name>: exit=N" line with the indented lines under it (what it found)
+        return kind, which, ""
+
+
+def _blocks(text: str, head: str) -> list[list[str]]:
+    """Each line that matches `head`, with the indented lines under it (what it found)."""
     out, keep = [], False
     for line in text.splitlines():
         if line[:1] not in (" ", "\t"):
-            keep = bool(re.search(r"exit=[1-9]", line))
+            keep = bool(re.search(head, line))
+            if keep:
+                out.append([])
         if keep:
-            out.append(line)
+            out[-1].append(line)
+    return out
+
+
+def _step_cases(work: Path, step: str) -> list[str]:
+    """The lines that say what a failing step found; none when some of it is not said."""
+    kind, which, text = _step_log(work, step)
+    if kind == "checks":
+        cases = []
+        for checker, code in (m.groups() for line in text.splitlines() if (m := _CHECKER.match(line))):
+            named = _checker_cases(work, which, checker)
+            if code != "1" or not named:  # 1: it ran to the end and found something
+                return []
+            cases += [f"{checker}:", *named]
+        return cases
+    if kind == "determinism" and len(text.splitlines()) > 40:
+        return []  # the kit prints 40 lines of the difference: more files may differ
+    blocks = _blocks(text, r"exit=[1-9]|FLAG\(|: no runs\.tsv$|^diff -r |^Only in |^Binary files ")
+    if any(len(b) == 1 and re.search(r"exit=[1-9]", b[0]) for b in blocks):
+        return []
+    return [_MEASURED.sub("", line) for b in blocks for line in b]
+
+
+def _step_detail(work: Path, step: str) -> str:
+    """The failing step's own log lines that name a non-zero exit, or its tail."""
+    text = _step_log(work, step)[2]
+    out = [line for b in _blocks(text, r"exit=[1-9]") for line in b]
     return "\n".join(out[:40]) if out else "\n".join(text.splitlines()[-10:])
+
+
+_PEAKS_ERROR = re.compile(r"^# (\S+/\S+) run \d+ stderr: (.*)$")
 
 
 def read_peaks(c: Ctx) -> Result:
@@ -332,6 +467,10 @@ def read_peaks(c: Ctx) -> Result:
         text = log.read_text()
     except (OSError, AttributeError):
         text = ""
+    errors: dict[str, list[str]] = {}
+    for line in text.splitlines():
+        if m := _PEAKS_ERROR.match(line):
+            errors.setdefault(m.group(1), []).append(m.group(2))
     for line in text.splitlines():
         if line.startswith("#"):
             continue
@@ -345,7 +484,8 @@ def read_peaks(c: Ctx) -> Result:
         res.exports.append(e)
         if not ok:
             res.observations.append(c.obs(f"{world}/{export}", SEVERE, "failure",
-                                          f"export {world}/{export} exited {code}", line))
+                                          f"export {world}/{export} exited {code}", line,
+                                          fingerprint=c.reported(code, errors.get(f"{world}/{export}", []))))
         sub = f"export {world}/{export}"
         if e["wall_s"] is not None:
             res.points.append(Point(c.check.repo, c.check.name, sub, "wall_s", e["wall_s"], ok))

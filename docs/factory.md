@@ -220,7 +220,10 @@ Signals (`signals.py`): correctness problems (a failing test, a clean export or 
 real-emit step or MISSING) and failures or timeouts are `severe` at once; wall time and peak per check and
 per export, and coverage, flag against the median of earlier nights only when the rise persists or is
 large, and an open signal keeps the reference it opened with. A problem seen again updates its signal; one
-not seen again by a check that ran to the end closes it. Dismissing keeps the reason, restarts a timing
+not seen again by a check that ran to the end closes it. A dismissed, watched or promoted signal reopens as
+untriaged when what it reports changes (a test's error, the failing cases, the differences), and a problem
+that cannot say what failed reopens every night. When a night failed, `factory status` and the page name
+each failed check that has no untriaged signal, with what became of its signals. Dismissing keeps the reason, restarts a timing
 series' median, and accepts what the signal carries (a clean-identity record into the baseline). Only
 promoted signals become findings, with the vault note named.
 
