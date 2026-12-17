@@ -68,10 +68,24 @@ def nightly_snapshot(cfg: config.Config) -> dict | None:
         last = {k: last.get(k) for k in ("night", "start", "end", "status", "reason", "thp", "untriaged")} | {
             "checks": len(checks), "passed": sum(1 for c in checks if c.get("exit") == 0),
             "max_peak_kb": max((c.get("peak_rss_kb") or 0 for c in checks), default=0) or None,
-            "failed": [f"{c['repo']}:{c['check']}" for c in checks if c.get("exit") not in (0, None)]}
+            "failed": [f"{c['repo']}:{c['check']}" for c in checks if c.get("exit") not in (0, None)],
+            "triaged": _triaged_failures(last, checks, signals.load_all(store))}
     live = [s for s in signals.load_all(store) if s["state"] != "closed"]
     live.sort(key=lambda s: (s["state"] != signals.UNTRIAGED, s["severity"] != signals.SEVERE, s["first_night"]))
     return {"last": last, "signals": live, "untriaged": sum(1 for s in live if s["state"] == signals.UNTRIAGED)}
+
+
+def _triaged_failures(last: dict, checks: list[dict], sigs: list[dict]) -> list[str]:
+    """Each check with a problem in a failed night and no untriaged signal for it, with what became of
+    its signals: "forge:real-emit-nhs (2 watched)". A timing signal is not the failure's."""
+    if last["status"] != "fail":
+        return []
+    states = {(c["repo"], c["check"]): [] for c in checks if c.get("exit") not in (0, None) or c.get("problems")}
+    for s in sigs:
+        if s["last_night"] == last["night"] and s["cls"] not in ("timing", "coverage"):
+            states.setdefault((s["key"]["repo"], s["key"]["check"]), []).append(s["state"])
+    return [f"{repo}:{check} ({', '.join(f'{found.count(x)} {x}' for x in sorted(set(found))) or 'no signal'})"
+            for (repo, check), found in states.items() if signals.UNTRIAGED not in found]
 
 
 def _ago(ts: float | None, now: float) -> str:
@@ -143,6 +157,8 @@ def cmd_status(cfg, args) -> int:
             peak = f", max peak {last['max_peak_kb'] / 1048576:.1f} GiB (THP {last['thp']})" if last.get("max_peak_kb") else ""
             failed = f"; failed: {', '.join(last['failed'])}" if last["failed"] else ""
             print(f"   {last['night']}: {last['status'] or 'running'}, {last['passed']}/{last['checks']} checks exit 0, {mins}{peak}{failed}")
+            if last["triaged"]:
+                print(f"   failed with no untriaged signal: {', '.join(last['triaged'])}")
         open_ = [x for x in nightly["signals"] if x["state"] == signals.UNTRIAGED]
         print(f"   untriaged signals: {len(open_)}" + ("" if not open_ else "   (python3 -m factory signals)"))
         for x in open_[:5]:

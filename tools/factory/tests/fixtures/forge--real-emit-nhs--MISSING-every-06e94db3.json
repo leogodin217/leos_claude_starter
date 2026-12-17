@@ -1,0 +1,43 @@
+{
+ "id": "forge--real-emit-nhs--MISSING-every-06e94db3",
+ "key": {
+  "repo": "forge",
+  "check": "real-emit-nhs",
+  "subject": "MISSING every"
+ },
+ "severity": "severe",
+ "cls": "correctness",
+ "state": "watched",
+ "title": "real emit: 16 defects MISSING (every)",
+ "detail": "visibility: 6407 defects x 6 modes, 16 MISSING/UNCLASSIFIED, 0 MISDECLARED (a corrupter gap, not an export's)",
+ "fingerprint": null,
+ "accept": null,
+ "first_night": "2026-12-15",
+ "last_night": "2026-12-17",
+ "nights": 2,
+ "occurrences": 1,
+ "history": [
+  {
+   "night": "2026-12-15",
+   "value": null,
+   "detail": "visibility: 13366 defects x 6 modes, 43 MISSING/UNCLASSIFIED, 0 MISDECLARED (a corrupter gap, not an export's)"
+  },
+  {
+   "night": "2026-12-17",
+   "value": null,
+   "detail": "visibility: 6407 defects x 6 modes, 16 MISSING/UNCLASSIFIED, 0 MISDECLARED (a corrupter gap, not an export's)"
+  }
+ ],
+ "reference": null,
+ "triage": {
+  "state": "watched",
+  "reason": "2026-12-17: NOT the dismissed cause. 16 of 6,407 defects MISSING, tick collisions of patient.status in the dimensional mode; session nightly-nhs",
+  "note": null,
+  "at": 1797496826.6335676,
+  "by": "owner",
+  "night": "2026-12-17",
+  "fingerprint": null
+ },
+ "closed": null,
+ "created": 1797324213.28664
+}
