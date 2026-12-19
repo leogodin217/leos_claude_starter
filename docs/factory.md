@@ -177,7 +177,7 @@ restart; the page writes nothing but the owner's answers.
   with an answer box; its sessions as `orient` lists them (state, phase, doing, waiting on, branch, the first line of
   the last report and its age), and its finished ones of the last two days; its last 20 DECISIONS lines.
 - **Shared below**: problems (red banner), the machine (full use or quiet), the nightly and its signals, timing drift
-  (series of the timing log past `nightly.drift_pct` of their median), plans without control ("Other plans", shown as
+  (series of the timing log past `nightly.drift_pct` of their median, by at least the nightly's floors), plans without control ("Other plans", shown as
   before), the sessions and asks of no controlled plan, and every decision and milestone with a filter.
 
 An answer typed in any box is stamped with its ask's plan and reaches that plan's control (`inbox --plan P`,

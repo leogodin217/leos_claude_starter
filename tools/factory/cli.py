@@ -96,12 +96,21 @@ def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = Tru
 
 
 def timings_snapshot(cfg: config.Config) -> dict:
-    """The timing log's series and the ones drifting past the nightly's drift_pct (as `factory timings`), read
-    as the log stands: the page writes nothing, so orphans are left for the next gate or `timings` to fold."""
+    """The timing log's series and the ones drifting past the nightly's drift_pct (as `factory timings`) by more
+    than its floors (as the nightly's signals: a rise under 2 s or 64 MB never counts). Read as the log stands:
+    the page writes nothing, so orphans are left for the next gate or `timings` to fold."""
     n = cfg.nightly
     window, drift = (n.window, n.drift_pct) if n else (10, 20.0)
+    floor_s, floor_kb = (n.floor_wall_s, n.floor_peak_mb * 1024) if n else (2.0, 64 * 1024.0)
     rows = timing.report_rows(timing.read(cfg.timing_log, fold=False), window, drift) if cfg.timing_log else []
-    return {"series": len(rows), "drift_pct": drift, "window": window, "drift": [r for r in rows if r["drift"]]}
+
+    def past(pct, last, median, floor):
+        return pct is not None and pct > drift and last - median >= floor
+
+    shown = [r for r in rows if r["drift"] and (
+        past(r["wall_change_pct"], r["last_wall_s"] or 0, r["median_wall_s"] or 0, floor_s)
+        or past(r["peak_change_pct"], r["last_peak_kb"] or 0, r["median_peak_kb"] or 0, floor_kb))]
+    return {"series": len(rows), "drift_pct": drift, "window": window, "drift": shown}
 
 
 def nightly_snapshot(cfg: config.Config) -> dict | None:

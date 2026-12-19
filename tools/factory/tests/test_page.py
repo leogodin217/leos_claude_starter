@@ -97,7 +97,9 @@ class PageTests(Kit):
         # a timing series that drifts: the page shows it fleet-wide
         timing.append(self.cfg.timing_log, [
             {"kind": "run", "repo": "composite", "series": "make test", "start": n, "wall_s": w, "exit": 0}
-            for n, w in enumerate((100, 100, 100, 200))])
+            for n, w in enumerate((100, 100, 100, 200))] + [
+            {"kind": "run", "repo": "composite", "series": "tiny", "start": n, "wall_s": w, "exit": 0}
+            for n, w in enumerate((1.0, 1.0, 1.0, 1.9))])  # +90%, but under the 2 s floor: noise
 
         self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.cfg))
         threading.Thread(target=self.httpd.serve_forever, daemon=True).start()

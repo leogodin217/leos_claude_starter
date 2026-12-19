@@ -439,6 +439,10 @@ plan's watchers in each plan's head (E2). About 20 minutes of the slice.
   attention"). `is_current` keeps every other attention state shown whatever its age, and a dead session whose tmux
   session still exists; `status --all` and `/api/state?all=1` still list them. Lost: hiding every attention state
   after two days (a process alive but silent for days is a real alarm).
+- **E11. The page's timing drift uses the nightly's floors**: a series shows when it rose past `drift_pct` by at least
+  `floor_wall_s` or `floor_peak_mb`, as a nightly signal must. On real state the card went from 12 series (most "0 s vs
+  0 s +35%") to 5. `factory timings` is unchanged. Lost: the CLI's flag alone (noise buries the real drifts on a page
+  read at a glance); changing `timings` too (not asked; it prints every series with its numbers).
 
 ---
 
