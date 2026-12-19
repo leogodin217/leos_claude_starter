@@ -181,6 +181,10 @@ class Config:
     def asks_dir(self) -> Path:
         return self.state_dir / "asks"
 
+    @property
+    def watchers_dir(self) -> Path:
+        return self.state_dir / "watchers"
+
 
 def _path(value: str | None, base: Path) -> Path | None:
     if not value:

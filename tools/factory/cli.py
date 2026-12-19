@@ -232,6 +232,14 @@ def cmd_watch(cfg, args) -> int:
                 if (s.in_tmux or s.beat) and (s.beat or {}).get("role") != "control"
                 and (short is None or s.plan == short)}
 
+    reg = state.register_watcher(cfg, short)
+    try:
+        return _watch(cfg, args, short, deadline, view)
+    finally:
+        reg.unlink(missing_ok=True)
+
+
+def _watch(cfg, args, short, deadline, view) -> int:
     before = view()
     seen_answers = {a["id"] for a in state.inbox(cfg, plan=short)}
     problems_before = set(state.check(cfg))

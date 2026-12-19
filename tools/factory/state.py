@@ -58,10 +58,21 @@ def read_json(path: Path) -> dict | None:
 # ---------------------------------------------------------------- identity
 
 
+CONTROL_PREFIX = "control-"
+"""Control of plan P is the session named control-P (design D11): beats and the identity cache are per name."""
+
+
 @dataclass
 class Identity:
     name: str
     role: str  # "worker" or "control"
+
+    @property
+    def plan(self) -> str | None:
+        """The plan a control session controls (from its name control-<P>); None for a worker."""
+        if self.role == "control" and self.name.startswith(CONTROL_PREFIX):
+            return self.name[len(CONTROL_PREFIX):]
+        return None
 
 
 def _tmux_session_name() -> str | None:
@@ -80,8 +91,10 @@ def _tmux_session_name() -> str | None:
 def identify(cfg: Config, session_id: str | None) -> Identity | None:
     """The factory session this process belongs to, or None for any other session.
 
-    `$FACTORY_SESSION` names it; otherwise a tmux session called `<tmux_prefix><name>`.
-    The answer is cached per Claude session id, so tmux is asked once per session.
+    In order (design D11): the answer cached per Claude session id (so tmux is asked once per session, and
+    the `/control` marker holds); `$FACTORY_ROLE=control` with `$FACTORY_PLAN` (control of that plan);
+    `$FACTORY_SESSION`; a tmux session called `<tmux_prefix><name>`. A name `control-<P>` has the control
+    role unless `$FACTORY_ROLE` says otherwise.
     """
     cache = cfg.ids_dir / session_id if session_id else None
     if cache is not None:
@@ -94,24 +107,61 @@ def identify(cfg: Config, session_id: str | None) -> Identity | None:
         except (OSError, ValueError):
             pass
 
-    name = os.environ.get("FACTORY_SESSION")
+    env_role = os.environ.get("FACTORY_ROLE")
+    name = None
+    if env_role == "control" and os.environ.get("FACTORY_PLAN"):
+        name = CONTROL_PREFIX + os.environ["FACTORY_PLAN"]
+    name = name or os.environ.get("FACTORY_SESSION")
     if not name:
         tmux = _tmux_session_name()
         if tmux and tmux.startswith(cfg.tmux_prefix):
             name = tmux[len(cfg.tmux_prefix):]
     ident = None
     if name:
-        role = os.environ.get("FACTORY_ROLE") or (
-            "control" if name in cfg.control_sessions else "worker"
+        role = env_role or (
+            "control" if name in cfg.control_sessions or name.startswith(CONTROL_PREFIX) else "worker"
         )
         ident = Identity(name, role)
 
     if cache is not None:
-        try:
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(f"{ident.name}\t{ident.role}\n" if ident else "-\n")
-        except OSError:
-            pass
+        _cache_identity(cache, ident)
+    return ident
+
+
+def _cache_identity(cache: Path, ident: Identity | None) -> None:
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(f"{ident.name}\t{ident.role}\n" if ident else "-\n")
+    except OSError:
+        pass
+
+
+def control_args(prompt: str) -> list[str] | None:
+    """The words after `/control` (flags left out) when the prompt invokes it, typed or as Claude Code's
+    expanded command tags; None otherwise."""
+    if re.search(r"<command-name>/?control</command-name>", prompt):
+        a = re.search(r"<command-args>(.*?)</command-args>", prompt, re.S)
+        rest = a.group(1) if a else ""
+    elif m := re.match(r"\s*/control(?=\s|$)(.*)", prompt, re.S):
+        rest = m.group(1)
+    else:
+        return None
+    return [w for w in rest.split() if not w.startswith("-")]
+
+
+def mark_control(cfg: Config, session_id: str | None, prompt: str) -> Identity | None:
+    """On the prompt `/control [plan]`, record this session as control of that plan (or of the only controlled
+    plan when none is named) and return its identity; None for any other prompt, a worker
+    (`$FACTORY_ROLE=worker`), or a plan that does not resolve. The identity cache keeps it for the session."""
+    words = control_args(prompt or "")
+    if words is None or not session_id or os.environ.get("FACTORY_ROLE") == "worker":
+        return None
+    try:
+        plan = _plans.resolve(cfg.plans_dir, cfg.plan_statuses, words[0] if words else None)
+    except _plans.PlanError:
+        return None
+    ident = Identity(CONTROL_PREFIX + (plan.short_name or plan.slug), "control")
+    _cache_identity(cfg.ids_dir / session_id, ident)
     return ident
 
 
@@ -205,6 +255,39 @@ def background_shells(pid: int | None, children: dict[int, list[int]]) -> list[t
     return sorted(out, key=lambda x: x[1])
 
 
+# ---------------------------------------------------------------- watchers (design D11)
+
+
+def register_watcher(cfg: Config, plan: str | None, now: float | None = None) -> Path:
+    """Register this process as a running `factory watch` for `plan` (None: every plan) in
+    `<state_dir>/watchers/<pid>.json`; the caller removes the file when it stops. Files of watchers no longer
+    alive (killed, so they could not remove theirs) are removed here."""
+    for w in _watcher_files(cfg):
+        if not w[1]:
+            w[0].unlink(missing_ok=True)
+    pid = os.getpid()
+    st = _stat(pid)
+    path = cfg.watchers_dir / f"{pid}.json"
+    write_json(path, {"pid": pid, "pid_started": st[20] if st else None, "plan": plan,
+                      "since": time.time() if now is None else now})
+    return path
+
+
+def _watcher_files(cfg: Config) -> list[tuple[Path, dict | None]]:
+    """(file, record) per registered watcher; record None when it is no longer alive."""
+    out = []
+    for p in sorted(cfg.watchers_dir.glob("*.json")) if cfg.watchers_dir.is_dir() else []:
+        w = read_json(p)
+        alive = bool(w) and pid_alive(w.get("pid"), w.get("pid_started")) is True
+        out.append((p, w if alive else None))
+    return out
+
+
+def live_watchers(cfg: Config, plan: str | None = None) -> list[dict]:
+    """Watchers alive (pid and start time); with `plan`, those that wake on it: its own and unfiltered ones."""
+    return [w for _, w in _watcher_files(cfg) if w and (plan is None or w.get("plan") in (None, plan))]
+
+
 # ---------------------------------------------------------------- heartbeat
 
 EVENT_STATE = {
@@ -249,12 +332,16 @@ def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = N
         state = "idle"  # "waiting for your input" after a minute idle is not a question
 
     if beat.get("session_id") != event.get("session_id") or not beat.get("pid"):
+        if ident.role == "control" and beat.get("session_id") and pid_alive(beat.get("pid"), beat.get("pid_started")):
+            # a new control of the plan takes over (D1); orient names the older one so the owner can close it
+            beat["previous"] = {k: beat.get(k) for k in ("session_id", "pid", "pid_started", "cwd", "at")}
         pid, started = claude_pid()
         beat.update(pid=pid, pid_started=started)
 
     beat.update(
         session=ident.name,
         role=ident.role,
+        plan=ident.plan or os.environ.get("FACTORY_PLAN") or beat.get("plan"),
         session_id=event.get("session_id"),
         transcript=event.get("transcript_path"),
         cwd=event.get("cwd"),
