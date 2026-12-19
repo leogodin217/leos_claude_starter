@@ -434,6 +434,11 @@ plan's watchers in each plan's head (E2). About 20 minutes of the slice.
   no other markdown.
 - **E9. The note CLI's Obsidian call runs in its own session; a timeout kills that process group by PID** (finding F1
   of slice 2). Lost: killing the child alone (what it spawned would live on; the test shows it); any kill by pattern.
+- **E10. A dead session out of tmux is history after two days** (cleanup, small, found in the real-state read: six
+  forge sessions killed four days earlier without their last event showed red, and the header said "6 sessions need
+  attention"). `is_current` keeps every other attention state shown whatever its age, and a dead session whose tmux
+  session still exists; `status --all` and `/api/state?all=1` still list them. Lost: hiding every attention state
+  after two days (a process alive but silent for days is a real alarm).
 
 ---
 

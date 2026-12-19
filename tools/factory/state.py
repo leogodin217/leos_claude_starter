@@ -610,8 +610,10 @@ def is_running(s: Session) -> bool:
 
 
 def is_current(s: Session, now: float, days: float = 2) -> bool:
-    """Live, or touched recently: what a status view shows by default."""
-    if s.in_tmux or s.liveness in ATTENTION:
+    """Live, or touched recently: what a status view shows by default. A state that needs attention keeps a
+    session shown, except "dead" out of tmux: its process is gone, and after `days` it is history, not a
+    problem (a forge session killed without its last event stayed red on the page for days)."""
+    if s.in_tmux or (s.liveness in ATTENTION and s.liveness != "dead"):
         return True
     latest = max(s.status_mtime or 0, (s.beat or {}).get("at") or 0)
     return now - latest < days * 86400

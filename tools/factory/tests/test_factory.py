@@ -124,6 +124,17 @@ class StatusParseTests(unittest.TestCase):
         self.assertEqual(s["ask"], "none")
 
 
+class CurrentTests(unittest.TestCase):
+    def test_a_dead_session_out_of_tmux_is_history_after_two_days(self):
+        now, day = 1_000_000_000.0, 86400
+        dead = lambda age, tmux=False: state.Session("x", beat={"at": now - age * day}, in_tmux=tmux, liveness="dead")
+        self.assertTrue(state.is_current(dead(1), now), "dead within two days: shown, in red")
+        self.assertFalse(state.is_current(dead(4), now), "dead four days: finished, listed by --all")
+        self.assertTrue(state.is_current(dead(4, tmux=True), now), "its tmux session still there: shown")
+        stale = state.Session("y", beat={"at": now - 4 * day}, liveness="stale")
+        self.assertTrue(state.is_current(stale, now), "a process still there but silent stays an alarm")
+
+
 class BeatTests(Tmp):
     def ev(self, name, **kw):
         return {"hook_event_name": name, "session_id": "sid", "cwd": "/w", "transcript_path": "/t", **kw}
