@@ -343,10 +343,10 @@ def check(cfg: Config) -> list[str]:
             re.compile(rule.pattern)
         except re.error as exc:
             problems.append(f"guard rule {i} is not a valid pattern, so it never blocks: {exc}")
-    for d in cfg.status_dirs:
+    for d, _ in cfg.status_folders():
         if not d.is_dir():
             problems.append(f"status folder missing: {d}")
-    for f in cfg.decisions:
+    for f, _ in cfg.decision_files():
         if not f.is_file():
             problems.append(f"decisions file missing: {f}")
     if cfg.plans_dir and not cfg.plans_dir.is_dir():
@@ -418,6 +418,7 @@ class Session:
     in_tmux: bool = False
     liveness: str = "unknown"
     detail: str = ""
+    plan: str | None = None   # its launch record's plan, else its beat's, else the plan whose folder holds its status
 
 
 _BUSY = re.compile(r"\b(agents?|tests?|gate|make|checks?|suite|runs?|build)\b", re.I)
@@ -476,7 +477,7 @@ ATTENTION = {"blocked", "dead", "long tool", "stale", "needs input"}
 def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> list[Session]:
     now = time.time() if now is None else now
     found: dict[str, Session] = {}
-    for d in cfg.status_dirs:
+    for d, plan in cfg.status_folders():
         for p in d.glob("*.md") if d.is_dir() else []:
             try:
                 mtime = p.stat().st_mtime
@@ -486,14 +487,21 @@ def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> lis
                 s.status = parse_status(p.read_text())
                 s.status_mtime = mtime
                 s.source = d.parent.name if d.name == "status" else d.name
+                s.plan = plan
             except OSError:
                 pass
     if cfg.beats_dir.is_dir():
         for p in cfg.beats_dir.glob("*.json"):
-            found.setdefault(p.stem, Session(p.stem)).beat = read_json(p)
+            s = found.setdefault(p.stem, Session(p.stem))
+            s.beat = read_json(p)
+            s.plan = (s.beat or {}).get("plan") or s.plan
     live = _tmux_sessions(cfg.tmux_prefix)
     for name in live:
         found.setdefault(name, Session(name)).in_tmux = True
+    for s in found.values():
+        rec = read_json(cfg.state_dir / "sessions" / f"{s.name}.json")
+        if rec and rec.get("plan"):
+            s.plan = rec["plan"]
     children: dict[int, list[int]] | None = None
     for s in found.values():
         screen = _screen_tail(cfg.tmux_prefix, s.name) if (screens and s.in_tmux) else ""
@@ -528,7 +536,7 @@ _DECISION = re.compile(r"^- (\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)\s+(.*)")
 def decisions(cfg: Config, limit: int = 50) -> list[dict]:
     """Rulings, newest first. One per "- <date> <text>" line in the decisions file."""
     out: list[dict] = []
-    for f in cfg.decisions:
+    for f, plan in cfg.decision_files():
         if not f.is_file():
             continue
         label = f.parent.name
@@ -536,7 +544,7 @@ def decisions(cfg: Config, limit: int = 50) -> list[dict]:
         for line in f.read_text().splitlines():
             m = _DECISION.match(line)
             if m:
-                last = {"at": m.group(1), "text": m.group(2), "source": label}
+                last = {"at": m.group(1), "text": m.group(2), "source": label, "plan": plan}
                 out.append(last)
             elif line.startswith("  ") and last:
                 last["text"] += " " + line.strip()
@@ -546,7 +554,7 @@ def decisions(cfg: Config, limit: int = 50) -> list[dict]:
         out.append({
             "at": datetime.fromtimestamp(a["at"]).strftime("%Y-%m-%d %H:%M"),
             "text": f"Owner answered {a['session']}: {a['answer']} (asked: {a['ask']})",
-            "source": "answer",
+            "source": "answer", "plan": a.get("plan"),
         })
     out.sort(key=lambda d: d["at"], reverse=True)
     return out[:limit]
@@ -570,8 +578,10 @@ _NO_ASK = re.compile(r"^(none|no|n/a|-)\b", re.I)
 
 
 def open_asks(cfg: Config, sess: list[Session], now: float | None = None) -> list[dict]:
-    """Decisions needed: the `ask:` field of each current session, plus structured asks in asks_dir."""
+    """Decisions needed: the `ask:` field of each current session, plus structured asks in asks_dir. Each
+    carries its plan: the session's, or the one a structured ask was raised with."""
     now = time.time() if now is None else now
+    plan_of = {s.name: s.plan for s in sess}
     answered = {a["id"] for a in answers(cfg)}
     out = []
     seen = {a["id"] for a in answers(cfg) if a.get("seen")}
@@ -584,7 +594,7 @@ def open_asks(cfg: Config, sess: list[Session], now: float | None = None) -> lis
             i = ask_id(s.name, text)
             out.append({
                 "id": i, "session": s.name, "question": text, "options": [],
-                "recommendation": "", "impact": "", "answered": i in answered,
+                "recommendation": "", "impact": "", "answered": i in answered, "plan": s.plan,
             })
     if cfg.asks_dir.is_dir():
         for p in sorted(cfg.asks_dir.glob("*.json")):
@@ -596,27 +606,30 @@ def open_asks(cfg: Config, sess: list[Session], now: float | None = None) -> lis
                 "question": a.get("question", ""), "options": a.get("options", []),
                 "recommendation": a.get("recommendation", ""), "impact": a.get("impact", ""),
                 "answered": a.get("id", p.stem) in answered,
+                "plan": a.get("plan") or plan_of.get(a.get("session", "")),
             })
     return out
 
 
 def write_answer(cfg: Config, ask: dict, answer: str, now: float | None = None) -> dict:
-    """Record the owner's answer. Re-answering the same ask replaces the earlier answer."""
+    """Record the owner's answer, stamped with the ask's plan (design D12: it holds after the session's record
+    is gone). Re-answering the same ask replaces the earlier answer."""
     now = time.time() if now is None else now
     rec = {
         "id": ask["id"], "session": ask["session"], "ask": ask["question"],
-        "answer": answer.strip(), "at": now, "seen": False,
+        "answer": answer.strip(), "at": now, "seen": False, "plan": ask.get("plan"),
     }
     write_json(cfg.answers_dir / f"{ask['id']}.json", rec)
     return rec
 
 
-def inbox(cfg: Config, mark_seen: bool = False) -> list[dict]:
-    """Answers control has not picked up yet."""
+def inbox(cfg: Config, mark_seen: bool = False, plan: str | None = None) -> list[dict]:
+    """Answers control has not picked up yet; with `plan`, only that plan's (an answer without a plan shows
+    only in an unfiltered inbox)."""
     out = []
     for p in sorted(cfg.answers_dir.glob("*.json")) if cfg.answers_dir.is_dir() else []:
         a = read_json(p)
-        if a and not a.get("seen"):
+        if a and not a.get("seen") and (plan is None or a.get("plan") == plan):
             out.append(a)
             if mark_seen:
                 a["seen"] = True

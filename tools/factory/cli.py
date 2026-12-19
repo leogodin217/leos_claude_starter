@@ -35,12 +35,34 @@ from dataclasses import asdict
 from . import config, goldens, landing, launching, plans, procedures, records, report, signals, state, timing
 
 
-def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = True) -> dict:
+class PlanArgError(Exception):
+    pass
+
+
+def plan_arg(cfg: config.Config, name: str | None) -> plans.Plan | None:
+    """The plan `--plan` names (short name, slug or unique slug prefix), or None without --plan."""
+    if name is None:
+        return None
+    try:
+        return plans.resolve(cfg.plans_dir, cfg.plan_statuses, name)
+    except plans.PlanError as exc:
+        raise PlanArgError(str(exc)) from None
+
+
+def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = True,
+             plan: plans.Plan | None = None) -> dict:
+    """The whole state; with `plan`, only that plan's sessions, asks, rulings and progress."""
     now = time.time()
     sess = state.sessions(cfg, now, screens=screens)
+    if plan is not None:
+        sess = [s for s in sess if s.plan == plan.short_name]
     shown = sess if all_sessions else [s for s in sess if state.is_current(s, now)]
     pl = plans.load(cfg.plans_dir, cfg.plan_statuses)
-    decided = state.decisions(cfg, limit=10**6) + [
+    rulings = state.decisions(cfg, limit=10**6)
+    if plan is not None:
+        pl = [p for p in pl if p.slug == plan.slug]
+        rulings = [d for d in rulings if d.get("plan") == plan.short_name]
+    decided = rulings + [
         {**entry, "source": p.title} for p in pl for entry in p.log
     ]
     decided.sort(key=lambda d: d["at"], reverse=True)
@@ -51,7 +73,9 @@ def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = Tru
         "quiet": state.quiet(),
         "sessions": [{**state.session_dict(s), "running": state.is_running(s)} for s in shown],
         "hidden_sessions": len(sess) - len(shown),
-        "asks": state.open_asks(cfg, sess),
+        "asks": state.open_asks(cfg, sess) if plan is None else [
+            a for a in state.open_asks(cfg, sess) if a["plan"] == plan.short_name],
+        "plan": plan.short_name if plan else None,
         "decisions": decided[:80],
         "plans": [
             {**{k: v for k, v in asdict(p).items() if k != "log"}, "fraction": p.fraction,
@@ -117,13 +141,13 @@ def cmd_quiet(cfg, args) -> int:
 
 
 def cmd_status(cfg, args) -> int:
-    snap = snapshot(cfg, args.all, screens=not args.no_screens)
+    snap = snapshot(cfg, args.all, screens=not args.no_screens, plan=plan_arg(cfg, args.plan))
     if args.json:
         print(json.dumps(snap, indent=1, default=str))
         return 0
     now = snap["now"]
     order = lambda s: (s["liveness"] not in state.ATTENTION, -(s["status_mtime"] or 0))
-    print(f"factory {snap['project']}")
+    print(f"factory {snap['project']}" + (f", plan {snap['plan']}" if snap["plan"] else ""))
     print(f"machine: {_machine(snap['quiet'], now)}")
     if snap["problems"]:
         print("\nPROBLEMS")
@@ -137,7 +161,8 @@ def cmd_status(cfg, args) -> int:
     for s in sorted(active, key=order):
         st = s["status"]
         flag = "!" if s["liveness"] in state.ATTENTION else " "
-        print(f" {flag} {s['name']:<24} {s['liveness']:<13} {s['detail'][:60]}")
+        name = s["name"] + (f" [{s['plan']}]" if s["plan"] and not snap["plan"] else "")
+        print(f" {flag} {name:<24} {s['liveness']:<13} {s['detail'][:60]}")
         if st.get("phase"):
             print(f"     phase: {st['phase'][:100]}   (status {_ago(s['status_mtime'], now)} old)")
         if st.get("waiting on"):
@@ -194,15 +219,21 @@ def cmd_check(cfg, args) -> int:
 
 
 def cmd_watch(cfg, args) -> int:
-    """Return when a session newly needs attention, goes idle, or the owner answers."""
+    """Return when a session newly needs attention, goes idle, or the owner answers; with --plan, only that
+    plan's sessions and answers (factory problems always). Control sessions are never watched: their own turn
+    ending would wake them."""
+    plan = plan_arg(cfg, args.plan)
+    short = plan.short_name if plan else None
     deadline = time.time() + args.timeout * 60
 
     def view():
         sess = state.sessions(cfg, screens=True)
-        return {s.name: (s.liveness, s.detail) for s in sess if s.in_tmux or s.beat}
+        return {s.name: (s.liveness, s.detail) for s in sess
+                if (s.in_tmux or s.beat) and (s.beat or {}).get("role") != "control"
+                and (short is None or s.plan == short)}
 
     before = view()
-    seen_answers = {a["id"] for a in state.inbox(cfg)}
+    seen_answers = {a["id"] for a in state.inbox(cfg, plan=short)}
     problems_before = set(state.check(cfg))
     while time.time() < deadline:
         time.sleep(args.interval)
@@ -217,7 +248,7 @@ def cmd_watch(cfg, args) -> int:
         new_problems = [pr for pr in state.check(cfg) if pr not in problems_before]
         changes += [f"problem: {pr}" for pr in new_problems]
         problems_before.update(new_problems)
-        new_answers = [a for a in state.inbox(cfg) if a["id"] not in seen_answers]
+        new_answers = [a for a in state.inbox(cfg, plan=short) if a["id"] not in seen_answers]
         changes += [f"answer for {a['session']}: {a['answer']}" for a in new_answers]
         if changes:
             print("\n".join(changes))
@@ -228,7 +259,8 @@ def cmd_watch(cfg, args) -> int:
 
 
 def cmd_inbox(cfg, args) -> int:
-    items = state.inbox(cfg, mark_seen=args.mark_seen)
+    plan = plan_arg(cfg, args.plan)
+    items = state.inbox(cfg, mark_seen=args.mark_seen, plan=plan.short_name if plan else None)
     if args.json:
         print(json.dumps(items, indent=1))
     else:
@@ -240,10 +272,15 @@ def cmd_inbox(cfg, args) -> int:
 
 
 def cmd_ask(cfg, args) -> int:
+    plan = plan_arg(cfg, args.plan)
+    own = next((s.plan for s in state.sessions(cfg, screens=False) if s.name == args.session), None)
+    if plan and own and own != plan.short_name:
+        print(f"ask: session {args.session} belongs to plan {own}, not {plan.short_name}", file=sys.stderr)
+        return 1
     ask = {
         "session": args.session, "question": args.question, "options": args.option or [],
         "recommendation": args.recommendation or "", "impact": args.impact or "",
-        "created": time.time(),
+        "created": time.time(), "plan": plan.short_name if plan else own,
     }
     ask["id"] = state.ask_id(args.session, args.question)
     state.write_json(cfg.asks_dir / f"{ask['id']}.json", ask)  # same ask twice: same file
@@ -252,8 +289,9 @@ def cmd_ask(cfg, args) -> int:
 
 
 def cmd_answer(cfg, args) -> int:
+    plan = plan_arg(cfg, args.plan)
     asks = state.open_asks(cfg, state.sessions(cfg, screens=False))
-    match = [a for a in asks if a["id"].startswith(args.id)]
+    match = [a for a in asks if a["id"].startswith(args.id) and (plan is None or a["plan"] == plan.short_name)]
     if len(match) != 1:
         print(f"no single open ask matches {args.id!r}", file=sys.stderr)
         return 1
@@ -403,6 +441,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", action="store_true")
     p.add_argument("--all", action="store_true", help="include sessions untouched for 2+ days")
     p.add_argument("--no-screens", action="store_true", help="skip tmux screen checks")
+    p.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
     p.set_defaults(fn=cmd_status)
 
     p = sub.add_parser("check")
@@ -415,10 +454,12 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("watch")
     p.add_argument("--timeout", type=float, default=30, help="minutes (default 30)")
     p.add_argument("--interval", type=float, default=20, help="seconds between checks")
+    p.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
     p.set_defaults(fn=cmd_watch)
 
     p = sub.add_parser("inbox")
     p.add_argument("--mark-seen", action="store_true")
+    p.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_inbox)
 
@@ -428,11 +469,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--option", action="append")
     p.add_argument("--recommendation")
     p.add_argument("--impact")
+    p.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
     p.set_defaults(fn=cmd_ask)
 
     p = sub.add_parser("answer")
     p.add_argument("id")
     p.add_argument("text")
+    p.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
     p.set_defaults(fn=cmd_answer)
 
     p = sub.add_parser("quiet")
@@ -515,4 +558,8 @@ def main(argv: list[str] | None = None) -> int:
     except config.ConfigError as exc:
         print(f"factory: {exc}", file=sys.stderr)
         return 2
-    return args.fn(cfg, args)
+    try:
+        return args.fn(cfg, args)
+    except PlanArgError as exc:
+        print(f"factory {args.cmd}: --plan: {exc}", file=sys.stderr)
+        return 2

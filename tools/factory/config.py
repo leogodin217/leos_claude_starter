@@ -134,9 +134,36 @@ class Config:
     nightly: Nightly | None = None
     launch: Launch | None = None
     repos: list[Repo] = field(default_factory=list)
+    _controlled: list | None = field(default=None, init=False, repr=False, compare=False)
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)
+
+    def controlled_plans(self) -> list:
+        """The controlled plans (plans.controlled), read at first use and kept for the process. Not at load:
+        the hooks load the config on every event and never need them."""
+        if self._controlled is None:
+            from . import plans
+            self._controlled = plans.controlled(self.plans_dir, self.plan_statuses)
+        return self._controlled
+
+    def status_folders(self) -> list[tuple[Path, str | None]]:
+        """Every status folder with the plan it belongs to: each controlled plan's `status/` (design D2), then
+        the configured folders that are no plan's (None)."""
+        return self._joined("status", self.status_dirs)
+
+    def decision_files(self) -> list[tuple[Path, str | None]]:
+        """Every DECISIONS file with its plan, as status_folders."""
+        return self._joined("DECISIONS.md", self.decisions)
+
+    def _joined(self, name: str, configured: list[Path]) -> list[tuple[Path, str | None]]:
+        out: dict[Path, tuple[Path, str | None]] = {}
+        for p in self.controlled_plans():
+            path = p.control / name
+            out.setdefault(path.resolve(), (path, p.short_name or p.slug))
+        for path in configured:
+            out.setdefault(path.resolve(), (path, None))
+        return list(out.values())
 
     @property
     def beats_dir(self) -> Path:
