@@ -137,8 +137,8 @@ def _cache_identity(cache: Path, ident: Identity | None) -> None:
 
 
 def control_args(prompt: str) -> list[str] | None:
-    """The words after `/control` (flags left out) when the prompt invokes it, typed or as Claude Code's
-    expanded command tags; None otherwise."""
+    """The words after `/control` when the prompt invokes it, typed or as Claude Code's expanded command tags;
+    None otherwise."""
     if re.search(r"<command-name>/?control</command-name>", prompt):
         a = re.search(r"<command-args>(.*?)</command-args>", prompt, re.S)
         rest = a.group(1) if a else ""
@@ -146,16 +146,18 @@ def control_args(prompt: str) -> list[str] | None:
         rest = m.group(1)
     else:
         return None
-    return [w for w in rest.split() if not w.startswith("-")]
+    return rest.split()
 
 
 def mark_control(cfg: Config, session_id: str | None, prompt: str) -> Identity | None:
     """On the prompt `/control [plan]`, record this session as control of that plan (or of the only controlled
     plan when none is named) and return its identity; None for any other prompt, a worker
-    (`$FACTORY_ROLE=worker`), or a plan that does not resolve. The identity cache keeps it for the session."""
-    words = control_args(prompt or "")
-    if words is None or not session_id or os.environ.get("FACTORY_ROLE") == "worker":
+    (`$FACTORY_ROLE=worker`), a trial (`--dry-run`: it acts as nobody's control), or a plan that does not
+    resolve. The identity cache keeps it for the session."""
+    args = control_args(prompt or "")
+    if args is None or "--dry-run" in args or not session_id or os.environ.get("FACTORY_ROLE") == "worker":
         return None
+    words = [w for w in args if not w.startswith("-")]
     try:
         plan = _plans.resolve(cfg.plans_dir, cfg.plan_statuses, words[0] if words else None)
     except _plans.PlanError:

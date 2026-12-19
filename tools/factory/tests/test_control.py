@@ -34,12 +34,12 @@ class IdentityTests(Kit):
         self.assertEqual(state.identify(self.cfg, "s1").plan, "fin", "the cache keeps it for the session")
         self.assertEqual(state.mark_control(self.cfg, "s2", "/control"), state.Identity("control-fin", "control"),
                          "alone, with one controlled plan")
-        self.assertEqual(state.mark_control(self.cfg, "s3", "/control the-plan --dry-run").name, "control-fin",
+        self.assertEqual(state.mark_control(self.cfg, "s3", "/control the-plan --verbose").name, "control-fin",
                          "by slug, flags left out")
         tagged = ("<command-message>control</command-message>\n<command-name>/control</command-name>\n"
                   "<command-args>fin</command-args>")
         self.assertEqual(state.mark_control(self.cfg, "s4", tagged).name, "control-fin")
-        for prompt in ("/controls fin", "please /control fin", "/control nope", ""):
+        for prompt in ("/controls fin", "please /control fin", "/control nope", "", "/control fin --dry-run"):
             with self.subTest(prompt=prompt):
                 self.assertIsNone(state.mark_control(self.cfg, "s5", prompt))
         self.assertFalse((self.cfg.ids_dir / "s5").exists())

@@ -1,0 +1,72 @@
+"""The /control skill: every kit command and flag it names is real, it holds no fleet names, and its kit
+wrapper reaches the kit beside it from anywhere."""
+
+from __future__ import annotations
+
+import os
+import re
+import subprocess
+import unittest
+from pathlib import Path
+
+from factory import cli
+from factory.tests._support import Project
+
+REPO = Path(__file__).resolve().parents[3]
+SKILL = REPO / ".claude" / "skills" / "control"
+TEXT = (SKILL / "SKILL.md").read_text()
+
+FLEET = ("fabulexa", "composite", "forge", "loom", "cascade", "workshop", "ecosystem", "finish", "control2",
+         "dates-a", "obsidian", "leo", "/home/", "/mnt/")
+"""Names of one fleet: the skill is generic, fleet facts reach it through orient's output."""
+
+
+def subcommands() -> dict:
+    sub = next(a for a in cli.parser()._actions if a.dest == "cmd")
+    return sub.choices
+
+
+class SkillTests(unittest.TestCase):
+    def test_every_command_and_flag_it_names_is_real(self):
+        cmds = subcommands()
+        uses = re.findall(r"`factory ([a-z-]+)([^`]*)`", TEXT)
+        self.assertGreater(len(uses), 10)
+        named = set()
+        for cmd, rest in uses:
+            with self.subTest(cmd=cmd, rest=rest):
+                self.assertIn(cmd, cmds)
+                flags = {o for a in cmds[cmd]._actions for o in a.option_strings}
+                for flag in re.findall(r"(?<![\w-])--[a-z][\w-]*", rest):
+                    self.assertIn(flag, flags)
+                named.add(cmd)
+        self.assertTrue({"orient", "watch", "status", "report", "launch", "relaunch", "check-goldens", "land",
+                         "record", "answer", "quiet"} <= named)
+        for flag in ("--mark-seen", "--dry-run"):  # named in prose, outside a command line
+            self.assertTrue(any(flag in {o for a in c._actions for o in a.option_strings} for c in cmds.values()))
+
+    def test_the_watcher_rule_and_the_dry_run_are_stated(self):
+        flat = " ".join(TEXT.split())
+        self.assertIn("`factory watch --plan P --timeout 60` as a background task (the Bash tool's "
+                      "`run_in_background`, never with `&`), then run `factory status --plan P` at once", flat)
+        self.assertIn("Do not start the watcher: print the exact command you would start", flat)
+
+    def test_it_holds_no_fleet_names(self):
+        for name in FLEET:
+            with self.subTest(name=name):
+                self.assertIsNone(re.search(rf"(?<![\w-]){re.escape(name)}(?![\w-])", TEXT, re.I))
+
+    def test_the_tools_it_names_exist(self):
+        self.assertTrue(os.access(SKILL / "factory", os.X_OK))
+        self.assertTrue(os.access(REPO / ".claude/skills/remote-session/rsession", os.X_OK))
+        self.assertTrue(TEXT.startswith("---\nname: control\n"))
+
+
+class WrapperTests(Project):
+    def test_the_wrapper_runs_the_kit_beside_it_from_any_folder_through_a_link(self):
+        link = self.root / "skills" / "control"
+        link.parent.mkdir()
+        link.symlink_to(SKILL)
+        (self.root / "factory").mkdir()  # a folder of that name where it runs is never imported
+        r = subprocess.run([str(link / "factory"), "check"], cwd=self.root, capture_output=True, text=True,
+                           env=self.env(), timeout=60)
+        self.assertIn(f"factory t: {self.cfg_path}", r.stdout, r.stderr)

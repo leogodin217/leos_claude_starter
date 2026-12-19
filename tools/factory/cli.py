@@ -212,7 +212,10 @@ def cmd_status(cfg, args) -> int:
 def cmd_check(cfg, args) -> int:
     problems = state.check(cfg)
     print(f"factory {cfg.name}: {cfg.path}")
-    print(f"  {len(cfg.guard)} guard rules, {len(cfg.status_dirs)} status folders, {len(cfg.decisions)} decisions files")
+    folders, files = cfg.status_folders(), cfg.decision_files()
+    of_plans = lambda xs: sum(1 for _, p in xs if p)
+    print(f"  {len(cfg.guard)} guard rules, {len(folders)} status folders ({of_plans(folders)} of plans), "
+          f"{len(files)} decisions files ({of_plans(files)} of plans), {len(cfg.controlled_plans())} controlled plans")
     for pr in problems:
         print(f" ! {pr}")
     print("  ok" if not problems else f"  {len(problems)} problem(s)")
@@ -440,7 +443,7 @@ def cmd_ui(cfg, args) -> int:
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="factory", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--config", help="project factory.toml (default: $FACTORY_CONFIG or ~/.config/factory.json)")
@@ -566,7 +569,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=8765)
     p.set_defaults(fn=cmd_ui)
 
-    args = ap.parse_args(argv)
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = parser().parse_args(argv)
     try:
         cfg = config.load(args.config)
     except config.ConfigError as exc:
