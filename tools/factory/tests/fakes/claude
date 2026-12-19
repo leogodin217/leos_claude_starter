@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "fake claude: never run in a test" >&2
+exit 1

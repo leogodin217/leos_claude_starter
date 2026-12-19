@@ -82,6 +82,38 @@ class Nightly:
         return next(r for r in self.repos if r.name == name)
 
 
+GOLDEN_FORMATS = ("json", "file")
+"""How check-goldens counts moves: each changed scalar leaf of a JSON golden, or each changed file."""
+
+CI_MODES = ("required", "local")
+
+
+@dataclass
+class Golden:
+    glob: str     # fnmatch, relative to the repo root; `*` spans folders
+    format: str   # one of GOLDEN_FORMATS
+
+
+@dataclass
+class Repo:
+    """A repo control lands work in ([[repos]]). A session's repo is the one whose main checkout's .git
+    is its worktree's common git dir."""
+    name: str
+    path: Path            # the main checkout
+    main: str             # its main branch
+    system_prompt: Path   # relative paths are relative to the main checkout
+    ci: str               # "required": land waits for ci_check on the PR; "local": land merges on local gates
+    ci_check: str         # the summary check that decides, for ci = "required"
+    ci_wait_min: float
+    land_gates: list[str]  # timing-log series that must have passed at the landed commit (ci = "local")
+    goldens: list[Golden] = field(default_factory=list)
+
+
+@dataclass
+class Launch:
+    command: list[str]    # the claude command line, before --system-prompt-file and the prompt
+
+
 @dataclass
 class Config:
     name: str
@@ -100,6 +132,11 @@ class Config:
     guard: list[GuardRule] = field(default_factory=list)
     timing_log: Path | None = None
     nightly: Nightly | None = None
+    launch: Launch | None = None
+    repos: list[Repo] = field(default_factory=list)
+
+    def repo(self, name: str) -> Repo | None:
+        return next((r for r in self.repos if r.name == name), None)
 
     @property
     def beats_dir(self) -> Path:
@@ -193,6 +230,8 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
     ]
 
     return Config(
+        launch=_launch(raw.get("launch"), path),
+        repos=_repos(raw.get("repos", []), base, path),
         timing_log=_path(raw.get("timing", {}).get("log"), base) or state_dir / "timing.jsonl",
         nightly=_nightly(raw.get("nightly"), base, path),
         name=name,
@@ -210,6 +249,47 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
         screen_patterns=list(live.get("screen_patterns", ["Please run /login"])),
         guard=guard,
     )
+
+
+def _launch(raw: dict | None, path: Path) -> Launch | None:
+    if not raw:
+        return None
+    command = raw.get("command")
+    if not isinstance(command, list) or not command or not all(isinstance(c, str) and c for c in command):
+        raise ConfigError(f"{path}: launch.command must be a non-empty list of strings (the claude command line)")
+    return Launch(command=command)
+
+
+def _repos(raw: list, base: Path, path: Path) -> list[Repo]:
+    repos = []
+    for r in raw:
+        try:
+            name, rpath, prompt, ci = r["name"], _path(r["path"], base), r["system_prompt"], r["ci"]
+        except KeyError as exc:
+            raise ConfigError(f"{path}: a [[repos]] entry lacks {exc.args[0]!r}") from None
+        if ci not in CI_MODES:
+            raise ConfigError(f"{path}: repo {name}: ci {ci!r} is not one of {', '.join(CI_MODES)}")
+        if ci == "required" and not r.get("ci_check"):
+            raise ConfigError(f"{path}: repo {name}: ci = \"required\" needs ci_check (the summary check)")
+        goldens = []
+        for g in r.get("goldens", []):
+            if g.get("format") not in GOLDEN_FORMATS or not g.get("glob"):
+                raise ConfigError(f"{path}: repo {name}: a golden needs a glob and a format ({', '.join(GOLDEN_FORMATS)})")
+            goldens.append(Golden(glob=g["glob"], format=g["format"]))
+        gates = r.get("land_gates", [])
+        if not isinstance(gates, list) or not all(isinstance(x, str) and x for x in gates):
+            raise ConfigError(f"{path}: repo {name}: land_gates must be a list of timing-log series")
+        sp = Path(os.path.expandvars(prompt)).expanduser()
+        repos.append(Repo(
+            name=name, path=rpath, main=r.get("main", "main"),
+            system_prompt=sp if sp.is_absolute() else rpath / sp,
+            ci=ci, ci_check=r.get("ci_check", ""), ci_wait_min=float(r.get("ci_wait_min", 30)),
+            land_gates=list(gates), goldens=goldens,
+        ))
+    names = [r.name for r in repos]
+    if len(set(names)) != len(names):
+        raise ConfigError(f"{path}: two [[repos]] entries share a name")
+    return repos
 
 
 def _hhmm(value: str, what: str, path: Path) -> str:

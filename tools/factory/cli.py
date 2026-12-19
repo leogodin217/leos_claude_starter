@@ -12,6 +12,10 @@
   timings   each timing-log series (repo + command) against its rolling median
   nightly   run the nightly heavy checks (run, plan = dry run, install-timer)
   signals   the nightly's signals; triage them (dismiss, watch, promote)
+
+Control's procedures (each takes --dry-run; a session's plan comes from its record):
+  record        append a ruling to the plan's DECISIONS.md; set Items rows' status
+  report        a session's last "Control session:" text (read only)
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import config, plans, signals, state, timing
+from . import config, plans, procedures, signals, state, timing
 
 
 def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = True) -> dict:
@@ -353,6 +357,22 @@ def cmd_signals(cfg, args) -> int:
     return 0
 
 
+def cmd_report(cfg, args) -> int:
+    from . import records, report
+
+    try:
+        res = records.resolve(cfg, args.name)
+    except records.SessionError as exc:
+        print(f"report: {exc}", file=sys.stderr)
+        return 1
+    rep = report.find(cfg, args.name, res.worktree)
+    if rep is None:
+        print(f"report: no report from {args.name} (no \"{report.MARK}\" text in its transcript)")
+        return 1
+    print(f"{rep.transcript}\n{rep.at}\n{rep.text}")
+    return 0
+
+
 def cmd_ui(cfg, args) -> int:
     from .server import serve
 
@@ -429,6 +449,18 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--all", action="store_true", help="list closed signals too")
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_signals)
+
+    p = sub.add_parser("record", help="append a DECISIONS line; set Items rows' status (all or nothing)")
+    p.add_argument("text", nargs="?", help="the ruling, one line")
+    p.add_argument("--plan", help="short name, slug or unique slug prefix (needed when several plans are controlled)")
+    p.add_argument("--item", action="append", default=[], help="an Items id; give --status after it")
+    p.add_argument("--status", action="append", default=[], choices=list(plans.ITEM_STATUSES))
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=lambda c, a: procedures.record(c, a.plan, a.text, a.item, a.status, a.dry_run))
+
+    p = sub.add_parser("report", help="a session's last \"Control session:\" text")
+    p.add_argument("name")
+    p.set_defaults(fn=cmd_report)
 
     p = sub.add_parser("ui")
     p.add_argument("--host", default="127.0.0.1")
