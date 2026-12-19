@@ -117,9 +117,11 @@ def fold_orphans(log: Path) -> int:
     return folded
 
 
-def read(log: Path) -> list[dict]:
-    """Every line of the log (after folding orphans), oldest first; unreadable lines skipped."""
-    fold_orphans(log)
+def read(log: Path, fold: bool = True) -> list[dict]:
+    """Every line of the log (after folding orphans, unless `fold` is False: a reader that writes nothing),
+    oldest first; unreadable lines skipped."""
+    if fold:
+        fold_orphans(log)
     out = []
     try:
         text = log.read_text()

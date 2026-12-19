@@ -60,13 +60,19 @@ def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = Tru
     shown = sess if all_sessions else [s for s in sess if state.is_current(s, now)]
     pl = plans.load(cfg.plans_dir, cfg.plan_statuses)
     rulings = state.decisions(cfg, limit=10**6)
+    controlled = cfg.controlled_plans()
     if plan is not None:
         pl = [p for p in pl if p.slug == plan.slug]
         rulings = [d for d in rulings if d.get("plan") == plan.short_name]
+        controlled = [p for p in controlled if p.slug == plan.slug]
     decided = rulings + [
         {**entry, "source": p.title} for p in pl for entry in p.log
     ]
     decided.sort(key=lambda d: d["at"], reverse=True)
+    asks = state.open_asks(cfg, sess)
+    if plan is not None:
+        asks = [a for a in asks if a["plan"] == plan.short_name]
+    running = records.running_workers(cfg) if controlled else []
     return {
         "project": cfg.name,
         "now": now,
@@ -74,9 +80,9 @@ def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = Tru
         "quiet": state.quiet(),
         "sessions": [{**state.session_dict(s), "running": state.is_running(s)} for s in shown],
         "hidden_sessions": len(sess) - len(shown),
-        "asks": state.open_asks(cfg, sess) if plan is None else [
-            a for a in state.open_asks(cfg, sess) if a["plan"] == plan.short_name],
+        "asks": asks,
         "plan": plan.short_name if plan else None,
+        "controlled": [orient.plan_view(cfg, p, sess, running, asks, rulings, now) for p in controlled],
         "decisions": decided[:80],
         "plans": [
             {**{k: v for k, v in asdict(p).items() if k != "log"}, "fraction": p.fraction,
@@ -85,7 +91,17 @@ def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = Tru
         ],
         "policy": str(cfg.policy) if cfg.policy else None,
         "nightly": nightly_snapshot(cfg),
+        "timings": timings_snapshot(cfg),
     }
+
+
+def timings_snapshot(cfg: config.Config) -> dict:
+    """The timing log's series and the ones drifting past the nightly's drift_pct (as `factory timings`), read
+    as the log stands: the page writes nothing, so orphans are left for the next gate or `timings` to fold."""
+    n = cfg.nightly
+    window, drift = (n.window, n.drift_pct) if n else (10, 20.0)
+    rows = timing.report_rows(timing.read(cfg.timing_log, fold=False), window, drift) if cfg.timing_log else []
+    return {"series": len(rows), "drift_pct": drift, "window": window, "drift": [r for r in rows if r["drift"]]}
 
 
 def nightly_snapshot(cfg: config.Config) -> dict | None:
