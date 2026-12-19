@@ -91,7 +91,7 @@ def launch_checks(p: Procedure, cfg: Config, repo: Repo | None, name: str, brief
         exe = shutil.which(cfg.launch.command[0])
         p.check(exe is not None, f"launch command {cfg.launch.command[0]}: {exe or 'not found on PATH'}")
     p.check(brief.is_file(), f"base brief {brief}" + ("" if brief.is_file() else " does not exist"))
-    if repo is not None:
+    if repo is not None and repo.system_prompt is not None:
         sp = repo.system_prompt
         p.check(sp.is_file(), f"{repo.name}'s system prompt {sp}" + ("" if sp.is_file() else " does not exist"))
     session = f"{cfg.tmux_prefix}{name}"
@@ -109,8 +109,9 @@ def launch_steps(cfg: Config, plan: plans.Plan, repo: Repo, name: str, worktree:
     ident = identity_line(plan, name)
     claude = [exe or cfg.launch.command[0], *cfg.launch.command[1:]] if cfg.launch else ["<claude>"]
     head = ["tmux", "new-session", "-d", "-s", session, "-e", "FACTORY_ROLE=worker", "-e",
-            f"FACTORY_PLAN={plan.short_name}", "-c", str(worktree), "-x", "200", "-y", "50", *claude,
-            "--system-prompt-file", str(repo.system_prompt)]
+            f"FACTORY_PLAN={plan.short_name}", "-c", str(worktree), "-x", "200", "-y", "50", *claude]
+    if repo.system_prompt is not None:  # none: the session runs on Claude's default system prompt
+        head += ["--system-prompt-file", str(repo.system_prompt)]
     parts = f"{brief}" + (f" + {continuation}" if continuation else "") + " + the identity line"
     shown = f"{shlex.join(head)} \"<prompt: {parts}>\""
 

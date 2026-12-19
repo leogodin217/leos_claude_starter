@@ -6,7 +6,9 @@ Notification and SessionEnd (matcher "*" where one applies). It prints nothing a
 exits 0, so it adds no context and can never block a session.
 
 It does nothing unless the session is a factory session: `$FACTORY_SESSION` is set, or the
-session runs in a tmux session named `<tmux_prefix><name>` (see tools/factory/config.py).
+session runs in a tmux session named `<tmux_prefix><name>` (see tools/factory/config.py), or the
+session was started with the prompt `/control [plan]`: that records it as control of the plan
+(`control-<plan>`), unless `$FACTORY_ROLE=worker`.
 The beat lands in `<state_dir>/beats/<name>.json`; `python3 -m factory status` reads it.
 """
 
@@ -23,7 +25,11 @@ def main() -> None:
         from factory import config, state
 
         cfg = config.load()
-        ident = state.identify(cfg, event.get("session_id"))
+        ident = None
+        if event.get("hook_event_name") == "UserPromptSubmit":
+            # `/control [plan]` makes this session control of that plan (design D11); not in a worker
+            ident = state.mark_control(cfg, event.get("session_id"), event.get("prompt") or "")
+        ident = ident or state.identify(cfg, event.get("session_id"))
         if ident:
             state.record_beat(cfg, ident, event)
     except Exception as exc:  # never break a session over a heartbeat; leave a trace instead

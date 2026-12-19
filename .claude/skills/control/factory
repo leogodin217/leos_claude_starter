@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# The factory kit's CLI for /control: `factory <command> ...`. The kit is found from this file's real
+# location (this repo's tools/, three folders up from .claude/skills/control), so the installed link
+# and a checkout both reach the kit beside them. -P: a `factory` folder in the working directory is
+# never imported in its place.
+kit="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/../../../tools" && pwd)" || exit 2
+PYTHONPATH="$kit${PYTHONPATH:+:$PYTHONPATH}" exec python3 -P -m factory "$@"

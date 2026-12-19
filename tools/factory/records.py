@@ -97,6 +97,49 @@ def is_workers(session: str) -> bool:
     return tmux_env(session).get("FACTORY_ROLE") == "worker"
 
 
+def pane_dead(session: str) -> bool:
+    """Every pane of the session has exited (remain-on-exit keeps it on screen)."""
+    r = tmux("list-panes", "-t", f"={session}:", "-F", "#{pane_dead}")
+    panes = r.stdout.split() if r.returncode == 0 else []
+    return bool(panes) and all(p == "1" for p in panes)
+
+
+def plan_of(cfg: Config, name: str, env: dict[str, str]) -> str | None:
+    """A session's plan: FACTORY_PLAN in its tmux environment, else its record's, else the controlled plan
+    whose status folder holds <name>.md (D3)."""
+    if env.get("FACTORY_PLAN"):
+        return env["FACTORY_PLAN"]
+    rec = state.read_json(record_path(cfg, name))
+    if rec and rec.get("plan"):
+        return rec["plan"]
+    holders = [plan for folder, plan in cfg.status_folders() if plan and (folder / f"{name}.md").is_file()]
+    return holders[0] if len(holders) == 1 else None
+
+
+@dataclass
+class Running:
+    name: str
+    plan: str | None
+    worktree: str
+    branch: str | None
+
+
+def running_workers(cfg: Config) -> list[Running]:
+    """Worker sessions running now: a live tmux session <prefix><name> with FACTORY_ROLE=worker whose pane has
+    not exited, each with its plan, worktree and branch (design D11: a session idle for hours still needs a
+    watcher, so tmux decides, not heartbeats)."""
+    out = []
+    for name in sorted(state._tmux_sessions(cfg.tmux_prefix)):
+        session = f"{cfg.tmux_prefix}{name}"
+        env = tmux_env(session)
+        if env.get("FACTORY_ROLE") != "worker" or pane_dead(session):
+            continue
+        r = tmux("display-message", "-p", "-t", f"={session}:", "#{session_path}")
+        path = r.stdout.strip() if r.returncode == 0 else ""
+        out.append(Running(name, plan_of(cfg, name, env), path, branch_of(Path(path)) if path else None))
+    return out
+
+
 def repo_of(cfg: Config, worktree: Path) -> Repo | None:
     """The configured repo whose main checkout's .git is the worktree's common git dir."""
     common = git_out(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")

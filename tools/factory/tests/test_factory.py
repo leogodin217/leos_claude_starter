@@ -46,7 +46,7 @@ class Tmp(unittest.TestCase):
         (self.root / "status").mkdir()
         (self.root / "plans").mkdir()
         self.cfg_path = self.root / "factory.toml"
-        self.cfg_path.write_text(textwrap.dedent(f"""
+        self.cfg_path.write_text(textwrap.dedent("""
             [project]
             name = "t"
             [paths]

@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from . import plans as _plans
 from .config import Config
 
 # ---------------------------------------------------------------- files
@@ -57,10 +58,21 @@ def read_json(path: Path) -> dict | None:
 # ---------------------------------------------------------------- identity
 
 
+CONTROL_PREFIX = "control-"
+"""Control of plan P is the session named control-P (design D11): beats and the identity cache are per name."""
+
+
 @dataclass
 class Identity:
     name: str
     role: str  # "worker" or "control"
+
+    @property
+    def plan(self) -> str | None:
+        """The plan a control session controls (from its name control-<P>); None for a worker."""
+        if self.role == "control" and self.name.startswith(CONTROL_PREFIX):
+            return self.name[len(CONTROL_PREFIX):]
+        return None
 
 
 def _tmux_session_name() -> str | None:
@@ -79,8 +91,10 @@ def _tmux_session_name() -> str | None:
 def identify(cfg: Config, session_id: str | None) -> Identity | None:
     """The factory session this process belongs to, or None for any other session.
 
-    `$FACTORY_SESSION` names it; otherwise a tmux session called `<tmux_prefix><name>`.
-    The answer is cached per Claude session id, so tmux is asked once per session.
+    In order (design D11): the answer cached per Claude session id (so tmux is asked once per session, and
+    the `/control` marker holds); `$FACTORY_ROLE=control` with `$FACTORY_PLAN` (control of that plan);
+    `$FACTORY_SESSION`; a tmux session called `<tmux_prefix><name>`. A name `control-<P>` has the control
+    role unless `$FACTORY_ROLE` says otherwise.
     """
     cache = cfg.ids_dir / session_id if session_id else None
     if cache is not None:
@@ -93,24 +107,63 @@ def identify(cfg: Config, session_id: str | None) -> Identity | None:
         except (OSError, ValueError):
             pass
 
-    name = os.environ.get("FACTORY_SESSION")
+    env_role = os.environ.get("FACTORY_ROLE")
+    name = None
+    if env_role == "control" and os.environ.get("FACTORY_PLAN"):
+        name = CONTROL_PREFIX + os.environ["FACTORY_PLAN"]
+    name = name or os.environ.get("FACTORY_SESSION")
     if not name:
         tmux = _tmux_session_name()
         if tmux and tmux.startswith(cfg.tmux_prefix):
             name = tmux[len(cfg.tmux_prefix):]
     ident = None
     if name:
-        role = os.environ.get("FACTORY_ROLE") or (
-            "control" if name in cfg.control_sessions else "worker"
+        role = env_role or (
+            "control" if name in cfg.control_sessions or name.startswith(CONTROL_PREFIX) else "worker"
         )
         ident = Identity(name, role)
 
     if cache is not None:
-        try:
-            cache.parent.mkdir(parents=True, exist_ok=True)
-            cache.write_text(f"{ident.name}\t{ident.role}\n" if ident else "-\n")
-        except OSError:
-            pass
+        _cache_identity(cache, ident)
+    return ident
+
+
+def _cache_identity(cache: Path, ident: Identity | None) -> None:
+    try:
+        cache.parent.mkdir(parents=True, exist_ok=True)
+        cache.write_text(f"{ident.name}\t{ident.role}\n" if ident else "-\n")
+    except OSError:
+        pass
+
+
+def control_args(prompt: str) -> list[str] | None:
+    """The words after `/control` when the prompt invokes it, typed or as Claude Code's expanded command tags;
+    None otherwise."""
+    if re.search(r"<command-name>/?control</command-name>", prompt):
+        a = re.search(r"<command-args>(.*?)</command-args>", prompt, re.S)
+        rest = a.group(1) if a else ""
+    elif m := re.match(r"\s*/control(?=\s|$)(.*)", prompt, re.S):
+        rest = m.group(1)
+    else:
+        return None
+    return rest.split()
+
+
+def mark_control(cfg: Config, session_id: str | None, prompt: str) -> Identity | None:
+    """On the prompt `/control [plan]`, record this session as control of that plan (or of the only controlled
+    plan when none is named) and return its identity; None for any other prompt, a worker
+    (`$FACTORY_ROLE=worker`), a trial (`--dry-run`: it acts as nobody's control), or a plan that does not
+    resolve. The identity cache keeps it for the session."""
+    args = control_args(prompt or "")
+    if args is None or "--dry-run" in args or not session_id or os.environ.get("FACTORY_ROLE") == "worker":
+        return None
+    words = [w for w in args if not w.startswith("-")]
+    try:
+        plan = _plans.resolve(cfg.plans_dir, cfg.plan_statuses, words[0] if words else None)
+    except _plans.PlanError:
+        return None
+    ident = Identity(CONTROL_PREFIX + (plan.short_name or plan.slug), "control")
+    _cache_identity(cfg.ids_dir / session_id, ident)
     return ident
 
 
@@ -204,6 +257,39 @@ def background_shells(pid: int | None, children: dict[int, list[int]]) -> list[t
     return sorted(out, key=lambda x: x[1])
 
 
+# ---------------------------------------------------------------- watchers (design D11)
+
+
+def register_watcher(cfg: Config, plan: str | None, now: float | None = None) -> Path:
+    """Register this process as a running `factory watch` for `plan` (None: every plan) in
+    `<state_dir>/watchers/<pid>.json`; the caller removes the file when it stops. Files of watchers no longer
+    alive (killed, so they could not remove theirs) are removed here."""
+    for w in _watcher_files(cfg):
+        if not w[1]:
+            w[0].unlink(missing_ok=True)
+    pid = os.getpid()
+    st = _stat(pid)
+    path = cfg.watchers_dir / f"{pid}.json"
+    write_json(path, {"pid": pid, "pid_started": st[20] if st else None, "plan": plan,
+                      "since": time.time() if now is None else now})
+    return path
+
+
+def _watcher_files(cfg: Config) -> list[tuple[Path, dict | None]]:
+    """(file, record) per registered watcher; record None when it is no longer alive."""
+    out = []
+    for p in sorted(cfg.watchers_dir.glob("*.json")) if cfg.watchers_dir.is_dir() else []:
+        w = read_json(p)
+        alive = bool(w) and pid_alive(w.get("pid"), w.get("pid_started")) is True
+        out.append((p, w if alive else None))
+    return out
+
+
+def live_watchers(cfg: Config, plan: str | None = None) -> list[dict]:
+    """Watchers alive (pid and start time); with `plan`, those that wake on it: its own and unfiltered ones."""
+    return [w for _, w in _watcher_files(cfg) if w and (plan is None or w.get("plan") in (None, plan))]
+
+
 # ---------------------------------------------------------------- heartbeat
 
 EVENT_STATE = {
@@ -248,12 +334,16 @@ def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = N
         state = "idle"  # "waiting for your input" after a minute idle is not a question
 
     if beat.get("session_id") != event.get("session_id") or not beat.get("pid"):
+        if ident.role == "control" and beat.get("session_id") and pid_alive(beat.get("pid"), beat.get("pid_started")):
+            # a new control of the plan takes over (D1); orient names the older one so the owner can close it
+            beat["previous"] = {k: beat.get(k) for k in ("session_id", "pid", "pid_started", "cwd", "at")}
         pid, started = claude_pid()
         beat.update(pid=pid, pid_started=started)
 
     beat.update(
         session=ident.name,
         role=ident.role,
+        plan=ident.plan or os.environ.get("FACTORY_PLAN") or beat.get("plan"),
         session_id=event.get("session_id"),
         transcript=event.get("transcript_path"),
         cwd=event.get("cwd"),
@@ -342,14 +432,15 @@ def check(cfg: Config) -> list[str]:
             re.compile(rule.pattern)
         except re.error as exc:
             problems.append(f"guard rule {i} is not a valid pattern, so it never blocks: {exc}")
-    for d in cfg.status_dirs:
+    for d, _ in cfg.status_folders():
         if not d.is_dir():
             problems.append(f"status folder missing: {d}")
-    for f in cfg.decisions:
+    for f, _ in cfg.decision_files():
         if not f.is_file():
             problems.append(f"decisions file missing: {f}")
     if cfg.plans_dir and not cfg.plans_dir.is_dir():
         problems.append(f"plans folder missing: {cfg.plans_dir}")
+    problems += _plans.control_check(cfg.plans_dir)
     if cfg.policy and not cfg.policy.is_file():
         problems.append(f"policy file missing: {cfg.policy}")
     if cfg.nightly is not None:
@@ -416,6 +507,7 @@ class Session:
     in_tmux: bool = False
     liveness: str = "unknown"
     detail: str = ""
+    plan: str | None = None   # its launch record's plan, else its beat's, else the plan whose folder holds its status
 
 
 _BUSY = re.compile(r"\b(agents?|tests?|gate|make|checks?|suite|runs?|build)\b", re.I)
@@ -474,7 +566,7 @@ ATTENTION = {"blocked", "dead", "long tool", "stale", "needs input"}
 def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> list[Session]:
     now = time.time() if now is None else now
     found: dict[str, Session] = {}
-    for d in cfg.status_dirs:
+    for d, plan in cfg.status_folders():
         for p in d.glob("*.md") if d.is_dir() else []:
             try:
                 mtime = p.stat().st_mtime
@@ -484,14 +576,21 @@ def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> lis
                 s.status = parse_status(p.read_text())
                 s.status_mtime = mtime
                 s.source = d.parent.name if d.name == "status" else d.name
+                s.plan = plan
             except OSError:
                 pass
     if cfg.beats_dir.is_dir():
         for p in cfg.beats_dir.glob("*.json"):
-            found.setdefault(p.stem, Session(p.stem)).beat = read_json(p)
+            s = found.setdefault(p.stem, Session(p.stem))
+            s.beat = read_json(p)
+            s.plan = (s.beat or {}).get("plan") or s.plan
     live = _tmux_sessions(cfg.tmux_prefix)
     for name in live:
         found.setdefault(name, Session(name)).in_tmux = True
+    for s in found.values():
+        rec = read_json(cfg.state_dir / "sessions" / f"{s.name}.json")
+        if rec and rec.get("plan"):
+            s.plan = rec["plan"]
     children: dict[int, list[int]] | None = None
     for s in found.values():
         screen = _screen_tail(cfg.tmux_prefix, s.name) if (screens and s.in_tmux) else ""
@@ -526,7 +625,7 @@ _DECISION = re.compile(r"^- (\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?)\s+(.*)")
 def decisions(cfg: Config, limit: int = 50) -> list[dict]:
     """Rulings, newest first. One per "- <date> <text>" line in the decisions file."""
     out: list[dict] = []
-    for f in cfg.decisions:
+    for f, plan in cfg.decision_files():
         if not f.is_file():
             continue
         label = f.parent.name
@@ -534,7 +633,7 @@ def decisions(cfg: Config, limit: int = 50) -> list[dict]:
         for line in f.read_text().splitlines():
             m = _DECISION.match(line)
             if m:
-                last = {"at": m.group(1), "text": m.group(2), "source": label}
+                last = {"at": m.group(1), "text": m.group(2), "source": label, "plan": plan}
                 out.append(last)
             elif line.startswith("  ") and last:
                 last["text"] += " " + line.strip()
@@ -544,7 +643,7 @@ def decisions(cfg: Config, limit: int = 50) -> list[dict]:
         out.append({
             "at": datetime.fromtimestamp(a["at"]).strftime("%Y-%m-%d %H:%M"),
             "text": f"Owner answered {a['session']}: {a['answer']} (asked: {a['ask']})",
-            "source": "answer",
+            "source": "answer", "plan": a.get("plan"),
         })
     out.sort(key=lambda d: d["at"], reverse=True)
     return out[:limit]
@@ -568,8 +667,10 @@ _NO_ASK = re.compile(r"^(none|no|n/a|-)\b", re.I)
 
 
 def open_asks(cfg: Config, sess: list[Session], now: float | None = None) -> list[dict]:
-    """Decisions needed: the `ask:` field of each current session, plus structured asks in asks_dir."""
+    """Decisions needed: the `ask:` field of each current session, plus structured asks in asks_dir. Each
+    carries its plan: the session's, or the one a structured ask was raised with."""
     now = time.time() if now is None else now
+    plan_of = {s.name: s.plan for s in sess}
     answered = {a["id"] for a in answers(cfg)}
     out = []
     seen = {a["id"] for a in answers(cfg) if a.get("seen")}
@@ -582,7 +683,7 @@ def open_asks(cfg: Config, sess: list[Session], now: float | None = None) -> lis
             i = ask_id(s.name, text)
             out.append({
                 "id": i, "session": s.name, "question": text, "options": [],
-                "recommendation": "", "impact": "", "answered": i in answered,
+                "recommendation": "", "impact": "", "answered": i in answered, "plan": s.plan,
             })
     if cfg.asks_dir.is_dir():
         for p in sorted(cfg.asks_dir.glob("*.json")):
@@ -594,27 +695,30 @@ def open_asks(cfg: Config, sess: list[Session], now: float | None = None) -> lis
                 "question": a.get("question", ""), "options": a.get("options", []),
                 "recommendation": a.get("recommendation", ""), "impact": a.get("impact", ""),
                 "answered": a.get("id", p.stem) in answered,
+                "plan": a.get("plan") or plan_of.get(a.get("session", "")),
             })
     return out
 
 
 def write_answer(cfg: Config, ask: dict, answer: str, now: float | None = None) -> dict:
-    """Record the owner's answer. Re-answering the same ask replaces the earlier answer."""
+    """Record the owner's answer, stamped with the ask's plan (design D12: it holds after the session's record
+    is gone). Re-answering the same ask replaces the earlier answer."""
     now = time.time() if now is None else now
     rec = {
         "id": ask["id"], "session": ask["session"], "ask": ask["question"],
-        "answer": answer.strip(), "at": now, "seen": False,
+        "answer": answer.strip(), "at": now, "seen": False, "plan": ask.get("plan"),
     }
     write_json(cfg.answers_dir / f"{ask['id']}.json", rec)
     return rec
 
 
-def inbox(cfg: Config, mark_seen: bool = False) -> list[dict]:
-    """Answers control has not picked up yet."""
+def inbox(cfg: Config, mark_seen: bool = False, plan: str | None = None) -> list[dict]:
+    """Answers control has not picked up yet; with `plan`, only that plan's (an answer without a plan shows
+    only in an unfiltered inbox)."""
     out = []
     for p in sorted(cfg.answers_dir.glob("*.json")) if cfg.answers_dir.is_dir() else []:
         a = read_json(p)
-        if a and not a.get("seen"):
+        if a and not a.get("seen") and (plan is None or a.get("plan") == plan):
             out.append(a)
             if mark_seen:
                 a["seen"] = True

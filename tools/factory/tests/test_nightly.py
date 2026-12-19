@@ -7,7 +7,6 @@ import io
 import json
 import os
 import shutil
-import subprocess
 import sys
 import textwrap
 import unittest
@@ -114,7 +113,7 @@ class NightTests(Project):
     def status(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
-            cli.cmd_status(self.cfg, type("A", (), {"all": False, "no_screens": True, "json": False})())
+            cli.cmd_status(self.cfg, type("A", (), {"all": False, "no_screens": True, "json": False, "plan": None})())
         return buf.getvalue()
 
     def test_the_fixture_night(self):

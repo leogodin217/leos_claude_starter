@@ -777,6 +777,50 @@ def validate_repos(repos: list[str], repos_map: dict[str, tuple[str, ...]]) -> N
         )
 
 
+# A plan's control fields (factory kit, design control-scripts D2): the plan's control
+# folder, the short name commands take, and where a sprint's HANDOFF.md lives. The
+# rules are the factory kit's (tools/factory/plans.py in this repo, beside this
+# skill), so `note` and `factory check` judge them by one definition.
+PLAN_CONTROL_FIELDS: tuple[str, ...] = ("control", "short-name", "handoffs")
+_FACTORY_KIT = Path(__file__).resolve().parents[3] / "tools"
+
+
+def validate_plan_control(
+    fm: dict, others: list[tuple[str, dict]], partial: bool = False
+) -> list[str]:
+    """Problems with a note's control fields ([] when it carries none).
+
+    Args:
+        fm: The note's frontmatter, with the value being written already in it.
+        others: (slug, frontmatter) of every other plan note.
+        partial: Skip "all three or none" (`set` writes one field at a time;
+            `lint` reports a plan that stops short).
+
+    Raises:
+        ValidationError: When the factory kit is not beside this skill.
+    """
+    if not any(fm.get(f) not in (None, "") for f in PLAN_CONTROL_FIELDS):
+        return []
+    if str(_FACTORY_KIT) not in sys.path:
+        sys.path.insert(0, str(_FACTORY_KIT))
+    try:
+        from factory import plans as factory_plans
+    except ImportError as exc:
+        raise ValidationError(
+            f"the plan control fields are checked by the factory kit, not found "
+            f"at {_FACTORY_KIT}: {exc}"
+        ) from None
+    return factory_plans.control_problems(fm, others, partial=partial)
+
+
+def _plan_frontmatters(config: Config) -> list[tuple[Path, dict]]:
+    """(path, frontmatter) of every note in the plans folder."""
+    folder = config.vault_path / FOLDER_BY_TYPE["plan"]
+    if not folder.is_dir():
+        return []
+    return [(p, _parse_frontmatter_from_file(p)) for p in sorted(folder.glob("*.md"))]
+
+
 def validate_wikilinks(config: Config, links: list[str]) -> None:
     """Verify each wikilink target resolves to an existing vault note.
 
@@ -832,6 +876,8 @@ class NewNoteSpec:
             findings, otherwise None.
         repos: Repo keys a plan coordinates, in author-given order. Required
             (non-empty) for plans; empty tuple for every other type.
+        control_fields: (field, value) pairs of PLAN_CONTROL_FIELDS given for a
+            plan: all three or none.
     """
 
     note_type: NoteType
@@ -854,6 +900,7 @@ class NewNoteSpec:
     batch: str | None
     forward: bool
     repos: tuple[str, ...]
+    control_fields: tuple[tuple[str, str], ...] = ()
 
 
 def _yaml_list(items: list[str]) -> str:
@@ -952,6 +999,8 @@ def render_frontmatter(spec: NewNoteSpec, today: date) -> str:
 
     elif spec.note_type == "plan":
         lines.append(f"repos:{_yaml_list(list(spec.repos))}")
+        for key, value in spec.control_fields:
+            lines.append(yaml.safe_dump({key: value}, allow_unicode=True).rstrip("\n"))
 
     lines.append("---")
     return "\n".join(lines)
@@ -1119,7 +1168,18 @@ def cmd_new(config: Config, spec: NewNoteSpec, no_open: bool = False) -> Path:
                 "repos, not a single area; omit --area)."
             )
         validate_repos(list(spec.repos), config.repos_map)
+        problems = validate_plan_control(
+            {"type": "plan", **dict(spec.control_fields)},
+            [(p.stem, fm) for p, fm in _plan_frontmatters(config)],
+        )
+        if problems:
+            raise ValidationError("; ".join(problems))
     else:
+        if spec.control_fields:
+            raise ValidationError(
+                f"fields {', '.join(k for k, _ in spec.control_fields)} are only "
+                f"valid for type=plan; type={spec.note_type!r} does not support them."
+            )
         if spec.area is None:
             raise ValidationError(
                 "field=area is required. Use --area with one of: "
@@ -1387,6 +1447,8 @@ def cmd_set(config: Config, slug: str, field: str, value: list[str]) -> None:
         - `related-notes` validated via validate_wikilinks.
         - `related-code` validated via validate_code_paths.
         - `repos` only settable on plans; validated via validate_repos.
+        - `control`, `short-name`, `handoffs` only on plans; validated via
+          validate_plan_control before anything is written.
 
     Args:
         config: Skill configuration.
@@ -1444,6 +1506,17 @@ def cmd_set(config: Config, slug: str, field: str, value: list[str]) -> None:
             f"List fields are: {', '.join(sorted(LIST_FIELDS))}."
         )
     scalar_value = value[0]
+
+    if field in PLAN_CONTROL_FIELDS:
+        fm = _parse_frontmatter_from_file(abs_path)
+        fm[field] = scalar_value
+        problems = validate_plan_control(
+            fm,
+            [(p.stem, o) for p, o in _plan_frontmatters(config) if p != abs_path],
+            partial=True,
+        )
+        if problems:
+            raise ValidationError(f"field={field}: " + "; ".join(problems))
 
     if field == "status":
         note_type_str = _read_note_property(config, vault_path, "type")
@@ -2079,6 +2152,9 @@ def cmd_lint(config: Config) -> int:
         - `tags` are all `planning-<slug>` (closed vocabulary).
         - `related-notes` wikilinks resolve to existing vault notes.
         - `repos` is set and every entry is a registered repo, for plans.
+        - `control`, `short-name`, `handoffs`: all three or none, only on
+          plans, folders that exist (control holding the factory layout),
+          short-name and control unique among plans (validate_plan_control).
 
     `related-code` is intentionally NOT checked: notes are historical records
     and the code they point at legitimately moves, renames, and is deleted over
@@ -2097,8 +2173,12 @@ def cmd_lint(config: Config) -> int:
     preflight(config)
 
     errors: list[str] = []
+    notes = list(iter_all_notes(config))
+    plan_notes = [
+        (p.stem, fm) for p, fm in notes if fm and fm.get("type") == "plan"
+    ]
 
-    for abs_path, fm in iter_all_notes(config):
+    for abs_path, fm in notes:
         relpath = abs_path.relative_to(config.vault_path)
 
         if not fm:
@@ -2146,6 +2226,14 @@ def cmd_lint(config: Config) -> int:
                     validate_repos([str(r) for r in repos_val], config.repos_map)
                 except ValidationError as exc:
                     errors.append(f"{relpath}: {exc}")
+
+        try:
+            for problem in validate_plan_control(
+                fm, [(s, o) for s, o in plan_notes if s != abs_path.stem]
+            ):
+                errors.append(f"{relpath}: {problem}")
+        except ValidationError as exc:
+            errors.append(f"{relpath}: {exc}")
 
         if note_type != "retro":
             status_val = fm.get("status")
@@ -2364,6 +2452,16 @@ def main(argv: list[str] | None) -> int:
     new_parser.add_argument(
         "--no-open", action="store_true", help="Skip opening in GUI"
     )
+    new_parser.add_argument(
+        "--control", help="Plans: the plan's control folder (factory; with "
+        "--short-name and --handoffs, all three or none)"
+    )
+    new_parser.add_argument(
+        "--short-name", help="Plans: the name factory commands and /control take"
+    )
+    new_parser.add_argument(
+        "--handoffs", help="Plans: where a sprint's <sprint>/HANDOFF.md lives"
+    )
 
     # --- status ---
     status_parser = subparsers.add_parser("status", help="Flip note status")
@@ -2481,6 +2579,15 @@ def main(argv: list[str] | None) -> int:
                 batch=args.batch,
                 forward=args.forward,
                 repos=tuple(args.repos or []),
+                control_fields=tuple(
+                    (key, value)
+                    for key, value in (
+                        ("control", args.control),
+                        ("short-name", args.short_name),
+                        ("handoffs", args.handoffs),
+                    )
+                    if value is not None
+                ),
             )
             vault_relpath = cmd_new(config, spec, no_open=args.no_open)
             print(f"Created {vault_relpath}")
@@ -2555,6 +2662,4 @@ def main(argv: list[str] | None) -> int:
 
 
 if __name__ == "__main__":
-    import sys
-
     sys.exit(main(None))

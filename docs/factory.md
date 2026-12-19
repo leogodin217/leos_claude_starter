@@ -77,12 +77,12 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 
 | Command | Use |
 |---|---|
-| `status` | Problems first, then running sessions (attention first), open asks, plan progress. Finished sessions are counted; `--all` lists them. `--json` |
+| `status [--plan P]` | Problems first, then running sessions (attention first; `[plan]` after a planned session's name), open asks, plan progress. Finished sessions are counted; `--all` lists them. `--json`. `--plan`: only that plan's sessions, asks, rulings and progress |
 | `check` | Validates the config, every guard pattern and the configured paths, and reports hook failures from the last 24 h. Exit 1 on any problem. Run it after editing the project config |
-| `watch --timeout 30` | Blocks until a session needs attention or goes idle, or the owner answers; prints only that. Run it as a background task in place of screen-scraping watchers |
-| `inbox [--mark-seen]` | Owner answers control has not picked up |
-| `ask --session S --question Q [--option O]... [--recommendation R] [--impact I]` | Raise a structured decision; the same question twice is one ask |
-| `answer <id> "<text>"` | Answer from the command line |
+| `watch --timeout 30 [--plan P]` | Blocks until a session needs attention or goes idle, or the owner answers; prints only that. Run it as a background task in place of screen-scraping watchers. `--plan`: that plan's sessions and answers (factory problems always). Control sessions are never watched. While it runs it is registered in `<state_dir>/watchers/<pid>.json` (the watch guard reads it) |
+| `inbox [--mark-seen] [--plan P]` | Owner answers control has not picked up; `--plan`: only that plan's (an answer is stamped with its ask's plan; older answers without one show only unfiltered) |
+| `ask --session S --question Q [--option O]... [--recommendation R] [--impact I] [--plan P]` | Raise a structured decision; the same question twice is one ask. Its plan is the session's (`--plan` for a session the kit does not know; another plan than the session's refuses) |
+| `answer [--plan P] <id> "<text>"` | Answer from the command line |
 | `ui [--port 8765]` | The status page on localhost: progress, sessions, decisions needed (with an answer box), the last night and its signals, decisions and milestones |
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
 | `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (repo + command) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct` |
@@ -105,10 +105,69 @@ Exit codes: 0 done, 1 refused or failed, 2 usage or config error, 3 waiting (re-
 | `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>`: every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log), then PR, CI or local gates, merge, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
 | `record [--plan P] ["<text>"] [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing |
 | `report <name>` | The session's last `Control session:` text, with its transcript and time |
+| `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or the commands to start one), inbox and open asks, each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
+
+## Plans under control
+
+A plan is **controlled** when its status is one of `[plans] statuses` and its note carries three frontmatter fields
+(all three or none; `note set`, `note lint` and `factory check` judge them by one function, `plans.control_problems`):
+
+| Field | Value | Rule |
+|---|---|---|
+| `control` | the plan's control folder | an existing folder holding the layout below; no other plan's |
+| `short-name` | what commands and `/control` take | lowercase letters, digits and dashes; no other plan's |
+| `handoffs` | where a sprint's `<handoffs>/<sprint>/HANDOFF.md` lives | an existing folder |
+
+The control folder's layout (`factory check` names what is missing):
+
+| Path | Holds | Written by |
+|---|---|---|
+| `STATE.md` | Operating state only: running sessions, standing rulings in force, the RULES file its sessions follow, the next action | control |
+| `DECISIONS.md` | `- YYYY-MM-DD HH:MM <ruling>`, one line each; the plan's archive when it closes | `factory record`, `relaunch`, `land` |
+| `status/<session>.md` | Each session's status | the session; `relaunch` and `land` close it |
+| `briefs/` | `<sprint>.md` base briefs; `<session>.md` continuations | control; `relaunch` |
+| `allowed/<sprint>.toml` | The sprint's allowed golden moves | control |
+| `archive/` (optional) | Earlier files kept for history | control |
+
+Each controlled plan's `status/` and `DECISIONS.md` join `paths.status_dirs` and `paths.decisions` (read at first use;
+the hooks never need them), so a new plan's sessions show without a config edit. A session's plan is its launch record's
+(`<state_dir>/sessions/<name>.json`), else its heartbeat's (`FACTORY_PLAN`), else the plan whose `status/` holds its
+status file.
+
+**Control of plan P** is the session named `control-P`. It is identified by the identity cache, `FACTORY_ROLE=control`
+with `FACTORY_PLAN=P`, the name `control-P` (tmux or `FACTORY_SESSION`), or the prompt `/control P` (`/control` alone
+when one plan is controlled): the heartbeat hook records that session as control of P, unless `FACTORY_ROLE=worker` or
+the prompt carries `--dry-run`.
+
+**The `/control` skill** (`.claude/skills/control/`) starts a control session: `/control P`. It orients, starts the
+watcher, reads the plan's state, reports to the owner and goes on with STATE.md's next action. It holds no fleet facts:
+those come from `orient`. `factory` beside it runs the kit found from its real location. `/control P --dry-run` is a
+trial that only reads. Install: `ln -s <starter>/.claude/skills/control ~/.claude/skills/control` (or wherever the
+user's skills folder links).
+
+### Control's configuration
+
+```toml
+[launch]
+command = ["claude", "--dangerously-skip-permissions", "--model", "<model>"]   # first word found on PATH
+
+[[repos]]                       # a repo control lands work in; a session's repo is the one whose main
+name = "starter"                # checkout's .git is its worktree's common git dir
+path = "~/projects/leos_claude_starter"
+main = "main"
+# system_prompt = ".claude/custom-system-prompt.md"   # optional: absent, sessions run on Claude's default prompt
+ci = "local"                    # "local": land merges on local gates; "required": on ci_check (with ci_wait_min)
+land_gates = ["factory kit"]    # timing-log series with a passing run at exactly the landed commit
+goldens = []                    # [[repos.goldens]] glob + format ("json" | "file"), or none
+```
+
+The starter's own land gate is the kit suite, run through the gate with a series name so the timing log records it
+at the commit: `cd tools && GATE_SERIES="factory kit" <gate> python3 -m unittest discover -s factory/tests -t .`
+(about a minute, one slot).
 
 ## Installing the hooks
 
-Both hooks do nothing in sessions that are not factory sessions, add no context when they allow, and
+The hooks do nothing in sessions that are not factory sessions, add no context when they allow, and
 fail open, so they are safe to register for every session in `~/.claude/settings.json`:
 
 ```json
@@ -119,7 +178,8 @@ fail open, so they are safe to register for every session in `~/.claude/settings
     "PostToolUse":      [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
     "Notification":     [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
     "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
-    "Stop":             [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
+    "Stop":             [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
+                         {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_watch_guard.py"}]}],
     "SubagentStop":     [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
     "SessionStart":     [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
     "SessionEnd":       [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}]
@@ -129,6 +189,12 @@ fail open, so they are safe to register for every session in `~/.claude/settings
 
 Running sessions pick up a settings change without a restart; a session shows `no heartbeat` only until
 its next event.
+
+**The watch guard** (`factory_watch_guard.py`, Stop) acts only in a control session. In control of plan P, when a
+worker of P runs (a live tmux session with `FACTORY_ROLE=worker` whose pane has not exited) and no `factory watch` for P
+or for every plan is alive, it blocks the turn's end once, naming the sessions and the exact commands (the watcher as a
+background task, then `status`). When the hook is already active it allows the stop and records the gap in the error
+record below, so `check`, `status` and the page show it.
 
 **Failing open, but not silently.** A hook that cannot load the config, or meets a guard pattern that does
 not compile, allows the call and records the failure in `~/.local/state/factory/errors.json` (one entry
@@ -264,4 +330,5 @@ counts as done).
 
 ## Tests
 
-`cd tools && python3 -m unittest discover -s factory/tests -t .`
+`cd tools && python3 -m unittest discover -s factory/tests -t .`; as the starter's land gate, through the gate with
+`GATE_SERIES="factory kit"` (above). The note CLI's plan fields are tested there too (`test_plan_fields.py`).

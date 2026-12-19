@@ -101,7 +101,7 @@ class Repo:
     name: str
     path: Path            # the main checkout
     main: str             # its main branch
-    system_prompt: Path   # relative paths are relative to the main checkout
+    system_prompt: Path | None  # relative to the main checkout; None: Claude's default system prompt
     ci: str               # "required": land waits for ci_check on the PR; "local": land merges on local gates
     ci_check: str         # the summary check that decides, for ci = "required"
     ci_wait_min: float
@@ -134,9 +134,36 @@ class Config:
     nightly: Nightly | None = None
     launch: Launch | None = None
     repos: list[Repo] = field(default_factory=list)
+    _controlled: list | None = field(default=None, init=False, repr=False, compare=False)
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)
+
+    def controlled_plans(self) -> list:
+        """The controlled plans (plans.controlled), read at first use and kept for the process. Not at load:
+        the hooks load the config on every event and never need them."""
+        if self._controlled is None:
+            from . import plans
+            self._controlled = plans.controlled(self.plans_dir, self.plan_statuses)
+        return self._controlled
+
+    def status_folders(self) -> list[tuple[Path, str | None]]:
+        """Every status folder with the plan it belongs to: each controlled plan's `status/` (design D2), then
+        the configured folders that are no plan's (None)."""
+        return self._joined("status", self.status_dirs)
+
+    def decision_files(self) -> list[tuple[Path, str | None]]:
+        """Every DECISIONS file with its plan, as status_folders."""
+        return self._joined("DECISIONS.md", self.decisions)
+
+    def _joined(self, name: str, configured: list[Path]) -> list[tuple[Path, str | None]]:
+        out: dict[Path, tuple[Path, str | None]] = {}
+        for p in self.controlled_plans():
+            path = p.control / name
+            out.setdefault(path.resolve(), (path, p.short_name or p.slug))
+        for path in configured:
+            out.setdefault(path.resolve(), (path, None))
+        return list(out.values())
 
     @property
     def beats_dir(self) -> Path:
@@ -153,6 +180,10 @@ class Config:
     @property
     def asks_dir(self) -> Path:
         return self.state_dir / "asks"
+
+    @property
+    def watchers_dir(self) -> Path:
+        return self.state_dir / "watchers"
 
 
 def _path(value: str | None, base: Path) -> Path | None:
@@ -272,7 +303,7 @@ def _repos(raw: list, base: Path, path: Path) -> list[Repo]:
         if unknown:
             raise ConfigError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
         try:
-            name, rpath, main, prompt, ci = r["name"], _path(r["path"], base), r["main"], r["system_prompt"], r["ci"]
+            name, rpath, main, ci = r["name"], _path(r["path"], base), r["main"], r["ci"]
             raw_goldens = r["goldens"]
         except KeyError as exc:
             raise ConfigError(f"{where}: lacks {exc.args[0]!r}"
@@ -293,10 +324,13 @@ def _repos(raw: list, base: Path, path: Path) -> list[Repo]:
             if not isinstance(g, dict) or set(g) != {"glob", "format"} or g["format"] not in GOLDEN_FORMATS or not g["glob"]:
                 raise ConfigError(f"{where}: each golden is exactly a glob and a format ({', '.join(GOLDEN_FORMATS)})")
             goldens.append(Golden(glob=g["glob"], format=g["format"]))
-        sp = Path(os.path.expandvars(prompt)).expanduser()
+        prompt = r.get("system_prompt")
+        if prompt is not None and (not isinstance(prompt, str) or not prompt):
+            raise ConfigError(f"{where}: system_prompt must be a path (leave it out for Claude's default prompt)")
+        sp = Path(os.path.expandvars(prompt)).expanduser() if prompt else None
         repos.append(Repo(
             name=name, path=rpath, main=main,
-            system_prompt=sp if sp.is_absolute() else rpath / sp,
+            system_prompt=None if sp is None else sp if sp.is_absolute() else rpath / sp,
             ci=ci, ci_check=r.get("ci_check", ""), ci_wait_min=float(r.get("ci_wait_min", 0)),
             land_gates=list(gates), goldens=goldens,
         ))

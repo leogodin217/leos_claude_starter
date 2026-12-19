@@ -56,6 +56,21 @@ class ConfigTests(Project):
         self.assertEqual((f.ci_check, f.ci_wait_min, f.goldens, f.system_prompt), ("all", 5.0, [], Path("/abs/p.md")))
         self.assertIsNone(cfg.repo("nope"))
 
+    def test_system_prompt_may_be_left_out(self):
+        cfg = self.write('''
+            [[repos]]
+            name = "starter"
+            path = "repo"
+            main = "main"
+            ci = "local"
+            land_gates = ["factory kit"]
+            goldens = []
+            ''')
+        self.assertIsNone(cfg.repo("starter").system_prompt)
+        self.cfg_path.write_text(self.cfg_path.read_text().replace('ci = "local"', 'system_prompt = ""\nci = "local"'))
+        with self.assertRaisesRegex(config.ConfigError, "system_prompt must be a path"):
+            config.load(self.cfg_path)
+
     def test_bad_repo_entries_are_config_errors(self):
         base = '[[repos]]\nname = "c"\npath = "r"\nsystem_prompt = "p"\nmain = "main"\n'
         gold = '[[repos.goldens]]\nglob = "x"\nformat = "json"\n'

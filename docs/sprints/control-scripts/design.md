@@ -128,6 +128,11 @@ Options: (a) a slot quota per plan; (b) a priority by plan; (c) the gate unchang
   otherwise.
 - Would change: the timing log showing one plan's suites waiting long behind another's. A priority by plan would come
   then.
+- **Amendment (owner, 2026-12-19): the serial rule is replaced.** Sessions run in parallel, within a plan and across
+  plans, wherever the work can proceed concurrently; no `/arch-design` starts until the work it depends on is finished;
+  several plans may run at once; resource contention is the owner's to manage (resource gates come later); "quiet"
+  still means quiet mode. `/control` states the rule this way and reads the owner's current word from the plan's
+  STATE.md and DECISIONS.md.
 
 ### D6. How a brief carries over at a relaunch: a base brief plus a generated continuation
 
@@ -358,6 +363,44 @@ change, no scope dropped).
   needs the slash, and a golden there would never be judged.
 - **B18. The sha is 7 to 40 hex digits** (review): `HEAD` or a branch name would let the tip, not control, name the
   commit.
+
+### Slice 2 build decisions (scripts-2, 2026-12-19)
+
+None escalates (no ruling contradicted, no ability removed, nothing an author writes or a consumer reads changes, no
+scope dropped).
+
+- **C1. The control fields' rules live once, in the kit** (`plans.control_problems`); the note CLI loads it from the kit
+  beside it (`tools/` of the same repo). Lost: a copy in the note CLI (two definitions of the layout drift); the kit
+  importing the note CLI (the kit would need PyYAML and a skill's file).
+- **C2. The required layout is STATE.md, DECISIONS.md, status/, briefs/, allowed/**: what control and the commands read
+  and write. `archive/` stays optional. Lost: requiring `archive/` (an empty folder nothing reads).
+- **C3. Folder and uniqueness rules hold for plans of any status**: a closed plan keeps its folder as its archive (D4),
+  so its short name and folder stay taken. Lost: active plans only (a reused short name would make old DECISIONS and
+  answers ambiguous).
+- **C4. `note set` checks the one field it writes** (format, folder, layout, uniqueness, plans only); "all three or
+  none" is checked by `lint` and `new plan`. Lost: `set` refusing until all three are present (it writes one field at a
+  time, so no plan could ever get them).
+- **C5. Plan folders join at first use, not at config load** (`Config.controlled_plans`): the hooks load the config on
+  every event and never need them. Lost: at load (every plan note read on every tool call).
+- **C6. A session's plan:** its launch record's, else its heartbeat's (`FACTORY_PLAN`), else the plan whose `status/`
+  holds its file (D3's derivation). The guard and orient also read `FACTORY_PLAN` from the tmux environment.
+- **C7. `/control P --dry-run` is a trial**: the skill only reads and starts no watcher, and the heartbeat hook does
+  not record the session as control (a trial must not take over control's name, beat or guard).
+- **C8. The skill runs the kit through `factory` beside it**, which finds the kit from its real location; the skill
+  names it through the base directory Claude Code shows when it loads a skill. Lost: a fixed path in the skill (a fleet
+  fact, and a trial from a checkout would run the installed kit); `cd tools` (relative worktree and brief arguments
+  would change meaning).
+- **C9. A watcher killed before it removes its file** is ignored by readers (pid and start time) and its file removed
+  at the next registration.
+- **C10. A newer control of P takes over the name `control-P`**; its beat keeps the older one as `previous`, and
+  orient names it while its process lives (D1: "orient names an older one still alive").
+- **C11. orient's sessions of P:** running in tmux, running per heartbeat, or an open status file (phase not `done`)
+  touched within two days. Closed and old ones are left out (control2 holds a hundred).
+- **C12. The starter is a `[[repos]]` entry** named `starter`, `ci = "local"`, `goldens = []`, no system prompt, land
+  gate `factory kit`: the kit suite run through the gate with `GATE_SERIES="factory kit"`. Lost: a Makefile target in
+  the starter (the starter is a template copied into other projects); the command line as the series (it names a path).
+- **C13. The owner's D5 ruling** (parallel by default) is written into the skill as stated, and the skill names
+  STATE.md and DECISIONS.md as where the owner's current word is.
 
 ---
 
