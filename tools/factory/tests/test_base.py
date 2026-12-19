@@ -6,8 +6,11 @@ from __future__ import annotations
 import io
 import json
 import os
+import re
+import subprocess
 import textwrap
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from factory import config, plans, records, report, steps
@@ -20,36 +23,60 @@ class ConfigTests(Project):
         self.cfg_path.write_text(self.cfg_path.read_text() + textwrap.dedent(toml))
         return config.load(self.cfg_path)
 
-    def test_repos_and_launch_load_with_their_defaults(self):
+    def test_repos_and_launch_load(self):
         cfg = self.write("""
             [launch]
             command = ["claude", "--effort", "high"]
             [[repos]]
             name = "c"
             path = "repo"
+            main = "trunk"
             system_prompt = ".claude/p.md"
             ci = "local"
             land_gates = ["make test"]
             [[repos.goldens]]
             glob = "tests/goldens/**/*.json"
             format = "json"
+            [[repos]]
+            name = "f"
+            path = "/abs/f"
+            main = "main"
+            system_prompt = "/abs/p.md"
+            ci = "required"
+            ci_check = "all"
+            ci_wait_min = 5
+            goldens = []
             """)
         self.assertEqual(cfg.launch.command, ["claude", "--effort", "high"])
         r = cfg.repo("c")
-        self.assertEqual((r.main, r.ci, r.land_gates), ("main", "local", ["make test"]))
+        self.assertEqual((r.main, r.ci, r.land_gates), ("trunk", "local", ["make test"]))
         self.assertEqual(r.system_prompt, self.root / "repo" / ".claude/p.md")
         self.assertEqual(r.goldens[0].format, "json")
+        f = cfg.repo("f")
+        self.assertEqual((f.ci_check, f.ci_wait_min, f.goldens, f.system_prompt), ("all", 5.0, [], Path("/abs/p.md")))
         self.assertIsNone(cfg.repo("nope"))
 
     def test_bad_repo_entries_are_config_errors(self):
-        base = '[[repos]]\nname = "c"\npath = "r"\nsystem_prompt = "p"\n'
-        for extra, words in (('ci = "sometimes"\n', "ci 'sometimes'"),
-                             ('ci = "required"\n', "needs ci_check"),
-                             ('ci = "local"\n[[repos.goldens]]\nglob = "x"\nformat = "yaml"\n', "a golden needs"),
-                             ('ci = "local"\nland_gates = "make test"\n', "land_gates must be a list")):
+        base = '[[repos]]\nname = "c"\npath = "r"\nsystem_prompt = "p"\nmain = "main"\n'
+        gold = '[[repos.goldens]]\nglob = "x"\nformat = "json"\n'
+        for extra, words in (('ci = "sometimes"\nland_gates = ["t"]\n' + gold, "ci 'sometimes'"),
+                             ('ci = "required"\nci_wait_min = 5\ngoldens = []\n', "needs ci_check"),
+                             ('ci = "required"\nci_check = "x"\ngoldens = []\n', "and ci_wait_min"),
+                             ('ci = "local"\nland_gates = ["t"]\n[[repos.goldens]]\nglob = "x"\nformat = "yaml"\n',
+                              "each golden is exactly"),
+                             ('ci = "local"\nland_gates = ["t"]\n[[repos.goldens]]\nglob = "x"\n', "each golden is exactly"),
+                             ('ci = "local"\nland_gates = "make test"\n' + gold, "land_gates must be a list"),
+                             ('ci = "local"\n' + gold, "needs land_gates"),
+                             ('ci = "required"\nci_check = "x"\nci_wait_min = 5\nland_gates = ["t"]\ngoldens = []\n',
+                              "land_gates is for"),
+                             ('ci = "local"\nland_gates = ["t"]\n', "lacks 'goldens' (goldens = [] when"),
+                             ('ci = "local"\nland_gate = ["t"]\n' + gold, "unknown keys land_gate")):
             self.cfg_path.write_text(f'[project]\nname = "t"\n{base}{extra}')
-            with self.subTest(extra=extra), self.assertRaisesRegex(config.ConfigError, words):
+            with self.subTest(extra=extra), self.assertRaisesRegex(config.ConfigError, re.escape(words)):
                 config.load(self.cfg_path)
+        self.cfg_path.write_text('[[repos]]\nname = "c"\npath = "r"\nsystem_prompt = "p"\nci = "local"\n')
+        with self.assertRaisesRegex(config.ConfigError, "lacks 'main'"):
+            config.load(self.cfg_path)
         self.cfg_path.write_text('[launch]\ncommand = "claude"\n')
         with self.assertRaisesRegex(config.ConfigError, "launch.command"):
             config.load(self.cfg_path)
@@ -98,6 +125,11 @@ class ItemsTests(unittest.TestCase):
         with self.assertRaisesRegex(plans.PlanError, "'finished' is not one of"):
             plans.set_item_statuses(self.TEXT, {"A1": "finished"})
 
+    def test_a_row_without_its_closing_pipe_and_status_last(self):
+        text = "## Items\n\n| id | status\n|---|---\n| A1 | todo\n| A2 | todo |\n"
+        self.assertEqual(plans.set_item_statuses(text, {"A1": "done", "A2": "doing"}),
+                         "## Items\n\n| id | status\n|---|---\n| A1 | done\n| A2 | doing |\n")
+
     def test_an_id_twice_in_the_table_refuses(self):
         text = self.TEXT.replace("| A2 |", "| A1 |")
         with self.assertRaisesRegex(plans.PlanError, "'A1' is in the Items table 2 times"):
@@ -130,6 +162,15 @@ class RecordCommandTests(Kit):
                 self.assertEqual(code, 1, out)
                 self.assertIn("REFUSED: nothing was written", out)
                 self.assertEqual((self.note.read_bytes(), (self.control / "DECISIONS.md").read_bytes()), before)
+
+    def test_a_decisions_file_that_cannot_be_written_puts_the_note_back(self):
+        before = self.note.read_bytes()
+        (self.control / "DECISIONS.md").chmod(0o444)
+        self.addCleanup((self.control / "DECISIONS.md").chmod, 0o644)
+        code, out = self.factory("record", "x", "--item", "A1", "--status", "done")
+        self.assertEqual(code, 1, out)
+        self.assertIn("the plan note is as it was", out)
+        self.assertEqual(self.note.read_bytes(), before)
 
     def test_unpaired_item_is_a_usage_error(self):
         code, out = self.factory("record", "x", "--item", "A1")
@@ -165,6 +206,11 @@ class SessionRecordTests(Kit):
         (self.control / "status" / "tst-a.md").unlink()
         self.add_tmux("claude-tst-a", self.wt, env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "fin"})
         self.assertEqual(records.resolve(self.cfg, "tst-a").plan.short_name, "fin")
+
+    def test_factory_plan_naming_no_plan_is_a_session_error(self):
+        self.add_tmux("claude-tst-a", self.wt, env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "gone"})
+        with self.assertRaisesRegex(records.SessionError, "session tst-a: no single controlled plan matches 'gone'"):
+            records.resolve(self.cfg, "tst-a")
 
     def test_no_plan_holding_the_status_file_refuses(self):
         (self.control / "status" / "tst-a.md").unlink()
@@ -255,6 +301,16 @@ class StepRunnerTests(Kit):
         log = []
         self.assertEqual(self.proc("k1").run(self.steps(log, done={"b"})), 0)
         self.assertEqual(log, ["a", "c"])
+
+    def test_a_timeout_in_a_step_is_a_failed_step(self):
+        log = []
+        s = self.steps(log)
+
+        def slow():
+            raise subprocess.TimeoutExpired(["gh"], 120)
+        s[1].run = slow
+        self.assertEqual(self.proc("k1").run(s), steps.REFUSED)
+        self.assertEqual(list(json.loads((self.root / "j.json").read_text())["steps"]), ["a"])
 
     def test_a_journal_for_another_key_refuses(self):
         log = []

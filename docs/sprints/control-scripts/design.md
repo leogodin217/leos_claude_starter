@@ -341,6 +341,14 @@ change, no scope dropped).
 - **B14. "Left to control" names the item** whose Items title names the session or its branch; `<id>` when none does.
 - **B15. launch prints the prompt as `<prompt: brief + continuation + the identity line>`**, not its text (a brief runs
   to pages); the identity line is printed when the session starts.
+- **B16. Nothing on the landing path defaults** (review): a `[[repos]]` entry writes out `main` and `goldens`
+  (`goldens = []` when it has none); `ci = "local"` needs `land_gates`, `ci = "required"` needs `ci_check` and
+  `ci_wait_min` and takes no `land_gates`; unknown keys are config errors. A forgotten key would otherwise land on
+  trust or judge no golden.
+- **B17. `**/` also matches no folder** (review): `tests/goldens/**/*.json` takes `tests/goldens/a.json`. D7's fnmatch
+  needs the slash, and a golden there would never be judged.
+- **B18. The sha is 7 to 40 hex digits** (review): `HEAD` or a branch name would let the tip, not control, name the
+  commit.
 
 ---
 

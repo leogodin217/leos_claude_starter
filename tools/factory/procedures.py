@@ -72,6 +72,7 @@ def record(cfg: Config, plan_name: str | None, text: str | None, items: list[str
             print(f"check  FAIL  {p}")
         print("REFUSED: nothing was written")
         return 1
+    old_text = note.read_text() if new_text is not None else None
     if new_text is not None:
         rows = [l for l in new_text.split("\n")
                 if any(re.match(rf"^\|\s*`?{re.escape(i)}`?\s*\|", l.strip()) for i in items)]
@@ -84,6 +85,12 @@ def record(cfg: Config, plan_name: str | None, text: str | None, items: list[str
         line = decision_line(text.strip())
         print(f"{'would append' if dry_run else 'appended'} to {decisions}:\n   {line}")
         if not dry_run:
-            with open(decisions, "a") as f:
-                f.write(line + "\n")
+            try:
+                with open(decisions, "a") as f:
+                    f.write(line + "\n")
+            except OSError as exc:  # all or nothing: the note goes back as it was
+                if old_text is not None:
+                    state.write_text(note, old_text)
+                print(f"FAILED: {decisions}: {exc}; the plan note is as it was")
+                return 1
     return 0

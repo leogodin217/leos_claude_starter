@@ -201,7 +201,10 @@ def continuation_text(name: str, sha: str, branch: str, handoff: Path, notes: li
 
 
 def tip_checks(p: Procedure, wt: Path, sha: str) -> str | None:
-    """The full sha when `sha` names the worktree's tip and the worktree is clean."""
+    """The full sha when `sha` (7 to 40 hex digits) names the worktree's tip and the worktree is clean."""
+    if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
+        p.check(False, f"{sha!r} is not a commit's sha (7 to 40 hex digits): control names the commit it accepts")
+        return None
     full = records.git_out(wt, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}")
     tip = records.git_out(wt, "rev-parse", "HEAD")
     p.check(full is not None and full == tip, f"tip is {sha}" if full and full == tip else
@@ -236,9 +239,12 @@ def old_session_check(p: Procedure, session: str) -> bool:
 
 
 def remote_at(wt: Path, branch: str) -> str | None:
-    """The origin's commit for the branch, or None (read only; asks the remote)."""
+    """The origin's commit for the branch, or None when origin has no such branch (read only; asks the
+    remote). Failed when the remote cannot be asked: that is not "absent"."""
     r = records.git(wt, "ls-remote", "origin", f"refs/heads/{branch}")
-    return r.stdout.split()[0] if r.returncode == 0 and r.stdout.strip() else None
+    if r.returncode != 0:
+        raise Failed(f"git ls-remote origin refs/heads/{branch} exited {r.returncode}: {r.stderr.strip()[:200]}")
+    return r.stdout.split()[0] if r.stdout.strip() else None
 
 
 def push_step(wt: Path, branch: str, sha: str, title: str) -> Step:

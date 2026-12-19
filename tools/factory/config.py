@@ -260,30 +260,44 @@ def _launch(raw: dict | None, path: Path) -> Launch | None:
     return Launch(command=command)
 
 
+REPO_KEYS = {"name", "path", "main", "system_prompt", "ci", "ci_check", "ci_wait_min", "land_gates", "goldens"}
+
+
 def _repos(raw: list, base: Path, path: Path) -> list[Repo]:
+    """[[repos]]: every key that decides a landing is written out; nothing on the landing path defaults."""
     repos = []
     for r in raw:
+        where = f"{path}: repo {r.get('name', '?')}"
+        unknown = set(r) - REPO_KEYS
+        if unknown:
+            raise ConfigError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
         try:
-            name, rpath, prompt, ci = r["name"], _path(r["path"], base), r["system_prompt"], r["ci"]
+            name, rpath, main, prompt, ci = r["name"], _path(r["path"], base), r["main"], r["system_prompt"], r["ci"]
+            raw_goldens = r["goldens"]
         except KeyError as exc:
-            raise ConfigError(f"{path}: a [[repos]] entry lacks {exc.args[0]!r}") from None
+            raise ConfigError(f"{where}: lacks {exc.args[0]!r}"
+                              + (" (goldens = [] when the repo has none)" if exc.args[0] == "goldens" else "")) from None
         if ci not in CI_MODES:
-            raise ConfigError(f"{path}: repo {name}: ci {ci!r} is not one of {', '.join(CI_MODES)}")
-        if ci == "required" and not r.get("ci_check"):
-            raise ConfigError(f"{path}: repo {name}: ci = \"required\" needs ci_check (the summary check)")
-        goldens = []
-        for g in r.get("goldens", []):
-            if g.get("format") not in GOLDEN_FORMATS or not g.get("glob"):
-                raise ConfigError(f"{path}: repo {name}: a golden needs a glob and a format ({', '.join(GOLDEN_FORMATS)})")
-            goldens.append(Golden(glob=g["glob"], format=g["format"]))
+            raise ConfigError(f"{where}: ci {ci!r} is not one of {', '.join(CI_MODES)}")
+        if ci == "required" and (not r.get("ci_check") or "ci_wait_min" not in r):
+            raise ConfigError(f"{where}: ci = \"required\" needs ci_check (the summary check) and ci_wait_min")
         gates = r.get("land_gates", [])
         if not isinstance(gates, list) or not all(isinstance(x, str) and x for x in gates):
-            raise ConfigError(f"{path}: repo {name}: land_gates must be a list of timing-log series")
+            raise ConfigError(f"{where}: land_gates must be a list of timing-log series")
+        if ci == "local" and not gates:
+            raise ConfigError(f"{where}: ci = \"local\" needs land_gates (what land requires at the sha)")
+        if ci == "required" and gates:
+            raise ConfigError(f"{where}: land_gates is for ci = \"local\"; CI decides here")
+        goldens = []
+        for g in raw_goldens if isinstance(raw_goldens, list) else [None]:
+            if not isinstance(g, dict) or set(g) != {"glob", "format"} or g["format"] not in GOLDEN_FORMATS or not g["glob"]:
+                raise ConfigError(f"{where}: each golden is exactly a glob and a format ({', '.join(GOLDEN_FORMATS)})")
+            goldens.append(Golden(glob=g["glob"], format=g["format"]))
         sp = Path(os.path.expandvars(prompt)).expanduser()
         repos.append(Repo(
-            name=name, path=rpath, main=r.get("main", "main"),
+            name=name, path=rpath, main=main,
             system_prompt=sp if sp.is_absolute() else rpath / sp,
-            ci=ci, ci_check=r.get("ci_check", ""), ci_wait_min=float(r.get("ci_wait_min", 30)),
+            ci=ci, ci_check=r.get("ci_check", ""), ci_wait_min=float(r.get("ci_wait_min", 0)),
             land_gates=list(gates), goldens=goldens,
         ))
     names = [r.name for r in repos]

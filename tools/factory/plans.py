@@ -253,12 +253,16 @@ def set_item_statuses(text: str, changes: dict[str, str]) -> str:
     for item_id, status in changes.items():
         n = rows[item_id][0]
         line = lines[n]
-        # the separators' positions in the line; cell `col` sits between the col-th and (col+1)-th
+        # cell `col` sits between the col-th and (col+1)-th pipe: every row starts with one (only such
+        # lines are rows), and a row without its closing pipe ends at its last character
         bars = [m.start() for m in _CELL_SPLIT.finditer(line)]
-        lead = 1 if line.lstrip().startswith("|") else 0
-        start, end = bars[col + lead - 1] + 1, bars[col + lead]
+        if not line.rstrip().endswith("|"):
+            bars.append(len(line.rstrip()))
+        if col + 1 >= len(bars):
+            raise PlanError(f"item {item_id!r}: its row has no status cell")
+        start, end = bars[col] + 1, bars[col + 1]
         old = line[start:end]
         pad_l = old[: len(old) - len(old.lstrip())] or " "
-        pad_r = old[len(old.rstrip()):] or " "
+        pad_r = old[len(old.rstrip()):] or (" " if end < len(line.rstrip()) else "")
         lines[n] = line[:start] + pad_l + status + pad_r + line[end:]
     return "\n".join(lines)

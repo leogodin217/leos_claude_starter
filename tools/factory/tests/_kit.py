@@ -62,6 +62,7 @@ class Kit(Project):
         [[repos]]
         name = "composite"
         path = "repos/composite"
+        main = "main"
         system_prompt = ".claude/prompt.md"
         ci = "local"
         land_gates = ["make test"]
@@ -71,6 +72,7 @@ class Kit(Project):
         [[repos]]
         name = "forge"
         path = "repos/forge"
+        main = "main"
         system_prompt = ".claude/prompt.md"
         ci = "required"
         ci_check = "lint + typecheck + test"

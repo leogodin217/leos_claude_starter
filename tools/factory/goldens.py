@@ -4,7 +4,7 @@ the sprint's allowed moves (design control-scripts D7). Read only.
 The base is `git merge-base <main> HEAD` in the worktree (no fetch); only commits are judged. A move is
 each changed scalar leaf of a JSON golden, keyed by its path (`reference/tables/firings/content`), or
 each changed file of a `file` golden; an added or removed golden is one move. All globs are fnmatch
-(`*` spans folders).
+(`*` spans folders; `**/` also matches no folder).
 
 The allowed file (`<control>/allowed/<branch>.toml` by default):
 
@@ -28,12 +28,24 @@ import json
 import tomllib
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
+from itertools import product
 from pathlib import Path
 
 from .config import Repo
 from .records import Resolved, git, git_out
 
 EXPECTS = ("move", "may")
+
+
+def glob_match(path: str, pattern: str) -> bool:
+    """fnmatch, where `*` spans folders, and where each `**/` may also match no folder at all
+    (`tests/goldens/**/*.json` matches `tests/goldens/a.json`)."""
+    parts = pattern.split("**/")
+    for keep in product((True, False), repeat=len(parts) - 1):
+        candidate = parts[0] + "".join(("**/" if k else "") + rest for k, rest in zip(keep, parts[1:]))
+        if fnmatch(path, candidate):
+            return True
+    return False
 
 
 class GoldenError(Exception):
@@ -56,9 +68,9 @@ class Entry:
     matched: int = 0
 
     def matches(self, m: Move) -> bool:
-        if not any(fnmatch(m.file, p) for p in self.paths):
+        if not any(glob_match(m.file, p) for p in self.paths):
             return False
-        return not self.keys or (m.key is not None and any(fnmatch(m.key, k) for k in self.keys))
+        return not self.keys or (m.key is not None and any(glob_match(m.key, k) for k in self.keys))
 
 
 @dataclass
@@ -113,7 +125,7 @@ def moves(repo: Repo, worktree: Path) -> tuple[str, list[Move]]:
     out: list[Move] = []
     for line in r.stdout.splitlines():
         status, _, path = line.partition("\t")
-        golden = next((g for g in repo.goldens if fnmatch(path, g.glob)), None)
+        golden = next((g for g in repo.goldens if glob_match(path, g.glob)), None)
         if golden is None:
             continue
         if status.startswith("A") or status.startswith("D"):

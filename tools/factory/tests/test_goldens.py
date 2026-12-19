@@ -66,6 +66,7 @@ class CheckGoldensTests(Kit):
             "tests/goldens/worlds/a.json": golden(w__sidecar="s1", w__tables__firings__content="f1",
                                                   w__tables__firings__rows=8, w__tables__history__content="h1"),
             "tests/goldens/worlds/c.json": "{}",
+            "tests/goldens/top.json": "{}",
             "src/code.py": "not a golden\n"})
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
@@ -76,10 +77,11 @@ class CheckGoldensTests(Kit):
         self.assertIn("  tests/goldens/worlds/c.json: added   [new world]", allowed)
         not_allowed = out[out.index("NOT ALLOWED"):out.index("PREDICTED")]
         self.assertIn("    w/tables/history: content", not_allowed, "a history move is not the firings cause")
+        self.assertIn("  tests/goldens/top.json: added", not_allowed, "a golden at the glob's top folder counts")
         unmoved = out[out.index("PREDICTED"):]
         self.assertIn("[nhs at the end] tests/goldens/worlds/nhs.json", unmoved)
         self.assertNotIn("may move", unmoved)
-        self.assertIn("result: 1 moves not allowed", out)
+        self.assertIn("result: 2 moves not allowed", out)
         self.assertNotIn("code.py", out)
 
     def test_every_move_allowed_is_exit_0(self):
@@ -185,6 +187,16 @@ class FileGoldenTests(Kit):
         self.assertEqual(code, 1, out)
         self.assertIn("  tests/x/golden/out.jsonl: changed   [new column]", out)
         self.assertIn("NOT ALLOWED (1 moves)\n  tests/y/golden/new.sql: added", out)
+
+
+class GlobTests(unittest.TestCase):
+    def test_a_double_star_folder_may_be_no_folder(self):
+        self.assertTrue(goldens.glob_match("tests/goldens/a.json", "tests/goldens/**/*.json"))
+        self.assertTrue(goldens.glob_match("tests/goldens/w/x/a.json", "tests/goldens/**/*.json"))
+        self.assertTrue(goldens.glob_match("tests/golden/x.sql", "tests/**/golden/**"))
+        self.assertTrue(goldens.glob_match("tests/p/q/golden/r/x.sql", "tests/**/golden/**"))
+        self.assertFalse(goldens.glob_match("tests/goldens/a.yaml", "tests/goldens/**/*.json"))
+        self.assertFalse(goldens.glob_match("src/golden.py", "tests/**/golden/**"))
 
 
 class JudgeTests(unittest.TestCase):

@@ -67,7 +67,10 @@ class Procedure:
             return False
         key = str(j.get("key", ""))
         if len(sha) < 7 or not key.startswith(sha):
-            self.check(False, f"journal {path} is for {key[:12]}, not {sha}")
+            done = ", ".join(j.get("steps", {})) or "none"
+            self.check(False, f"journal {path} is for {key[:12]}, not {sha} (steps done for {key[:9]}: {done}). "
+                       f"Finish that run with its own sha; if {key[:9]} will not land, delete that journal file "
+                       f"and re-run")
             return False
         self.key, self.data, self._steps_done = key, j.get("data", {}), j.get("steps", {})
         if self._steps_done:
@@ -112,24 +115,21 @@ class Procedure:
                 started = True
                 if self.before_first_step:
                     self.before_first_step()
-            note = s.done() if s.done else None
+            try:
+                found = s.done() if s.done else None
+                note = found or (s.run() if s.run else None)
+            except Waiting as exc:
+                self._save()
+                print(f"         WAITING: {exc}")
+                print("re-run the same command to resume")
+                return WAITING
+            except (Failed, OSError, subprocess.TimeoutExpired) as exc:  # OSError: a file the kit writes itself
+                self._save()
+                print(f"         FAILED: {exc}")
+                print("re-run the same command to resume once the cause is fixed")
+                return REFUSED
             if note:
-                print(f"         already done: {note}")
-            else:
-                try:
-                    note = s.run() if s.run else None
-                except Waiting as exc:
-                    self._save()
-                    print(f"         WAITING: {exc}")
-                    print("re-run the same command to resume")
-                    return WAITING
-                except (Failed, OSError) as exc:  # OSError: a file the kit writes itself
-                    self._save()
-                    print(f"         FAILED: {exc}")
-                    print("re-run the same command to resume once the cause is fixed")
-                    return REFUSED
-                if note:
-                    print(f"         {note}")
+                print(f"         {'already done: ' if found else ''}{note}")
             self._steps_done[s.id] = {"at": time.time(), "note": note}
             self._save()
         print("dry run: nothing was changed" if self.dry_run else "done")

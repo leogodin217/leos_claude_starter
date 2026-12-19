@@ -57,7 +57,12 @@ def save(cfg: Config, rec: Record) -> None:
 
 
 def git(cwd: Path | str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", "-C", str(cwd), *args], capture_output=True, text=True, timeout=60)
+    """A git call; a timeout is a failed call (exit 124), never an exception."""
+    cmd = ["git", "-C", str(cwd), *args]
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", "timed out after 60 s")
 
 
 def git_out(cwd: Path | str, *args: str) -> str | None:
@@ -148,7 +153,10 @@ def derive(cfg: Config, name: str) -> Record:
         if len(holders) != 1:
             raise SessionError(f"session {name}: no FACTORY_PLAN, and {len(holders)} controlled plans hold status/{name}.md")
         plan_name = holders[0].short_name or holders[0].slug
-    plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
+    try:
+        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
+    except plans.PlanError as exc:
+        raise SessionError(f"session {name}: {exc}") from None
     worktree = Path(path)
     repo = repo_of(cfg, worktree)
     if repo is None:

@@ -180,6 +180,18 @@ class RelaunchTests(Kit):
         # a session that is not control's has no derived record either
         self.assert_refused("is not control's")
 
+    def test_the_sha_must_be_hex_not_a_name(self):
+        for sha in ("HEAD", "sprint1", self.sha[:6]):
+            with self.subTest(sha=sha):
+                self.assert_refused("is not a commit's sha (7 to 40 hex digits)", sha=sha)
+
+    def test_a_remote_that_cannot_be_asked_is_not_a_missing_branch(self):
+        self.git(self.wt, "remote", "set-url", "origin", str(self.root / "no-such-origin.git"))
+        with self.assertRaisesRegex(launching.Failed, "ls-remote origin refs/heads/sprint1 exited"):
+            launching.remote_at(self.wt, "sprint1")
+        self.git(self.wt, "remote", "set-url", "origin", str(self.origin("composite")))
+        self.assertIsNone(launching.remote_at(self.wt, "sprint1"))
+
     def test_the_base_brief_must_exist(self):
         (self.control / "briefs" / "sprint1.md").unlink()
         self.assert_refused("base brief")
@@ -207,7 +219,8 @@ class RelaunchTests(Kit):
         self.handoff.write_text(f"at {other[:9]}\n")
         code, out = self.factory("relaunch", "tst-a", other[:9])
         self.assertEqual(code, 1, out)
-        self.assertIn(f"is for {self.sha[:12]}, not {other[:9]}", out)
+        self.assertIn(f"is for {self.sha[:12]}, not {other[:9]} (steps done for {self.sha[:9]}: push, stop, close,", out)
+        self.assertIn("delete that journal file and re-run", out)
 
 
 if __name__ == "__main__":
