@@ -88,7 +88,7 @@ Filenames: slug only, lowercase, hyphenated (e.g., `state-store-resume-bug.md`).
 | `retro` | (no status) | `sprint` (req, repo path), `sprint-end` (req, date) |
 | `decision` | `active \| superseded` | `decided-on` (req, date), `alternatives` (text), `supersedes` (wikilink) |
 | `research` | `in-progress \| complete \| abandoned` | `sources` (URL list), `conclusion` (text) |
-| `plan` | `active \| complete \| wont-do` | `repos` (req, list of registered repos — the repos this plan coordinates, author order preserved). No `area`. |
+| `plan` | `active \| complete \| wont-do` | `repos` (req, list of registered repos — the repos this plan coordinates, author order preserved). No `area`. Optional, all three or none: `control` (the plan's control folder), `short-name` (what factory commands and `/control` take), `handoffs` (where `<sprint>/HANDOFF.md` lives) — see rule 9. |
 
 **`discovered-in` + `batch` (findings).** `discovered-in` is a controlled *context* — how the finding surfaced: `qa \| code-review \| arch-design \| arch-review \| planning \| other`. `batch` is a free grouping slug (sprint / round / topic, e.g. `snapshot-resume`, `nhs-perf`). They were one composite `context__instance` field; now split so each half is queryable.
 
@@ -104,6 +104,7 @@ Filenames: slug only, lowercase, hyphenated (e.g., `state-store-resume-bug.md`).
 6. **`severity`, `kind`, and `discovered-in` are required at creation for findings.** `severity` is urgency (`critical \| warning \| trivial`); `kind` is what the finding is (`bug` = code wrong; `nit` = cleanliness; `gap` = missing coverage/docs; `design` = architectural/process); orthogonal. `discovered-in` must be a controlled context (`qa \| code-review \| arch-design \| arch-review \| planning \| other`) — validated at write **and** by `lint`. Put any grouping slug in `batch` (free; no `:`).
 7. **`tags` are a closed vocabulary — only `planning-<slug>`.** Any other tag is rejected at write and by `lint`. Topic → `area`/`repo`; how it surfaced → `discovered-in`; finding kind → `kind`.
 8. **`priority` is optional at creation for features**, set during triage.
+9. **`control`, `short-name`, `handoffs` (plans run by the factory kit, `docs/factory.md`).** Scalars, only on `plan`, all three or none. `short-name` is lowercase letters, digits and dashes, unique among plans. `control` and `handoffs` are existing folders (`~` allowed); `control` holds the factory layout (`STATE.md`, `DECISIONS.md`, `status/`, `briefs/`, `allowed/`) and is unique among plans. The rules are the factory kit's own (`tools/factory/plans.py`, beside this skill), so `note` and `factory check` judge them alike. `set` validates one field before writing (all three are checked by `lint`); `new plan` takes all three or none.
 9. **`related-code` paths must exist under the checkout at write time** (file portion, ignoring `::symbol`). Reject on missing path at creation / `set`. **Not checked by `lint`**: notes are historical records and the code they point at legitimately moves; in a shared multi-repo vault a path only resolves from its own checkout.
 10. **`related-notes` wikilinks must resolve to existing vault notes** (vault-wide, so cross-repo links are legal). Reject on missing target.
 11. **Filename slugs must be unique within their folder.** Disambiguate with `-2`, `-3` suffix on collision.
@@ -151,6 +152,7 @@ python3 ~/.claude/skills/note/cli.py new finding "State store resume bug" \
 Options:
 - `--area <name>` (**required for every type except `plan`**, must be in this repo's area list; **rejected** for `plan`)
 - `--repos <name> [<name> ...]` (**required for `plan`**, each a registered repo; **rejected** for every other type)
+- `--control <folder> --short-name <name> --handoffs <folder>` (plans only, all three or none; rule 9)
 - `--severity {critical|warning|trivial}` (required for findings)
 - `--kind {bug|nit|gap|design}` (required for findings)
 - `--discovered-in {qa|code-review|arch-design|arch-review|planning|other}` (**required for findings**)
@@ -178,7 +180,7 @@ python3 ~/.claude/skills/note/cli.py status state-store-resume-bug resolved \
 
 ### `set <slug> <field> <value> [<value> ...]`
 
-Update a single frontmatter field. Validates if the field is controlled (`status`, `area`, `severity`, `kind`, `priority`, `discovered-in`, `batch`, `tags`).
+Update a single frontmatter field. Validates if the field is controlled (`status`, `area`, `severity`, `kind`, `priority`, `discovered-in`, `batch`, `tags`, and a plan's `control`, `short-name`, `handoffs`: rule 9, checked before anything is written).
 
 ```
 python3 ~/.claude/skills/note/cli.py set state-store-resume-bug priority p0
@@ -268,7 +270,7 @@ python3 ~/.claude/skills/note/cli.py tags
 
 Validate every note's frontmatter against the controlled schema. Frontmatter-only — does not scan body prose.
 
-Checks per note: `repo` is set and admitted; `area` is set and in the note's **own repo's** area list; `status` is set and valid for the type; `severity`/`kind`/`discovered-in` set and valid for findings; `tags` are all `planning-*`; `related-notes` wikilinks resolve. `related-code` is intentionally not checked — notes are historical records and the code they point at moves; it only resolves from its own checkout anyway (still validated at write time). `priority` is not checked (features may be untriaged).
+Checks per note: `repo` is set and admitted; `area` is set and in the note's **own repo's** area list; `status` is set and valid for the type; `severity`/`kind`/`discovered-in` set and valid for findings; `tags` are all `planning-*`; `related-notes` wikilinks resolve; a plan's `control`, `short-name`, `handoffs` follow rule 9. `related-code` is intentionally not checked — notes are historical records and the code they point at moves; it only resolves from its own checkout anyway (still validated at write time). `priority` is not checked (features may be untriaged).
 
 Exits 0 if all notes pass, 1 if any errors. Output is one line per error: `<vault-relpath>: <issue>`.
 
