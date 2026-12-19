@@ -19,6 +19,7 @@ Control's procedures (each takes --dry-run; a session's plan comes from its reco
   launch        start a worker session in tmux: base brief + identity line, the plan recorded
   relaunch      at HANDOFF READY <sha>: push as a backup, stop, close, launch the next session
   check-goldens a session's golden moves judged against the sprint's allowed file (read only)
+  land          at READY FOR ACCEPT <sha>: checks, push, PR, CI or local gates, merge, clean up
 """
 
 from __future__ import annotations
@@ -31,7 +32,7 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import config, goldens, launching, plans, procedures, records, report, signals, state, timing
+from . import config, goldens, landing, launching, plans, procedures, records, report, signals, state, timing
 
 
 def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = True) -> dict:
@@ -494,6 +495,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("name")
     p.add_argument("--allowed", help="the allowed file (default: <plan control>/allowed/<branch>.toml)")
     p.set_defaults(fn=cmd_check_goldens)
+
+    p = sub.add_parser("land", help="at READY FOR ACCEPT <sha>: merge the session's branch and clean up")
+    p.add_argument("name")
+    p.add_argument("sha")
+    p.add_argument("--title", required=True, help="the PR's title, in plain words")
+    p.add_argument("--override", help="land despite a failed golden check or a missing local gate run; recorded")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=lambda c, a: landing.land(c, a.name, a.sha, a.title, a.override, a.dry_run))
 
     p = sub.add_parser("ui")
     p.add_argument("--host", default="127.0.0.1")

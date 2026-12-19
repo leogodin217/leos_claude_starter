@@ -215,14 +215,22 @@ file level, a moved `cases` table in nhs.json would pass under the cause "firing
   would give one routine two names.
 - **Worker sessions are refused.** `land` and `relaunch` refuse to run when `FACTORY_ROLE=worker`. The guard reads only
   the command line, so without this a worker could reach `push` through the kit.
+- **Amendment (control, 2026-12-19): a local-gates landing needs its gate run at the sha.** For a repo with
+  `ci = "local"` (composite: its CI never starts), `land` does not merge on trust.
+  - Each `[[repos]]` entry names `land_gates`: timing-log series (tools/factory/timing.py) that must have a run at
+    exactly `<sha>` with exit 0, not killed and no crash. Composite: `["make test"]`; forge: none, CI decides.
+  - `land` names the run in its output and in the DECISIONS line: "on local gates (make test at <sha>: 22 min,
+    2026-12-19 18:40)".
+  - Without one it refuses, unless `--override "<reason>"`; the line then says "<series> overridden: <reason>".
+  - The log is read as it stands (orphans are not folded), so a dry run writes nothing.
 
 ### D9. Per-repo settings: a new top-level `[[repos]]` in factory.toml
 
 Options: extend `[[nightly.repos]]`; a file per repo; a new `[[repos]]` table.
 
 **Chosen the new table.** Each entry has: `name`, `path` (the main checkout), `main`, `system_prompt`, `ci`
-(`required` | `local`), `ci_check` (the summary check, for example `lint + typecheck + test`), `ci_wait_min`, and
-`goldens` (D7).
+(`required` | `local`), `ci_check` (the summary check, for example `lint + typecheck + test`), `ci_wait_min`,
+`land_gates` (D8's amendment), and `goldens` (D7).
 - Extending `[[nightly.repos]]` lost: those are the repos the nightly checks, with a sync command; changing them would
   change the nightly.
 - A file per repo lost: it splits one fleet's config.
@@ -290,6 +298,49 @@ consumer reads, or drops scope.
 **Added scope, with a notice:**
 - `factory report` and `factory orient`, which fold in lastreport.py and wake.sh (about 45 minutes).
 - `--plan` on `status`, `watch`, `inbox`, `answer`, needed for several plans.
+
+### Slice 1 build decisions (scripts-1, 2026-12-19)
+
+Made while building; none escalates (no ruling contradicted, no ability removed, no author- or consumer-visible
+change, no scope dropped).
+
+- **B1. `[launch] command` is a TOML list**, its first word found on PATH at launch (launch.sh's `command -v claude`).
+  Lost: a shell string split by shlex, one more set of quoting rules to get wrong.
+- **B2. A session record gains `ended`**, set when relaunch or land stops the session; launch's "live record" is one
+  without it. Lost: "live" meaning its tmux session runs (the tmux check already says that, so the record check would
+  say nothing), and any record blocking its name for ever.
+- **B3. A relative brief path is relative to the plan's control folder** (§4's `briefs/<sprint>.md`; D4 puts briefs
+  there). Lost: the working directory (control runs from the ecosystem repo); trying both (two rules to guess between).
+- **B4. A derived record's base brief is `<control>/briefs/<branch>.md`**: the sprint is the branch, as D6's handoff
+  folder and D7's allowed file already read it. relaunch refuses when it does not exist.
+- **B5. A resumed run does not repeat the checks.** When the journal for the sha has steps done, the checks passed
+  before its first step, and its own steps undo some of them (the old session gone, the next one running, the worktree
+  removed). The journal is found by a 7+ digit prefix of its sha, so a resume works after the worktree is gone. Lost:
+  re-running every check (a relaunch resumed after its launch, or a landing after the worktree's removal, would always
+  refuse); skipping only the checks each step undoes (a list per step to keep right). Every step still has its own
+  "already done?" check, and the merge has `--match-head-commit`.
+- **B6. The exact commit goes to origin** (`<sha>:refs/heads/<branch>`): relaunch sends it while the old session still
+  runs, and a commit made after the checks must not ride along. The merge passes `--match-head-commit <sha>` for the
+  same reason.
+- **B7. One `--override` covers both checks it may excuse** (a failed golden check, a missing local gate run). The line
+  names each check it excused; an override nothing needed is said and not recorded. Lost: one flag per check, two
+  reasons for one judgement.
+- **B8. A clean worktree has no untracked files either** (`git status --porcelain`): `git worktree remove` refuses
+  them too, and every refusal comes first.
+- **B9. The next session's name:** the last letter a-y moves on, a trailing number counts up (scripts-1 → scripts-2);
+  otherwise `--name` is needed.
+- **B10. A step that fails writing a file the kit writes itself** (OSError) is a failed step like any other: the
+  journal keeps what was done.
+- **B11. Machine paths** (`~/.claude/projects` for report, `~/.claude.json` for the MCP list) follow the kit's
+  pattern for machine-level files (state.QUIET, state.ERRORS): a module constant with an environment override
+  (`FACTORY_CLAUDE_PROJECTS`, `FACTORY_CLAUDE_JSON`), not factory.toml keys: they belong to the machine, not the
+  project.
+- **B12. CI that has not started is pending:** gh's "no checks reported" waits to `ci_wait_min` and exits 3; it never
+  merges. "Missing" is checks that finished without the summary check.
+- **B13. `record`**: text alone appends a line; `--item` alone sets rows and appends nothing; both, rows first.
+- **B14. "Left to control" names the item** whose Items title names the session or its branch; `<id>` when none does.
+- **B15. launch prints the prompt as `<prompt: brief + continuation + the identity line>`**, not its text (a brief runs
+  to pages); the identity line is printed when the session starts.
 
 ---
 

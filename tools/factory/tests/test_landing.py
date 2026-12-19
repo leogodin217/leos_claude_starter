@@ -1,0 +1,270 @@
+"""land: the whole landing for a local-gates repo and a CI-required one (pending, pass, fail, missing,
+timeout and resume), every check refusing with nothing changed, overrides, resuming, dry runs."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import unittest
+from unittest import mock
+
+from factory import landing, records
+from factory.tests._kit import Kit
+from factory.tests.test_goldens import golden
+
+PASS = [{"name": "lint + typecheck + test", "state": "SUCCESS", "bucket": "pass"}]
+PENDING = [{"name": "lint + typecheck + test", "state": "IN_PROGRESS", "bucket": "pending"}]
+
+
+class Landing(Kit):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(landing, "CI_POLL_S", 0)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def prepare(self, repo: str, branch: str, name: str, files: dict[str, str], allowed: str) -> str:
+        self.wt = self.worktree(repo, branch)
+        self.sha = self.commit(self.wt, files)
+        self.name, self.branch, self.repo = name, branch, repo
+        self.add_tmux(f"claude-{name}", self.wt)
+        self.status = self.control / "status" / f"{name}.md"
+        self.status.write_text(f"session: {name}   updated: 2026-12-19 09:00\nphase: 9\nwaiting on: control\nask: none\n")
+        (self.control / "allowed" / f"{branch}.toml").write_text(allowed)
+        self.report_text = (f"Control session: READY FOR ACCEPT {self.sha[:9]}\n\nFindings: one small finding fixed.\n"
+                            "Visible to authors and consumers: none")
+        self.write_report(self.wt, self.report_text)
+        self.use_gh_origin(repo)
+        return self.sha
+
+    def gate_run(self, series: str = "make test", **kw) -> None:
+        rec = {"v": 1, "kind": "run", "series": series, "commit": self.sha, "exit": 0, "killed": False,
+               "crash": None, "wall_s": 1320.0, "end": time.time() - 60, **kw}
+        with open(self.cfg.timing_log, "a") as f:
+            f.write(json.dumps(rec) + "\n")
+
+    def land(self, *extra: str, sha: str | None = None) -> tuple[int, str]:
+        return self.factory("land", self.name, sha or self.sha[:9], "--title", "Sprint one", *extra)
+
+    def decisions(self) -> list[str]:
+        return (self.control / "DECISIONS.md").read_text().splitlines()
+
+    def assert_landed(self, code: int, out: str) -> None:
+        self.assertEqual(code, 0, out)
+        main = self.repos[self.repo]
+        origin_main = self.git(self.origin(self.repo), "rev-parse", "refs/heads/main")
+        self.assertEqual(self.git(main, "rev-parse", "HEAD"), origin_main)
+        self.assertIn(self.sha, self.git(self.origin(self.repo), "rev-list", "--parents", "-n", "1", "main"))
+        self.assertNotIn(f"claude-{self.name}", self.tmux_state())
+        self.assertTrue(records.is_closed(self.status))
+        self.assertFalse(self.wt.exists())
+        self.assertEqual(self.git(self.origin(self.repo), "branch", "--list", self.branch), "")
+        self.assertIsNotNone(records.load(self.cfg, self.name).ended)
+
+
+class LocalGatesTests(Landing):
+    def setUp(self):
+        super().setUp()
+        self.prepare("composite", "sprint1", "tst-a",
+                     {"tests/goldens/worlds/a.json": golden(w__tables__firings__rows=8)},
+                     'repo = "composite"\n[[move]]\ncause = "settle"\npaths = ["tests/goldens/worlds/a.json"]\n')
+
+    def test_the_whole_landing_on_local_gates(self):
+        self.gate_run()
+        code, out = self.land()
+        self.assert_landed(code, out)
+        main = self.git(self.repos["composite"], "rev-parse", "HEAD")
+        when = time.strftime("%Y-%m-%d %H:%M", time.localtime(time.time() - 60))
+        self.assertTrue(self.decisions()[-1].endswith(
+            f"COMPOSITE PR #1 (sprint1, session tst-a) MERGED on local gates (make test at {self.sha[:9]}: 22 min, "
+            f"{when}); main {main[:9]}"), self.decisions()[-1])
+        self.assertIn(f"check  ok    local gate make test at {self.sha[:9]}: 22 min", out)
+        pr = self.gh_state()["prs"][0]
+        self.assertEqual((pr["base"], pr["head"], pr["title"], pr["body"]),
+                         ("main", "sprint1", "Sprint one", self.report_text))
+        self.assertFalse([c for c in self.calls("gh") if c[2] == "checks"], "no CI step for a local repo")
+        merge = next(c for c in self.calls("gh") if c[2] == "merge")
+        self.assertEqual(merge[3:], ["1", "--merge", "--match-head-commit", self.sha])
+        self.assertIn("left to control:", out)
+        self.assertIn("    Findings: one small finding fixed.", out)
+        self.assertIn("factory record --plan fin --item A1 --status done", out)
+
+    def test_dry_run_changes_nothing_and_says_what_is_left(self):
+        self.gate_run()
+        before = self.snapshot_files()
+        code, out = self.land("--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.snapshot_files(), before)
+        self.assertEqual(self.changing_calls(), [])
+        self.assertIn(f"gh pr merge <n> --merge --match-head-commit {self.sha}", out)
+        self.assertIn("left to control:", out)
+
+    def assert_refused(self, words: str, *extra: str, sha: str | None = None):
+        before = self.snapshot_files()
+        code, out = self.land(*extra, sha=sha)
+        self.assertEqual(code, 1, out)
+        self.assertIn(words, out)
+        self.assertIn("REFUSED", out)
+        self.assertEqual(self.snapshot_files(), before)
+        self.assertEqual(self.changing_calls(), [])
+
+    def test_no_passing_make_test_at_the_sha_refuses(self):
+        self.gate_run(exit=1)
+        self.gate_run(killed=True, exit=None)
+        self.gate_run(commit="0" * 40)
+        self.gate_run(series="make test-fixtures")
+        self.gate_run(crash="the kernel's OOM killer killed python at 5.0 GiB", exit=137)
+        self.assert_refused(f"local gate make test: no passing run (exit 0, not killed) at {self.sha[:9]}")
+
+    def test_an_override_lands_without_the_gate_and_the_line_says_so(self):
+        code, out = self.land("--override", "make test ran on the merge commit")
+        self.assert_landed(code, out)
+        self.assertIn(f"local gates (make test: no passing run at {self.sha[:9]})", self.decisions()[-1])
+        self.assertTrue(self.decisions()[-1].endswith("; make test overridden: make test ran on the merge commit"))
+
+    def test_a_golden_move_not_allowed_refuses_and_an_override_records_it(self):
+        self.gate_run()
+        (self.control / "allowed" / "sprint1.toml").write_text('repo = "composite"\n')
+        self.assert_refused("check-goldens exit 1: 1 moves not allowed (tests/goldens/worlds/a.json w/tables/firings/rows)")
+        code, out = self.land("--override", "owner accepted the move")
+        self.assert_landed(code, out)
+        self.assertTrue(self.decisions()[-1].endswith("; golden check overridden: owner accepted the move"))
+
+    def test_each_check_refuses_with_nothing_changed(self):
+        self.gate_run()
+        with mock.patch.dict(os.environ, {"FACTORY_ROLE": "worker"}):
+            self.assert_refused("a worker session may not land")
+        self.assert_refused("not 0000000", sha="0000000")
+        (self.wt / "stray").write_text("x")
+        self.assert_refused("worktree is not clean")
+        (self.wt / "stray").unlink()
+        self.write_report(self.wt, f"Control session: HANDOFF READY {self.sha[:9]}")
+        self.assert_refused("does not say READY FOR ACCEPT")
+        self.write_report(self.wt, self.report_text)
+        (self.repos["composite"] / "junk").write_text("x")
+        self.assert_refused("main checkout")
+        (self.repos["composite"] / "junk").unlink()
+        st = self.tmux_state()
+        st["claude-tst-a"]["env"] = {"FACTORY_ROLE": "worker", "FACTORY_PLAN": "fin"}
+        records.save(self.cfg, records.resolve(self.cfg, "tst-a").record)
+        st["claude-tst-a"]["env"] = {}
+        (self.root / "tmux.json").write_text(json.dumps({"sessions": st}))
+        self.assert_refused("is not control's: stop it by hand")
+
+    def test_an_empty_title_refuses(self):
+        self.gate_run()
+        before = self.snapshot_files()
+        code, out = self.factory("land", "tst-a", self.sha[:9], "--title", " ")
+        self.assertEqual(code, 1, out)
+        self.assertIn("--title is empty", out)
+        self.assertEqual(self.snapshot_files(), before)
+
+    def test_a_failed_merge_resumes_on_rerun(self):
+        self.gate_run()
+        self.set_gh(fail="pr merge")
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAILED", out)
+        self.assertTrue(self.wt.exists())
+        self.set_gh(fail=None)
+        code, out = self.land()
+        self.assertIn("resuming", out)
+        self.assert_landed(code, out)
+        self.assertEqual(len([c for c in self.calls("gh") if c[2] == "create"]), 1)
+
+    def test_a_rerun_after_the_worktree_is_gone_finishes(self):
+        self.gate_run()
+        decisions = self.control / "DECISIONS.md"
+        decisions.chmod(0o444)
+        code, out = self.land()
+        decisions.chmod(0o644)
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAILED", out)
+        self.assertFalse(self.wt.exists(), "the steps up to the last ran")
+        code, out = self.land()
+        self.assert_landed(code, out)
+        self.assertEqual(len([l for l in self.decisions() if "PR #1 (sprint1, session tst-a)" in l]), 1)
+
+    def test_a_journal_for_another_commit_refuses(self):
+        self.gate_run()
+        self.set_gh(fail="pr merge")
+        self.land()
+        self.set_gh(fail=None)
+        other = self.commit(self.wt, {"more": "y\n"})
+        self.write_report(self.wt, f"Control session: READY FOR ACCEPT {other[:9]}")
+        code, out = self.factory("land", "tst-a", other[:9], "--title", "t")
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"is for {self.sha[:12]}, not {other[:9]}", out)
+
+    def test_an_open_pr_for_the_branch_is_reused(self):
+        self.gate_run()
+        self.git(self.wt, "push", "-q", "origin", "sprint1")
+        self.set_gh(prs=[{"number": 7, "head": "sprint1", "base": "main", "title": "x", "body": "", "state": "OPEN",
+                          "headRefOid": self.sha, "mergeCommit": None}])
+        code, out = self.land()
+        self.assert_landed(code, out)
+        self.assertIn("already done: PR #7 (open) for sprint1", out)
+        self.assertFalse([c for c in self.calls("gh") if c[2] == "create"])
+        self.assertIn("COMPOSITE PR #7 (sprint1, session tst-a)", self.decisions()[-1])
+
+
+class RequiredCITests(Landing):
+    def setUp(self):
+        super().setUp()
+        self.prepare("forge", "fsprint", "tst-f", {"src.py": "x\n"}, 'repo = "forge"\n')
+
+    def wait(self, minutes: float) -> None:
+        self.cfg_path.write_text(self.cfg_path.read_text().replace("ci_wait_min = 0.002", f"ci_wait_min = {minutes}"))
+
+    def test_pending_then_pass_merges_on_green_ci(self):
+        self.wait(1)
+        self.set_gh(checks=["none", PENDING, PENDING, PASS])
+        code, out = self.land()
+        self.assert_landed(code, out)
+        self.assertEqual(len([c for c in self.calls("gh") if c[2] == "checks"]), 4)
+        self.assertIn("FORGE PR #1 (fsprint, session tst-f) MERGED on green CI (lint + typecheck + test); main ",
+                      self.decisions()[-1])
+        self.assertNotIn("local gate", out, "a CI-required repo needs no timing-log run")
+
+    def test_ci_still_pending_at_the_limit_exits_3_and_a_rerun_resumes(self):
+        self.set_gh(checks=[PENDING])
+        code, out = self.land()
+        self.assertEqual(code, 3, out)
+        self.assertIn("WAITING: CI still pending after 0.002 min (lint + typecheck + test pending)", out)
+        self.assertTrue(self.wt.exists())
+        self.assertFalse([c for c in self.calls("gh") if c[2] == "merge"])
+        self.set_gh(checks=[PASS])
+        code, out = self.land()
+        self.assert_landed(code, out)
+
+    def test_a_failed_check_exits_1_and_merges_nothing(self):
+        self.set_gh(checks=[[{"name": "lint + typecheck + test", "state": "FAILURE", "bucket": "fail"}]])
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn("CI check 'lint + typecheck + test': fail", out)
+        self.assertFalse([c for c in self.calls("gh") if c[2] == "merge"])
+
+    def test_a_missing_summary_check_exits_1(self):
+        self.set_gh(checks=[[{"name": "docs", "state": "SUCCESS", "bucket": "pass"}]])
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn("'lint + typecheck + test' is missing: docs finished without it", out)
+
+
+class PassingRunTests(unittest.TestCase):
+    def test_the_latest_passing_run_wins(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as d:
+            log = Path(d) / "t.jsonl"
+            rows = [{"kind": "run", "series": "make test", "commit": "c", "exit": 0, "end": 10, "wall_s": 60},
+                    {"kind": "run", "series": "make test", "commit": "c", "exit": 0, "end": 20, "wall_s": 120},
+                    "not json"]
+            log.write_text("\n".join(r if isinstance(r, str) else json.dumps(r) for r in rows))
+            self.assertEqual(landing.passing_run(log, "make test", "c")["end"], 20)
+            self.assertIsNone(landing.passing_run(Path(d) / "missing", "make test", "c"))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,269 @@
+"""`factory land <name> <sha> --title T [--override REASON]` (design control-scripts D8; the merge routine).
+
+At READY FOR ACCEPT <sha>: every check first (the tip, the report, the golden check, the main checkout,
+and for a repo with ci = "local" a passing run of each of its land_gates at exactly <sha> in the timing
+log), then push, open or reuse the PR, wait for CI (ci = "required"), merge, pull main, stop the session,
+close its status file, remove the worktree, delete the remote branch, one DECISIONS line. Resumable: a
+re-run continues from the journal. CI still pending after ci_wait_min exits 3; re-run to resume.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import subprocess
+import time
+from pathlib import Path
+
+from . import goldens, procedures, records, report
+from .config import Config
+from .launching import close_step, old_session_check, push_step, remote_at, report_check, stop_step, tip_checks, worker_check
+from .steps import Failed, Procedure, Step, Waiting, sh
+
+CI_POLL_S = 30.0
+
+
+def passing_run(log: Path | None, series: str, sha: str) -> dict | None:
+    """The latest timing-log run of `series` at exactly `sha` that exited 0 and was not killed.
+
+    Reads the log as it is: a dry run writes nothing, so orphans are not folded here."""
+    best = None
+    try:
+        text = log.read_text() if log else ""
+    except OSError:
+        return None
+    for line in text.splitlines():
+        try:
+            r = json.loads(line)
+        except ValueError:
+            continue
+        if (r.get("kind") == "run" and r.get("series") == series and r.get("commit") == sha and r.get("exit") == 0
+                and not r.get("killed") and not r.get("crash")):
+            if best is None or (r.get("end") or 0) > (best.get("end") or 0):
+                best = r
+    return best
+
+
+def describe_run(series: str, r: dict) -> str:
+    mins = f"{(r.get('wall_s') or 0) / 60:.0f} min"
+    when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["end"])) if r.get("end") else "?"
+    return f"{series} at {r['commit'][:9]}: {mins}, {when}"
+
+
+def _pr_number(text: str) -> int:
+    m = re.search(r"/pull/(\d+)", text)
+    if not m:
+        raise Failed(f"gh pr create gave no PR URL: {text.strip()[:200]}")
+    return int(m.group(1))
+
+
+def _gh_json(args: list[str], cwd: Path):
+    out = sh(["gh", *args], cwd=cwd)
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise Failed(f"gh {' '.join(args)} did not give JSON: {out.strip()[:200]}") from None
+
+
+def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry_run: bool) -> int:
+    p = Procedure(f"land {name} at {sha}", dry_run)
+    worker_check(p, "land")
+    if not title.strip():
+        p.check(False, "--title is empty")
+    try:
+        res = records.resolve(cfg, name)
+    except records.SessionError as exc:
+        p.check(False, str(exc))
+        return p.refuse()
+    rec, plan, repo, wt = res.record, res.plan, res.repo, res.worktree
+    main, session = repo.path, f"{cfg.tmux_prefix}{name}"
+    resuming = p.open_journal(cfg.state_dir / "landings" / f"{name}.json", sha)
+    rep = None
+    if not resuming:
+        p.check(True, f"session {name}: plan {plan.short_name}, {repo.name} (ci {repo.ci}), branch {rec.branch}, "
+                f"worktree {wt}" + (" (record derived from tmux; saved before the first step)" if res.derived else ""))
+        p.key = tip_checks(p, wt, sha) or sha
+        rep = report_check(p, cfg, name, wt, "READY FOR ACCEPT", p.key)
+        overridden = []
+        g = goldens.check(res)
+        if g.code == 0:
+            p.check(True, f"check-goldens: {g.summary}")
+        elif override:
+            overridden.append("golden check")
+            p.check(True, f"check-goldens exit {g.code}, OVERRIDDEN ({override}): " + _golden_failure(g))
+        else:
+            p.check(False, f"check-goldens exit {g.code}: {_golden_failure(g)} (see factory check-goldens {name})")
+        on = records.branch_of(main)
+        dirty = records.git_out(main, "status", "--porcelain")
+        p.check(on == repo.main and dirty == "", f"main checkout {main} is on {repo.main} and clean"
+                if on == repo.main and dirty == "" else f"main checkout {main} is on {on}"
+                + ("" if dirty == "" else ", not clean"))
+        gates = []
+        if repo.ci == "local":
+            for series in repo.land_gates:
+                run = passing_run(cfg.timing_log, series, p.key)
+                if run:
+                    gates.append(describe_run(series, run))
+                    p.check(True, f"local gate {describe_run(series, run)} (timing log)")
+                elif override:
+                    overridden.append(series)
+                    gates.append(f"{series}: no passing run at {p.key[:9]}")
+                    p.check(True, f"local gate {series}: no passing run at {p.key[:9]} in {cfg.timing_log}, "
+                            f"OVERRIDDEN ({override})")
+                else:
+                    p.check(False, f"local gate {series}: no passing run (exit 0, not killed) at {p.key[:9]} in "
+                            f"{cfg.timing_log}; run it through the gate, or --override \"<reason>\"")
+        if override and not overridden:
+            print("note: --override not needed (every check passed); not recorded")
+        old_session_check(p, session)
+        if p.refused:
+            return p.refuse()
+        p.data.update(gates=gates, overridden=overridden, reason=override if overridden else None)
+    if res.derived:
+        p.before_first_step = lambda: records.save(cfg, rec)
+    key, branch, data = p.key, rec.branch, p.data
+
+    # ------------------------------------------------------------ steps
+
+    create = ["gh", "pr", "create", "--base", repo.main, "--head", branch, "--title", title, "--body-file", "-"]
+
+    def find_pr():
+        prs = _gh_json(["pr", "list", "--head", branch, "--state", "all", "--json", "number,state,headRefOid"], main)
+        for pr in prs:
+            if pr["state"] == "OPEN" or (pr["state"] == "MERGED" and pr["headRefOid"] == key):
+                data["pr"] = pr["number"]
+                return f"PR #{pr['number']} ({pr['state'].lower()}) for {branch}"
+        return None
+
+    def open_pr():
+        body = (rep or report.find(cfg, name, wt))
+        data["pr"] = _pr_number(sh(create, cwd=main, input=body.text if body else title))
+        return f"opened PR #{data['pr']}"
+
+    def wait_ci():
+        deadline = time.time() + repo.ci_wait_min * 60
+        cmd = ["gh", "pr", "checks", str(data["pr"]), "--json", "name,state,bucket"]
+        while True:
+            r = subprocess.run(cmd, cwd=main, capture_output=True, text=True, timeout=120)
+            try:
+                checks = json.loads(r.stdout) if r.stdout.strip() else []
+            except ValueError:
+                raise Failed(f"{shlex.join(cmd)}: {r.stdout.strip()[:200]}") from None
+            if not checks and r.returncode != 0 and "no checks reported" not in r.stderr:
+                raise Failed(f"{shlex.join(cmd)} exited {r.returncode}: {r.stderr.strip()[:200]}")
+            mine = [c for c in checks if c.get("name") == repo.ci_check]
+            if mine and mine[0].get("bucket") == "pass":
+                return f"{repo.ci_check}: pass"
+            if mine and mine[0].get("bucket") != "pending":
+                raise Failed(f"CI check {repo.ci_check!r}: {mine[0].get('bucket')} ({mine[0].get('state')})")
+            if not mine and checks and all(c.get("bucket") != "pending" for c in checks):
+                raise Failed(f"CI check {repo.ci_check!r} is missing: {', '.join(c.get('name', '?') for c in checks)} "
+                             "finished without it")
+            if time.time() >= deadline:
+                seen = ", ".join(f"{c.get('name')} {c.get('bucket')}" for c in checks) or "no checks reported yet"
+                raise Waiting(f"CI still pending after {repo.ci_wait_min:g} min ({seen})")
+            time.sleep(CI_POLL_S)
+
+    def merged():
+        if "pr" not in data:
+            return None
+        v = _gh_json(["pr", "view", str(data["pr"]), "--json", "state,mergeCommit"], main)
+        if v.get("state") != "MERGED":
+            return None
+        data["merge_commit"] = (v.get("mergeCommit") or {}).get("oid")
+        return f"PR #{data['pr']} is merged ({(data['merge_commit'] or '?')[:9]})"
+
+    def merge():
+        sh(["gh", "pr", "merge", str(data["pr"]), "--merge", "--match-head-commit", key], cwd=main)
+        if not merged():
+            raise Failed(f"gh pr merge {data['pr']} ran, but the PR is not merged")
+        return f"merged ({data['merge_commit'][:9]})"
+
+    pull_cmd = ["git", "-C", str(main), "pull", "--ff-only", "origin", repo.main]
+
+    def pulled():
+        mc = data.get("merge_commit")
+        if mc and records.git(main, "merge-base", "--is-ancestor", mc, "HEAD").returncode == 0:
+            data["main"] = records.git_out(main, "rev-parse", "HEAD")
+            return f"main checkout holds the merge ({data['main'][:9]})"
+        return None
+
+    def pull():
+        sh(pull_cmd)
+        data["main"] = records.git_out(main, "rev-parse", "HEAD")
+        return f"main at {data['main'][:9]}"
+
+    remove_cmd = ["git", "-C", str(main), "worktree", "remove", str(wt)]
+    delete_cmd = ["git", "-C", str(main), "push", "origin", "--delete", branch]
+
+    def remove():
+        sh(remove_cmd)
+
+    def delete():
+        sh(delete_cmd)
+
+    def line() -> str:
+        how = (f"green CI ({repo.ci_check})" if repo.ci == "required"
+               else f"local gates ({'; '.join(data.get('gates') or []) or 'none configured'})")
+        text = (f"{repo.name.upper()} PR #{data.get('pr', '<n>')} ({branch}, session {name}) MERGED on {how}; "
+                f"main {(data.get('main') or '<sha>')[:9]}")
+        if data.get("overridden"):
+            text += f"; {' and '.join(data['overridden'])} overridden: {data['reason']}"
+        return text
+
+    steps = [
+        push_step(wt, branch, key, f"push {branch} to origin"),
+        Step("pr", "open the PR (an open one for the branch is reused); the report is its body",
+             f"{shlex.join(create)}  < the report's text", open_pr, find_pr),
+    ]
+    if repo.ci == "required":
+        steps.append(Step("ci", f"wait up to {repo.ci_wait_min:g} min for {repo.ci_check!r} (exit 3 while pending)",
+                          lambda d: f"gh pr checks {d.get('pr', '<n>')} --json name,state,bucket  (every {CI_POLL_S:g} s)",
+                          wait_ci))
+    steps += [
+        Step("merge", "merge" + (" on the local gates" if repo.ci == "local" else ""),
+             lambda d: f"gh pr merge {d.get('pr', '<n>')} --merge --match-head-commit {key}", merge, merged),
+        Step("pull", "bring the main checkout up to the merge", shlex.join(pull_cmd), pull, pulled),
+        stop_step(session),
+        close_step(cfg, res),
+        Step("worktree", "remove the worktree (stops if it is dirty)", shlex.join(remove_cmd),
+             remove, lambda: f"{wt} is gone" if not wt.exists() else None),
+        Step("delete", f"delete origin's {branch}", shlex.join(delete_cmd), delete,
+             lambda: f"origin has no {branch}" if remote_at(main, branch) is None else None),
+        Step("decision", "append the DECISIONS line",
+             lambda d: f"(in the kit) append to {plan.control / 'DECISIONS.md'}: \"{line()}\"",
+             lambda: procedures.append_decision(plan, line()),
+             lambda: "already in DECISIONS.md" if procedures.decision_recorded(
+                 plan, f"PR #{data.get('pr')} ({branch}, session {name})") else None),
+    ]
+    code = p.run(steps)
+    if code == 0:
+        left_to_control(plan, name, branch, rep or report.find(cfg, name, wt))
+    return code
+
+
+def _golden_failure(g: goldens.Result) -> str:
+    if g.code == 2:
+        return next((l[len("ERROR: "):] for l in g.lines if l.startswith("ERROR: ")), "error")
+    moved = ", ".join(sorted({m.file + (f" {m.key}" if m.key else "") for m in g.not_allowed})[:3])
+    return f"{len(g.not_allowed)} moves not allowed ({moved}{', ...' if len(g.not_allowed) > 3 else ''})"
+
+
+def left_to_control(plan, name: str, branch: str, rep: report.Report | None) -> None:
+    print("\nleft to control:")
+    findings = [l.strip() for l in (rep.text.splitlines() if rep else []) if re.search(r"finding", l, re.I)]
+    if findings:
+        print("  the report's findings lines:")
+        for l in findings:
+            print(f"    {l[:200]}")
+    else:
+        print("  the report has no findings lines" if rep else "  no report found to read findings from")
+    print(f"  the plan note {plan.path}: rewrite its Status")
+    word = re.compile(rf"(?<![\w-])({re.escape(name)}|{re.escape(branch)})(?![\w-])")
+    items = [i for i in plan.items if word.search(i.title)]
+    for i in items or [None]:
+        ident = i.id if i else "<id>"
+        print(f"  the item: factory record --plan {plan.short_name} --item {ident} --status done"
+              + (f"   ({i.title[:80]})" if i else ""))
+    print(f"  {plan.control / 'STATE.md'} and TRIAL.md")

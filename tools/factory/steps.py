@@ -123,7 +123,7 @@ class Procedure:
                     print(f"         WAITING: {exc}")
                     print("re-run the same command to resume")
                     return WAITING
-                except Failed as exc:
+                except (Failed, OSError) as exc:  # OSError: a file the kit writes itself
                     self._save()
                     print(f"         FAILED: {exc}")
                     print("re-run the same command to resume once the cause is fixed")
