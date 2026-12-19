@@ -402,6 +402,39 @@ scope dropped).
 - **C13. The owner's D5 ruling** (parallel by default) is written into the skill as stated, and the skill names
   STATE.md and DECISIONS.md as where the owner's current word is.
 
+### Slice 3 build decisions (scripts-3, 2026-12-19)
+
+None escalates (no ruling contradicted, no ability removed, nothing an author writes or a consumer reads changes, no
+scope dropped). Added, with this notice: quiet mode and timing drift on the page (the owner named them among the
+shared parts; the snapshot had quiet and the CLI had drift, the page showed neither), and control's liveness and the
+plan's watchers in each plan's head (E2). About 20 minutes of the slice.
+
+- **E1. A plan's sessions on the page are orient's** (`orient.sessions_of`: running in tmux, running per heartbeat, or
+  an open status touched within two days), each through `orient.session_view`. The page and orient cannot disagree.
+  The plan's other sessions of the last two days show collapsed as "Recently finished". Control's own session is the
+  head's control line, not a session. Lost: every session whose plan is P (closed ones would crowd the section).
+- **E2. Each plan's head shows control's liveness and its live watchers**, "no watcher: an answer waits until control
+  wakes" when there is none. An answer reaches control only when a watcher wakes it, so the owner sees at the box
+  whether it will. Lost: leaving it to the problems banner (the guard records a gap only when control stops a turn).
+- **E3. The server reads the plans again at every request** (`Config.fresh`: a copy with the C5 cache empty). Lost:
+  the process-wide cache (a running page would keep the Items it read first and miss a new plan's sessions);
+  reloading factory.toml per request (not asked; a config edit is rare and `factory check` follows it).
+- **E4. The page writes nothing**: it reads the timing log without folding orphans (`timing.read(fold=False)`); the
+  gate's next reader and `factory timings` fold them. Lost: folding from a reader polled every 15 s.
+- **E5. The shared parts stay below the plans.** "Decisions needed" and "Sessions" there list only what no controlled
+  plan owns; "Progress" becomes "Other plans" (plans without control, shown as before); "Decisions and milestones"
+  keeps every line with its filter, since a plan's section shows only its last 20 and the search over history is an
+  ability the page has today.
+- **E6. A plan's section is built once per set of plans and its parts refreshed in place**, so an answer being typed
+  survives the 15-second refresh, as it did in the one asks list.
+- **E7. The page test runs the page's own script under node** against the served fixture snapshot, with a DOM of
+  elements by id; it is skipped where node is absent. Lost: headless Chrome (a browser per run, timing-dependent);
+  string checks of the served HTML (the render code would not run).
+- **E8. The plan note's inline `**bold**` and `` `code` `` render** in the Status and item titles, after escaping;
+  no other markdown.
+- **E9. The note CLI's Obsidian call runs in its own session; a timeout kills that process group by PID** (finding F1
+  of slice 2). Lost: killing the child alone (what it spawned would live on; the test shows it); any kill by pattern.
+
 ---
 
 ## 2. Command interfaces
