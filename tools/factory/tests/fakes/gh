@@ -1,0 +1,73 @@
+#!/usr/bin/env python3
+"""A fake gh for the kit's tests. PRs live in $FAKE_GH_STATE (JSON); `pr merge` merges in the bare repo
+$FAKE_GH_ORIGIN with git plumbing. `checks` in the state is a queue of answers to `pr checks` (the last
+one repeats); an answer "none" is gh's "no checks reported". Every call is logged to $FAKE_LOG."""
+import json, os, subprocess, sys
+
+args = sys.argv[1:]
+stdin = sys.stdin.read() if "--body-file" in args else None
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps(["gh", *args] + ([{"stdin": stdin}] if stdin is not None else [])) + "\n")
+path, origin = os.environ["FAKE_GH_STATE"], os.environ["FAKE_GH_ORIGIN"]
+try:
+    st = json.load(open(path))
+except (OSError, ValueError):
+    st = {}
+st.setdefault("prs", [])
+st.setdefault("checks", [])
+
+
+def opt(name):
+    return args[args.index(name) + 1]
+
+
+def git(*a):
+    return subprocess.run(["git", "-C", origin, *a], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def save():
+    json.dump(st, open(path, "w"), indent=1)
+
+
+def pr(n):
+    return next(p for p in st["prs"] if p["number"] == int(n))
+
+
+if st.get("fail") == " ".join(args[:2]):
+    print("fake gh: failing as told", file=sys.stderr)
+    sys.exit(1)
+if args[:2] == ["pr", "list"]:
+    head = opt("--head")
+    print(json.dumps([{k: p[k] for k in ("number", "state", "headRefOid")} for p in st["prs"] if p["head"] == head]))
+elif args[:2] == ["pr", "create"]:
+    n = len(st["prs"]) + 1
+    st["prs"].append({"number": n, "head": opt("--head"), "base": opt("--base"), "title": opt("--title"),
+                      "body": stdin, "state": "OPEN", "headRefOid": git("rev-parse", opt("--head")),
+                      "mergeCommit": None})
+    save()
+    print(f"https://github.invalid/o/r/pull/{n}")
+elif args[:2] == ["pr", "checks"]:
+    q = st["checks"]
+    answer = q.pop(0) if len(q) > 1 else (q[0] if q else "none")
+    save()
+    if answer == "none":
+        print("no checks reported on the 'x' branch", file=sys.stderr)
+        sys.exit(1)
+    print(json.dumps(answer))
+    sys.exit(8 if any(c["bucket"] == "pending" for c in answer) else 0)
+elif args[:2] == ["pr", "view"]:
+    p = pr(args[2])
+    print(json.dumps({"state": p["state"], "mergeCommit": {"oid": p["mergeCommit"]} if p["mergeCommit"] else None}))
+elif args[:2] == ["pr", "merge"]:
+    p = pr(args[2])
+    if "--match-head-commit" in args and opt("--match-head-commit") != p["headRefOid"]:
+        print("head commit does not match", file=sys.stderr)
+        sys.exit(1)
+    tree = git("merge-tree", "--write-tree", p["base"], p["head"])
+    commit = git("commit-tree", tree, "-p", p["base"], "-p", p["head"], "-m", f"Merge pull request #{p['number']}")
+    git("update-ref", f"refs/heads/{p['base']}", commit)
+    p.update(state="MERGED", mergeCommit=commit)
+    save()
+else:
+    print(f"fake gh: {' '.join(args)} not faked", file=sys.stderr)
+    sys.exit(2)

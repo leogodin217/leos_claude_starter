@@ -1,0 +1,92 @@
+#!/usr/bin/env python3
+"""A fake tmux for the kit's tests: sessions live in $FAKE_TMUX_STATE (JSON); every call is logged to $FAKE_LOG.
+$FAKE_TMUX_FAIL names a subcommand that fails."""
+import json, os, sys, time
+
+args = sys.argv[1:]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps(["tmux", *args]) + "\n")
+path = os.environ["FAKE_TMUX_STATE"]
+try:
+    st = json.load(open(path))
+except (OSError, ValueError):
+    st = {"sessions": {}}
+S = st["sessions"]
+
+
+def target(pane=False):
+    """The session a target names. As in tmux 3.4, an exact pane or window target needs the colon
+    (=name:); =name alone names no pane, and display-message then prints an empty line."""
+    t = args[args.index("-t") + 1]
+    if pane:
+        if not (t.startswith("=") and t.endswith(":")):
+            return None
+        return t[1:-1]
+    return t[1:] if t.startswith("=") else t
+
+
+def save():
+    json.dump(st, open(path, "w"), indent=1)
+
+
+cmd = args[0]
+if os.environ.get("FAKE_TMUX_FAIL") == cmd:
+    print(f"fake tmux: failing {cmd} as told", file=sys.stderr)
+    sys.exit(1)
+if cmd == "has-session":
+    sys.exit(0 if target() in S else 1)
+if cmd == "new-session":
+    i, env, name, cwd = 1, {}, None, None
+    while i < len(args) and args[i].startswith("-"):
+        a = args[i]
+        if a == "-d":
+            i += 1
+            continue
+        v = args[i + 1]
+        if a == "-s": name = v
+        elif a == "-e": k, _, x = v.partition("="); env[k] = x
+        elif a == "-c": cwd = v
+        i += 2
+    if name in S:
+        print(f"duplicate session: {name}", file=sys.stderr)
+        sys.exit(1)
+    S[name] = {"path": cwd, "created": int(time.time()), "env": env, "cmd": args[i:], "options": {}}
+    save()
+    sys.exit(0)
+if cmd == "set-window-option":
+    t = target(pane=True)
+    if t not in S:
+        sys.exit(1)
+    S[t]["options"][args[-2]] = args[-1]
+    save()
+    sys.exit(0)
+if cmd == "kill-session":
+    t = target()
+    if t not in S:
+        print(f"can't find session: {t}", file=sys.stderr)
+        sys.exit(1)
+    del S[t]
+    save()
+    sys.exit(0)
+if cmd == "display-message":
+    t = target(pane=True)
+    if t is None:
+        print("")
+        sys.exit(0)
+    if t not in S:
+        sys.exit(1)
+    print(args[-1].replace("#{session_path}", S[t]["path"]).replace("#{session_created}", str(S[t]["created"])))
+    sys.exit(0)
+if cmd == "show-environment":
+    t = target()
+    if t not in S:
+        sys.exit(1)
+    for k, v in S[t]["env"].items():
+        print(f"{k}={v}")
+    sys.exit(0)
+if cmd == "list-sessions":
+    for n in S:
+        print(n)
+    sys.exit(0)
+print(f"fake tmux: {cmd} not faked", file=sys.stderr)
+sys.exit(2)

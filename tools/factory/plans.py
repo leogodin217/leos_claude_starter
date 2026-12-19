@@ -3,6 +3,10 @@
 Two shapes are understood:
 - Sections: `## <n>. <title>` headings with `- [ ]` / `- [x]` boxes under them. Progress is
   boxes ticked; a heading containing DONE counts as done whatever its boxes say.
+- Control (optional): three frontmatter fields name a plan's state (design control-scripts D2):
+  `control` (the plan's control folder), `short-name` (what commands take), `handoffs` (where a
+  sprint's HANDOFF.md lives: <handoffs>/<sprint>/HANDOFF.md). A plan with an active status and
+  `control` is *controlled*.
 - Items (optional, for scheduling): a `## Items` section holding a markdown table with at least
   `id` and `status` columns, and optionally `unit` (or `repo`), `depends-on`, `tier`, `title`.
   `depends-on` is a comma-separated list of ids. An item is *ready* when its status is a
@@ -11,6 +15,7 @@ Two shapes are understood:
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -59,6 +64,9 @@ class Plan:
     sections: list[Section] = field(default_factory=list)
     items: list[Item] = field(default_factory=list)
     log: list[dict] = field(default_factory=list)  # {"at", "text"} from every "## Log" section
+    control: Path | None = None
+    short_name: str = ""
+    handoffs: Path | None = None
 
     @property
     def fraction(self) -> float | None:
@@ -131,6 +139,11 @@ def parse(path: Path) -> Plan:
         slug=path.stem, path=str(path), title=title, status=str(fm.get("status", "")),
         repos=repos if isinstance(repos, list) else [repos], updated=str(fm.get("updated", "")),
     )
+    for key, attr in (("control", "control"), ("handoffs", "handoffs")):
+        if isinstance(fm.get(key), str) and fm[key]:
+            setattr(plan, attr, Path(os.path.expandvars(fm[key])).expanduser())
+    if isinstance(fm.get("short-name"), str):
+        plan.short_name = fm["short-name"]
     current: Section | None = None
     in_items = in_log = False
     item_lines: list[str] = []
@@ -169,3 +182,87 @@ def load(plans_dir: Path | None, statuses: list[str]) -> list[Plan]:
         if not statuses or plan.status in statuses:
             out.append(plan)
     return sorted(out, key=lambda p: p.updated, reverse=True)
+
+
+class PlanError(Exception):
+    pass
+
+
+def controlled(plans_dir: Path | None, statuses: list[str]) -> list[Plan]:
+    """Plans with an active status and a control folder."""
+    return [p for p in load(plans_dir, statuses) if p.control is not None]
+
+
+def resolve(plans_dir: Path | None, statuses: list[str], name: str | None) -> Plan:
+    """A controlled plan by short name, slug or unique slug prefix; with no name, the only controlled plan.
+
+    A controlled plan must carry all three fields: a command that reads one cannot guess the others."""
+    found = controlled(plans_dir, statuses)
+    if name is None:
+        if len(found) != 1:
+            names = ", ".join(p.short_name or p.slug for p in found) or "none"
+            raise PlanError(f"--plan is needed: {len(found)} plans are controlled ({names})")
+        plan = found[0]
+    else:
+        exact = [p for p in found if name in (p.short_name, p.slug)]
+        match = exact or [p for p in found if p.slug.startswith(name)]
+        if len(match) != 1:
+            raise PlanError(f"no single controlled plan matches {name!r}" + (f" ({len(match)} do)" if match else ""))
+        plan = match[0]
+    missing = [f for f, v in (("short-name", plan.short_name), ("handoffs", plan.handoffs)) if not v]
+    if missing:
+        raise PlanError(f"plan {plan.slug} has control but lacks {', '.join(missing)} (all three fields or none)")
+    return plan
+
+
+ITEM_STATUSES = ("todo", "doing", "done")
+_CELL_SPLIT = re.compile(r"(?<!\\)\|")
+
+
+def set_item_statuses(text: str, changes: dict[str, str]) -> str:
+    """The plan note's text with each item's status cell in `## Items` set; nothing else changes.
+
+    Every id must be in the table exactly once and every status one of ITEM_STATUSES, or PlanError
+    with nothing changed."""
+    bad = [s for s in changes.values() if s not in ITEM_STATUSES]
+    if bad:
+        raise PlanError(f"status {bad[0]!r} is not one of {', '.join(ITEM_STATUSES)}")
+    lines = text.split("\n")
+    in_items, head, rows = False, None, {}
+    for n, line in enumerate(lines):
+        if line.startswith("## "):
+            in_items = line[3:].strip().lower() == "items"
+            continue
+        if not in_items or not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in _CELL_SPLIT.split(line.strip().strip("|"))]
+        if head is None:
+            head = [c.lower() for c in cells]
+            continue
+        if re.fullmatch(r"[|\s:-]+", line.strip()):
+            continue
+        row = dict(zip(head, cells))
+        rows.setdefault(row.get("id", "").strip("`"), []).append(n)
+    if head is None or "id" not in head or "status" not in head:
+        raise PlanError("the plan has no ## Items table with id and status columns")
+    col = head.index("status")
+    for item_id, status in changes.items():
+        found = rows.get(item_id, [])
+        if len(found) != 1:
+            raise PlanError(f"item {item_id!r} is in the Items table {len(found)} times, not once")
+    for item_id, status in changes.items():
+        n = rows[item_id][0]
+        line = lines[n]
+        # cell `col` sits between the col-th and (col+1)-th pipe: every row starts with one (only such
+        # lines are rows), and a row without its closing pipe ends at its last character
+        bars = [m.start() for m in _CELL_SPLIT.finditer(line)]
+        if not line.rstrip().endswith("|"):
+            bars.append(len(line.rstrip()))
+        if col + 1 >= len(bars):
+            raise PlanError(f"item {item_id!r}: its row has no status cell")
+        start, end = bars[col] + 1, bars[col + 1]
+        old = line[start:end]
+        pad_l = old[: len(old) - len(old.lstrip())] or " "
+        pad_r = old[len(old.rstrip()):] or (" " if end < len(line.rstrip()) else "")
+        lines[n] = line[:start] + pad_l + status + pad_r + line[end:]
+    return "\n".join(lines)
