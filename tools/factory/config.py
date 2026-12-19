@@ -101,7 +101,7 @@ class Repo:
     name: str
     path: Path            # the main checkout
     main: str             # its main branch
-    system_prompt: Path   # relative paths are relative to the main checkout
+    system_prompt: Path | None  # relative to the main checkout; None: Claude's default system prompt
     ci: str               # "required": land waits for ci_check on the PR; "local": land merges on local gates
     ci_check: str         # the summary check that decides, for ci = "required"
     ci_wait_min: float
@@ -272,7 +272,7 @@ def _repos(raw: list, base: Path, path: Path) -> list[Repo]:
         if unknown:
             raise ConfigError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
         try:
-            name, rpath, main, prompt, ci = r["name"], _path(r["path"], base), r["main"], r["system_prompt"], r["ci"]
+            name, rpath, main, ci = r["name"], _path(r["path"], base), r["main"], r["ci"]
             raw_goldens = r["goldens"]
         except KeyError as exc:
             raise ConfigError(f"{where}: lacks {exc.args[0]!r}"
@@ -293,10 +293,13 @@ def _repos(raw: list, base: Path, path: Path) -> list[Repo]:
             if not isinstance(g, dict) or set(g) != {"glob", "format"} or g["format"] not in GOLDEN_FORMATS or not g["glob"]:
                 raise ConfigError(f"{where}: each golden is exactly a glob and a format ({', '.join(GOLDEN_FORMATS)})")
             goldens.append(Golden(glob=g["glob"], format=g["format"]))
-        sp = Path(os.path.expandvars(prompt)).expanduser()
+        prompt = r.get("system_prompt")
+        if prompt is not None and (not isinstance(prompt, str) or not prompt):
+            raise ConfigError(f"{where}: system_prompt must be a path (leave it out for Claude's default prompt)")
+        sp = Path(os.path.expandvars(prompt)).expanduser() if prompt else None
         repos.append(Repo(
             name=name, path=rpath, main=main,
-            system_prompt=sp if sp.is_absolute() else rpath / sp,
+            system_prompt=None if sp is None else sp if sp.is_absolute() else rpath / sp,
             ci=ci, ci_check=r.get("ci_check", ""), ci_wait_min=float(r.get("ci_wait_min", 0)),
             land_gates=list(gates), goldens=goldens,
         ))

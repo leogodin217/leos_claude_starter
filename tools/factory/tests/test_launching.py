@@ -41,6 +41,18 @@ class LaunchTests(Kit):
                          ("fin", "composite", "sprint1", str(self.wt), "launch", None,
                           str(self.control / "briefs" / "sprint1.md")))
 
+    def test_a_repo_without_a_system_prompt_runs_on_claudes_default(self):
+        self.cfg_path.write_text(self.cfg_path.read_text().replace(
+            'system_prompt = ".claude/prompt.md"\nci = "local"', 'ci = "local"'))
+        (self.repos["composite"] / ".claude/prompt.md").unlink()
+        code, out = self.factory("launch", "tst-a", str(self.wt), "briefs/sprint1.md")
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("system prompt", out)
+        claude, *rest = self.tmux_state()["claude-tst-a"]["cmd"]
+        self.assertEqual(rest[:2], ["--model", "m"])
+        self.assertNotIn("--system-prompt-file", rest)
+        self.assertTrue(rest[2].startswith("/implement-sprint sprint1"))
+
     def test_a_repo_without_an_mcp_list_warns_and_launches(self):
         self.claude_json.write_text(json.dumps({"projects": {}}))
         code, out = self.factory("launch", "tst-a", str(self.wt), "briefs/sprint1.md")
