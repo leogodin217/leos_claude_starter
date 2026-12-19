@@ -19,6 +19,7 @@ import glob
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -378,6 +379,10 @@ class SlugResolutionError(NoteSkillError):
 # -----------------------------------------------------------------------------
 
 
+OBSIDIAN_TIMEOUT_S = 30
+"""How long one Obsidian CLI call may take before its process group is killed."""
+
+
 @dataclass(frozen=True)
 class ObsidianResult:
     """Result of an Obsidian CLI invocation.
@@ -424,18 +429,15 @@ def obsidian(
             cmd.append(f"{key}={value}")
 
     try:
-        result = subprocess.run(
+        # Its own process group, so a timeout kills what this call started (the WSL interop
+        # relay and anything it spawned) and nothing else: other sessions run the CLI too, and
+        # the fleet kills only by PID, never by pattern.
+        proc = subprocess.Popen(
             cmd,
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
-            timeout=30,
-        )
-    except subprocess.TimeoutExpired:
-        subprocess.run(["pkill", "-9", "-f", "/init.*Obsidian"], capture_output=True)
-        subprocess.run(["pkill", "-9", "-f", "Obsidian.com"], capture_output=True)
-        raise PreflightError(
-            f"Obsidian CLI '{command}' timed out after 30s and was killed. "
-            "Verify Obsidian is running and not blocked by a dialog."
+            start_new_session=True,
         )
     except FileNotFoundError as exc:
         raise PreflightError(
@@ -445,11 +447,23 @@ def obsidian(
         raise PreflightError(
             f"Cannot invoke Obsidian CLI at {config.obsidian_cli}: {exc}"
         ) from exc
+    with proc:
+        try:
+            stdout, stderr = proc.communicate(timeout=OBSIDIAN_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            raise PreflightError(
+                f"Obsidian CLI '{command}' timed out after {OBSIDIAN_TIMEOUT_S}s and was killed. "
+                "Verify Obsidian is running and not blocked by a dialog."
+            )
 
     return ObsidianResult(
-        stdout=result.stdout,
-        stderr=result.stderr,
-        returncode=result.returncode,
+        stdout=stdout,
+        stderr=stderr,
+        returncode=proc.returncode,
     )
 
 
