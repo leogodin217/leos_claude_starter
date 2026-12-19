@@ -16,6 +16,7 @@
 Control's procedures (each takes --dry-run; a session's plan comes from its record):
   record        append a ruling to the plan's DECISIONS.md; set Items rows' status
   report        a session's last "Control session:" text (read only)
+  orient        where a plan stands: its files, Status, Items, watchers, inbox, sessions, the other plans' sessions
   launch        start a worker session in tmux: base brief + identity line, the plan recorded
   relaunch      at HANDOFF READY <sha>: push as a backup, stop, close, launch the next session
   check-goldens a session's golden moves judged against the sprint's allowed file (read only)
@@ -32,7 +33,7 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import config, goldens, landing, launching, plans, procedures, records, report, signals, state, timing
+from . import config, goldens, landing, launching, orient, plans, procedures, records, report, signals, state, timing
 
 
 class PlanArgError(Exception):
@@ -525,6 +526,11 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("report", help="a session's last \"Control session:\" text")
     p.add_argument("name")
     p.set_defaults(fn=cmd_report)
+
+    p = sub.add_parser("orient", help="where a plan stands, for control starting or waking (read only)")
+    p.add_argument("--plan", help="short name, slug or unique slug prefix (needed when several plans are controlled)")
+    p.add_argument("--mark-seen", action="store_true", help="mark the plan's inbox answers as seen")
+    p.set_defaults(fn=lambda c, a: orient.orient(c, a.plan, a.mark_seen))
 
     p = sub.add_parser("launch", help="start a worker session for a plan in a worktree")
     p.add_argument("name")
