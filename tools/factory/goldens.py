@@ -18,6 +18,8 @@ The allowed file (`<control>/allowed/<branch>.toml` by default):
     expect = "move"                 # "move" (predicted; reported when unmoved) or "may"
 
 An entry with keys matches only leaf moves; one without matches every move in its paths.
+A repo that declares no goldens (`goldens = []`) has no moves and needs no allowed file: without one at
+the default path it passes with "no goldens declared for <repo>"; one that is there is still read.
 Exit: 0 every move allowed; 1 a move not allowed; 2 a missing or invalid allowed file, or a JSON golden
 that does not parse.
 """
@@ -81,9 +83,12 @@ class Result:
     not_allowed: list[Move] = field(default_factory=list)
     unmoved: list[Entry] = field(default_factory=list)
     lines: list[str] = field(default_factory=list)
+    no_goldens: str = ""  # the repo's name when it declares no goldens
 
     @property
     def summary(self) -> str:
+        if self.no_goldens:
+            return f"no goldens declared for {self.no_goldens} (base {self.base[:9]})"
         return (f"{len(self.allowed)} golden moves allowed, {len(self.not_allowed)} not allowed, "
                 f"{len(self.unmoved)} predicted but unmoved (base {self.base[:9]})")
 
@@ -242,15 +247,21 @@ def check(res: Resolved, allowed_path: Path | None = None) -> Result:
     path = allowed_path or res.plan.control / "allowed" / f"{rec.branch}.toml"
     head = git_out(res.worktree, "rev-parse", "HEAD") or "?"
     lines = [f"check-goldens {rec.name}: {repo.name}, branch {rec.branch}, worktree {rec.worktree}"]
+    # Nothing can move in a repo with no goldens, so the default allowed file may be absent; a named one
+    # must exist, and one that is there is checked as always.
+    skip = not repo.goldens and allowed_path is None and not path.exists()
     try:
-        raw, entries = load_allowed(path, repo.name, rec.branch)
+        raw, entries = ({}, []) if skip else load_allowed(path, repo.name, rec.branch)
         base, found = moves(repo, res.worktree)
     except GoldenError as exc:
         lines.append(f"ERROR: {exc}")
         return Result(2, "", lines=lines)
     plan = f", plan {raw['plan']}" if raw.get("plan") else ""
     lines.append(f"base {base[:9]} (merge-base {repo.main} HEAD), head {head[:9]}")
-    lines.append(f"allowed file {path} ({len(entries)} entries{plan})")
+    if skip:
+        lines.append(f"no goldens declared for {repo.name}: no allowed file needed")
+    else:
+        lines.append(f"allowed file {path} ({len(entries)} entries{plan})")
     if git_out(res.worktree, "status", "--porcelain"):
         lines.append("note: the worktree has uncommitted changes; only commits are judged")
     allowed, not_allowed, unmoved = judge(found, entries)
@@ -263,5 +274,8 @@ def check(res: Resolved, allowed_path: Path | None = None) -> Result:
         keys = f" keys {', '.join(e.keys)}" if e.keys else ""
         lines.append(f"  [{e.cause}] {', '.join(e.paths)}{keys}")
     code = 1 if not_allowed else 0
-    lines.append(f"\nresult: {'every move allowed' if not code else f'{len(not_allowed)} moves not allowed'}")
-    return Result(code, base, allowed, not_allowed, unmoved, lines)
+    none = "" if repo.goldens else repo.name
+    verdict = f"no goldens declared for {none}" if none else (
+        "every move allowed" if not code else f"{len(not_allowed)} moves not allowed")
+    lines.append(f"\nresult: {verdict}")
+    return Result(code, base, allowed, not_allowed, unmoved, lines, no_goldens=none)

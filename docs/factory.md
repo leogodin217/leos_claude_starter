@@ -101,7 +101,7 @@ Exit codes: 0 done, 1 refused or failed, 2 usage or config error, 3 waiting (re-
 |---|---|
 | `launch [--plan P] <name> <worktree> <brief>` | Starts a worker in tmux (`FACTORY_ROLE=worker`, `FACTORY_PLAN`): the repo's MCP servers off for the worktree, the base brief (relative: to the plan's control folder) plus the identity line; writes the session record |
 | `relaunch <name> <sha> [--name N] [--note T]...` | At `HANDOFF READY <sha>`: pushes the branch as a backup, stops the session, closes its status file, writes the continuation, launches the next session in the same worktree. Resumable |
-| `check-goldens <name> [--allowed FILE]` | The branch's golden moves since `merge-base(main, HEAD)`, judged against `<control>/allowed/<branch>.toml`. Exit 1 on a move not allowed, 2 on a bad allowed file |
+| `check-goldens <name> [--allowed FILE]` | The branch's golden moves since `merge-base(main, HEAD)`, judged against `<control>/allowed/<branch>.toml`. Exit 1 on a move not allowed, 2 on a bad allowed file. A repo with `goldens = []` needs no allowed file: it passes with "no goldens declared for <repo>" |
 | `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>`: every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log), then PR, CI or local gates, merge, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
 | `record [--plan P] ["<text>"] [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing |
 | `report <name>` | The session's last `Control session:` text, with its transcript and time |

@@ -24,14 +24,15 @@ class Landing(Kit):
         p.start()
         self.addCleanup(p.stop)
 
-    def prepare(self, repo: str, branch: str, name: str, files: dict[str, str], allowed: str) -> str:
+    def prepare(self, repo: str, branch: str, name: str, files: dict[str, str], allowed: str | None) -> str:
         self.wt = self.worktree(repo, branch)
         self.sha = self.commit(self.wt, files)
         self.name, self.branch, self.repo = name, branch, repo
         self.add_tmux(f"claude-{name}", self.wt)
         self.status = self.control / "status" / f"{name}.md"
         self.status.write_text(f"session: {name}   updated: 2026-12-19 09:00\nphase: 9\nwaiting on: control\nask: none\n")
-        (self.control / "allowed" / f"{branch}.toml").write_text(allowed)
+        if allowed is not None:
+            (self.control / "allowed" / f"{branch}.toml").write_text(allowed)
         self.report_text = (f"Control session: READY FOR ACCEPT {self.sha[:9]}\n\nFindings: one small finding fixed.\n"
                             "Visible to authors and consumers: none")
         self.write_report(self.wt, self.report_text)
@@ -171,6 +172,11 @@ class LocalGatesTests(Landing):
         self.assert_landed(code, out)
         self.assertTrue(self.decisions()[-1].endswith("; golden check overridden: owner accepted the move"))
 
+    def test_no_allowed_file_refuses_a_repo_with_goldens(self):
+        self.gate_run()
+        (self.control / "allowed" / "sprint1.toml").unlink()
+        self.assert_refused(f"check-goldens exit 2: no allowed file {self.control / 'allowed' / 'sprint1.toml'}")
+
     def test_each_check_refuses_with_nothing_changed(self):
         self.gate_run()
         with mock.patch.dict(os.environ, {"FACTORY_ROLE": "worker"}):
@@ -247,6 +253,16 @@ class LocalGatesTests(Landing):
         self.assertIn("already done: PR #7 (open) for sprint1", out)
         self.assertFalse([c for c in self.calls("gh") if c[2] == "create"])
         self.assertIn("COMPOSITE PR #7 (sprint1, session tst-a)", self.decisions()[-1])
+
+
+class NoGoldensTests(Landing):
+    def test_a_repo_with_no_goldens_lands_without_an_allowed_file(self):
+        self.declare_no_goldens()
+        self.prepare("composite", "sprint1", "tst-a", {"src.py": "x\n"}, None)
+        self.gate_run()
+        code, out = self.land()
+        self.assert_landed(code, out)
+        self.assertIn("check  ok    check-goldens: no goldens declared for composite (base ", out)
 
 
 class RequiredCITests(Landing):
