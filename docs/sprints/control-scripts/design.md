@@ -128,6 +128,11 @@ Options: (a) a slot quota per plan; (b) a priority by plan; (c) the gate unchang
   otherwise.
 - Would change: the timing log showing one plan's suites waiting long behind another's. A priority by plan would come
   then.
+- **Amendment (owner, 2026-12-19): the serial rule is replaced.** Sessions run in parallel, within a plan and across
+  plans, wherever the work can proceed concurrently; no `/arch-design` starts until the work it depends on is finished;
+  several plans may run at once; resource contention is the owner's to manage (resource gates come later); "quiet"
+  still means quiet mode. `/control` states the rule this way and reads the owner's current word from the plan's
+  STATE.md and DECISIONS.md.
 
 ### D6. How a brief carries over at a relaunch: a base brief plus a generated continuation
 
