@@ -144,6 +144,13 @@ class Kit(Project):
         self.git(main, "branch", "-q", "--set-upstream-to=origin/main", "main")
         return main
 
+    def declare_no_goldens(self) -> None:
+        """composite declares `goldens = []`, as the starter does; its golden files stay in the repo."""
+        block = '[[repos.goldens]]\nglob = "tests/goldens/**/*.json"\nformat = "json"\n'
+        text = self.cfg_path.read_text()
+        assert text.count(block) == 1
+        self.cfg_path.write_text(text.replace(block, "goldens = []\n"))
+
     def worktree(self, repo: str, branch: str) -> Path:
         wt = self.root / "wt" / branch
         self.git(self.repos[repo], "worktree", "add", "-q", "-b", branch, str(wt))

@@ -162,6 +162,50 @@ class CheckGoldensTests(Kit):
         self.assertIn("is not valid JSON", out)
 
 
+class NoGoldensTests(Kit):
+    """A repo that declares no goldens (the starter) needs no allowed file; one that declares them still does."""
+
+    def setUp(self):
+        super().setUp()
+        self.declare_no_goldens()
+        self.wt = self.worktree("composite", "sprint1")
+        self.add_tmux("claude-tst-a", self.wt)
+        (self.control / "status" / "tst-a.md").write_text("phase: 1\n")
+        self.commit(self.wt, {"tests/goldens/worlds/a.json": golden(w__sidecar="s1")})
+
+    def test_no_goldens_and_no_allowed_file_passes(self):
+        code, out = self.factory("check-goldens", "tst-a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("no goldens declared for composite: no allowed file needed", out)
+        self.assertIn("NOT ALLOWED (0 moves)", out)
+        self.assertIn("result: no goldens declared for composite", out)
+        self.assertNotIn("ERROR", out)
+        self.assertNotIn("a.json", out, "a file under an undeclared glob is no golden")
+
+    def test_an_allowed_file_that_is_there_or_named_is_still_read(self):
+        (self.control / "allowed" / "sprint1.toml").write_text('repo = "forge"\n')
+        code, out = self.factory("check-goldens", "tst-a")
+        self.assertEqual(code, 2, out)
+        self.assertIn("the session's repo is 'composite'", out)
+        (self.control / "allowed" / "sprint1.toml").write_text('repo = "composite"\n')
+        code, out = self.factory("check-goldens", "tst-a")
+        self.assertEqual(code, 0, out)
+        self.assertIn("(0 entries)", out)
+        self.assertIn("result: no goldens declared for composite", out)
+        code, out = self.factory("check-goldens", "tst-a", "--allowed", str(self.root / "missing.toml"))
+        self.assertEqual(code, 2, out)
+        self.assertIn("ERROR: no allowed file", out)
+
+    def test_a_repo_with_goldens_and_no_allowed_file_still_refuses(self):
+        wt = self.worktree("forge", "fsprint")
+        self.add_tmux("claude-tst-f", wt)
+        (self.control / "status" / "tst-f.md").write_text("phase: 1\n")
+        self.commit(wt, {"src.py": "x\n"})
+        code, out = self.factory("check-goldens", "tst-f")
+        self.assertEqual(code, 2, out)
+        self.assertIn(f"ERROR: no allowed file {self.control / 'allowed' / 'fsprint.toml'}", out)
+
+
 class GroupingTests(unittest.TestCase):
     def test_siblings_with_the_same_leaves_share_a_line_and_the_cause_is_named_once(self):
         moves = [goldens.Move("a.json", f"w/t/branches/{b}/{leaf}", "changed")
