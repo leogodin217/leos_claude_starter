@@ -104,3 +104,82 @@ class WatcherTests(Kit):
         self.assertEqual(state.live_watchers(self.cfg, "fin"), [])
         path = state.register_watcher(self.cfg, "fin", now=time.time())
         self.assertEqual(sorted(p.name for p in self.cfg.watchers_dir.glob("*.json")), [path.name])
+
+
+class WatchGuardTests(Kit):
+    """The Stop hook, run as Claude Code runs it: event on stdin, fake tmux on PATH."""
+
+    def setUp(self):
+        super().setUp()
+        self.wt = self.worktree("composite", "sprint1")
+        self.add_tmux("claude-tst-a", self.wt, env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "fin"})
+        state.mark_control(self.cfg, "sid-ctl", "/control fin")
+
+    def stop(self, sid="sid-ctl", active=False, **env) -> tuple[str, dict]:
+        e = {**os.environ, **self.child_env(), **env}
+        r = subprocess.run([sys.executable, str(HOOKS / "factory_watch_guard.py")],
+                           input=json.dumps({"hook_event_name": "Stop", "session_id": sid, "stop_hook_active": active}),
+                           capture_output=True, text=True, env=e, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout, state.read_json(self.errors) or {}
+
+    def watcher(self, plan):
+        state.write_json(self.cfg.watchers_dir / f"w-{plan}.json",
+                         {"pid": os.getpid(), "pid_started": state._stat(os.getpid())[20], "plan": plan})
+
+    def test_blocks_naming_the_sessions_and_the_commands(self):
+        out, errors = self.stop()
+        block = json.loads(out)
+        self.assertEqual(block["decision"], "block")
+        self.assertIn("no watcher for plan fin while tst-a runs", block["reason"])
+        self.assertIn("python3 -m factory watch --plan fin --timeout 60", block["reason"])
+        self.assertIn("run_in_background, never with &", block["reason"])
+        self.assertIn("python3 -m factory status --plan fin", block["reason"])
+        self.assertEqual(errors, {})
+
+    def test_allows_with_a_watcher_for_the_plan_or_an_unfiltered_one(self):
+        self.watcher("fin")
+        self.assertEqual(self.stop()[0], "")
+        (self.cfg.watchers_dir / "w-fin.json").unlink()
+        self.watcher(None)
+        self.assertEqual(self.stop()[0], "")
+
+    def test_blocks_with_only_another_plans_watcher(self):
+        self.watcher("other")
+        self.assertIn('"block"', self.stop()[0])
+
+    def test_when_already_active_it_allows_and_records_the_gap(self):
+        out, errors = self.stop(active=True)
+        self.assertEqual(out, "")
+        (entry,) = errors.values()
+        self.assertEqual(entry["source"], "factory_watch_guard")
+        self.assertIn("control of plan fin ended a turn with no watcher while tst-a ran", entry["message"])
+        self.assertTrue(any("factory_watch_guard failed" in p for p in state.check(self.cfg)))
+
+    def test_control_from_the_environment_is_guarded_too(self):
+        out, _ = self.stop(sid="other-sid", FACTORY_ROLE="control", FACTORY_PLAN="fin")
+        self.assertIn('"block"', out)
+
+    def test_nothing_to_watch_or_not_control_allows(self):
+        self.assertEqual(self.stop(sid="an-owner-session")[0], "", "not a control session")
+        self.assertEqual(self.stop(sid="w", FACTORY_ROLE="worker", FACTORY_SESSION="tst-a")[0], "", "a worker")
+        st = json.loads((self.root / "tmux.json").read_text())
+        st["sessions"]["claude-tst-a"]["dead"] = True
+        (self.root / "tmux.json").write_text(json.dumps(st))
+        self.add_tmux("claude-owner", self.wt, env={})  # the owner's own session: not control's
+        self.add_tmux("claude-tst-o", self.wt, env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "other"})
+        self.assertEqual(self.stop()[0], "", "a dead pane, the owner's session, another plan's worker")
+
+    def test_a_worker_without_factory_plan_belongs_to_the_plan_holding_its_status(self):
+        self.add_tmux("claude-tst-a", self.wt)  # replaced: FACTORY_ROLE=worker only, as launched before the kit
+        (self.control / "status" / "tst-a.md").write_text("session: tst-a\n")
+        self.assertIn('"block"', self.stop()[0])
+
+    def test_fails_open_and_records(self):
+        self.cfg_path.write_text("[broken")
+        out, errors = self.stop()
+        self.assertEqual(out, "")
+        self.assertTrue(any(e["source"] == "factory_watch_guard" for e in errors.values()))
+        r = subprocess.run([sys.executable, str(HOOKS / "factory_watch_guard.py")], input="not json",
+                           capture_output=True, text=True, env={**os.environ, **self.child_env()}, timeout=30)
+        self.assertEqual((r.returncode, r.stdout), (0, ""))

@@ -84,6 +84,12 @@ if cmd == "show-environment":
     for k, v in S[t]["env"].items():
         print(f"{k}={v}")
     sys.exit(0)
+if cmd == "list-panes":
+    t = target(pane=True)
+    if t not in S:
+        sys.exit(1)
+    print("1" if S[t].get("dead") else "0")
+    sys.exit(0)
 if cmd == "list-sessions":
     for n in S:
         print(n)

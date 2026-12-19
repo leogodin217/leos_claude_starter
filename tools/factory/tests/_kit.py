@@ -171,7 +171,8 @@ class Kit(Project):
 
     def changing_calls(self) -> list[list]:
         """tmux and gh calls that change something (reads left out)."""
-        reads = {"has-session", "display-message", "show-environment", "list-sessions", "list", "view", "checks"}
+        reads = {"has-session", "display-message", "show-environment", "list-sessions", "list-panes", "list", "view",
+                 "checks"}
         return [c for c in self.calls() if (c[1] if c[0] == "tmux" else c[2]) not in reads]
 
     def tmux_state(self) -> dict:
