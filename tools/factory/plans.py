@@ -188,6 +188,90 @@ class PlanError(Exception):
     pass
 
 
+# ---------------------------------------------------------------- the control fields (design D2, D4)
+
+CONTROL_FIELDS = ("control", "short-name", "handoffs")
+SHORT_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*")
+CONTROL_LAYOUT = {"STATE.md": "file", "DECISIONS.md": "file", "status": "folder", "briefs": "folder",
+                  "allowed": "folder"}
+"""What a plan's control folder holds (D4): what control and the commands read and write. `archive/` is
+optional: earlier files kept for history."""
+
+
+def _folder(value) -> Path:
+    return Path(os.path.expandvars(value)).expanduser()
+
+
+def layout_problems(control: Path) -> list[str]:
+    """What the control folder lacks of CONTROL_LAYOUT."""
+    out = []
+    for name, kind in CONTROL_LAYOUT.items():
+        p = control / name
+        if not (p.is_file() if kind == "file" else p.is_dir()):
+            out.append(f"{name}{'/' if kind == 'folder' else ''}")
+    return [f"control folder {control} lacks {', '.join(out)} (the layout: "
+            f"{', '.join(n + ('/' if k == 'folder' else '') for n, k in CONTROL_LAYOUT.items())})"] if out else []
+
+
+def control_problems(fm: dict, others: list[tuple[str, dict]], partial: bool = False) -> list[str]:
+    """Problems with a note's control fields; [] when it carries none.
+
+    `fm` is the note's frontmatter, `others` (slug, frontmatter) of every other plan note. The rules: the
+    fields are scalars and only on plans; all three or none (not checked with `partial`, for `note set`,
+    which sets one at a time); `short-name` is lowercase letters, digits and dashes; `control` and
+    `handoffs` are existing folders, `control` holding the layout; `short-name` and `control` are unique
+    among plans. Used by `factory check` and the note CLI (`note set`, `note lint`, `note new plan`)."""
+    given = {f: fm[f] for f in CONTROL_FIELDS if fm.get(f) not in (None, "")}
+    if not given:
+        return []
+    out = []
+    if fm.get("type", "plan") != "plan":
+        return [f"{', '.join(given)}: only plans name a control folder (type={fm.get('type')!r})"]
+    missing = [f for f in CONTROL_FIELDS if f not in given]
+    if missing and not partial:
+        out.append(f"has {', '.join(given)} but lacks {', '.join(missing)} (all three or none)")
+    for f, v in given.items():
+        if not isinstance(v, str):
+            out.append(f"{f} must be one text value, not {v!r}")
+    short = given.get("short-name")
+    if isinstance(short, str) and not SHORT_NAME.fullmatch(short):
+        out.append(f"short-name {short!r} must be lowercase letters, digits and dashes")
+    for f in ("control", "handoffs"):
+        v = given.get(f)
+        if isinstance(v, str):
+            if not _folder(v).is_dir():
+                out.append(f"{f} {v} is not an existing folder")
+            elif f == "control":
+                out += layout_problems(_folder(v))
+    control = given.get("control")
+    for slug, other in others:
+        if isinstance(short, str) and other.get("short-name") == short:
+            out.append(f"short-name {short!r} is also plan {slug}'s")
+        oc = other.get("control")
+        if isinstance(control, str) and isinstance(oc, str) and _folder(oc).resolve() == _folder(control).resolve():
+            out.append(f"control {control} is also plan {slug}'s")
+    return out
+
+
+def frontmatter(path: Path) -> dict:
+    return _frontmatter(path.read_text())[0]
+
+
+def control_check(plans_dir: Path | None) -> list[str]:
+    """Every plan note's control-field problems, for `factory check` (any status: a closed plan keeps its
+    folder as its archive, and its short name stays taken)."""
+    if not plans_dir or not plans_dir.is_dir():
+        return []
+    notes = []
+    for p in sorted(plans_dir.glob("*.md")):
+        try:
+            notes.append((p.stem, frontmatter(p)))
+        except OSError:
+            continue
+    return [f"plan {slug}: {problem}" for slug, fm in notes
+            for problem in control_problems(fm, [(s, o) for s, o in notes if s != slug])]
+
+
 def controlled(plans_dir: Path | None, statuses: list[str]) -> list[Plan]:
     """Plans with an active status and a control folder."""
     return [p for p in load(plans_dir, statuses) if p.control is not None]

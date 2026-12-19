@@ -89,6 +89,7 @@ class Kit(Project):
         for d in ("status", "briefs", "allowed"):
             (self.control / d).mkdir(parents=True)
         (self.control / "DECISIONS.md").write_text("# Decisions\n\n- 2026-12-01 00:00 an old ruling\n")
+        (self.control / "STATE.md").write_text("# State\n\n## Next\n1. Land sprint one.\n")
         self.handoffs = r / "handoffs"
         self.handoffs.mkdir()
         (r / "plans").mkdir()

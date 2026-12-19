@@ -20,6 +20,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
 
+from . import plans as _plans
 from .config import Config
 
 # ---------------------------------------------------------------- files
@@ -350,6 +351,7 @@ def check(cfg: Config) -> list[str]:
             problems.append(f"decisions file missing: {f}")
     if cfg.plans_dir and not cfg.plans_dir.is_dir():
         problems.append(f"plans folder missing: {cfg.plans_dir}")
+    problems += _plans.control_check(cfg.plans_dir)
     if cfg.policy and not cfg.policy.is_file():
         problems.append(f"policy file missing: {cfg.policy}")
     if cfg.nightly is not None:
