@@ -266,4 +266,4 @@ def left_to_control(plan, name: str, branch: str, rep: report.Report | None) -> 
         ident = i.id if i else "<id>"
         print(f"  the item: factory record --plan {plan.short_name} --item {ident} --status done"
               + (f"   ({i.title[:80]})" if i else ""))
-    print(f"  {plan.control / 'STATE.md'} and TRIAL.md")
+    print(f"  {plan.control / 'STATE.md'} and {plan.control / 'TRIAL.md'}")
