@@ -132,7 +132,7 @@ def derive(cfg: Config, name: str) -> Record:
     session = f"{cfg.tmux_prefix}{name}"
     if not tmux_alive(session):
         raise SessionError(f"session {name}: no record in {record_path(cfg, name).parent} and no tmux session {session}")
-    r = tmux("display-message", "-p", "-t", f"={session}", "#{session_path}\t#{session_created}")
+    r = tmux("display-message", "-p", "-t", f"={session}:", "#{session_path}\t#{session_created}")
     try:
         path, created = r.stdout.strip().split("\t")
         started = float(created)

@@ -70,8 +70,9 @@ class CheckGoldensTests(Kit):
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
         allowed = out[out.index("ALLOWED"):out.index("NOT ALLOWED")]
-        self.assertIn("    w/tables/firings: content, rows   [settle: one pass a pool]", allowed)
-        self.assertIn("    w: sidecar   [settle: one pass a pool]", allowed)
+        self.assertIn("  tests/goldens/worlds/a.json   [settle: one pass a pool]\n", allowed)
+        self.assertIn("    w/tables/firings: content, rows\n", allowed)
+        self.assertIn("    w: sidecar\n", allowed)
         self.assertIn("  tests/goldens/worlds/c.json: added   [new world]", allowed)
         not_allowed = out[out.index("NOT ALLOWED"):out.index("PREDICTED")]
         self.assertIn("    w/tables/history: content", not_allowed, "a history move is not the firings cause")
@@ -103,8 +104,8 @@ class CheckGoldensTests(Kit):
                                                                     w__tables__firings__branches={"x": "1"})})
         code, out = self.run_check()
         self.assertEqual(code, 1, out)
-        self.assertIn("    w/tables/firings: -rows   [settle: one pass a pool]", out)
-        self.assertIn("    w/tables/firings/branches: +x   [settle: one pass a pool]", out)
+        self.assertIn("    w/tables/firings: -rows\n", out)
+        self.assertIn("    w/tables/firings/branches: +x\n", out)
         self.assertIn("  tests/goldens/worlds/b.json: removed", out)
 
     def test_an_entry_with_keys_does_not_allow_a_whole_file(self):
@@ -157,6 +158,19 @@ class CheckGoldensTests(Kit):
         self.assertEqual(code, 2, out)
         self.assertIn("tests/goldens/worlds/a.json at", out)
         self.assertIn("is not valid JSON", out)
+
+
+class GroupingTests(unittest.TestCase):
+    def test_siblings_with_the_same_leaves_share_a_line_and_the_cause_is_named_once(self):
+        moves = [goldens.Move("a.json", f"w/t/branches/{b}/{leaf}", "changed")
+                 for b in ("trunk", "trunk@x") for leaf in ("content", "rows")]
+        moves += [goldens.Move("a.json", "w/t/branches/trunk@y/content", "changed"),
+                  goldens.Move("a.json", "w/sidecar", "changed")]
+        self.assertEqual(goldens._grouped([(m, "cause") for m in moves]), [
+            "  a.json   [cause]",
+            "    w/t/branches/{trunk, trunk@x}: content, rows",
+            "    w/t/branches/trunk@y: content",
+            "    w: sidecar"])
 
 
 class FileGoldenTests(Kit):

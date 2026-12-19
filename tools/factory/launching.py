@@ -121,7 +121,7 @@ def launch_steps(cfg: Config, plan: plans.Plan, repo: Repo, name: str, worktree:
             return f"WARNING: MCP servers stay on in {worktree}: {exc}"
 
     def keep_pane():
-        sh(["tmux", "set-window-option", "-t", session, "remain-on-exit", "on"])
+        sh(["tmux", "set-window-option", "-t", f"={session}:", "remain-on-exit", "on"])
 
     def new_session():
         sh([*head, prompt(brief, continuation, ident)])
@@ -140,7 +140,7 @@ def launch_steps(cfg: Config, plan: plans.Plan, repo: Repo, name: str, worktree:
         Step(f"tmux-{name}", f"start {session}", shown, new_session,
              lambda: f"{session} is running" if records.tmux_alive(session) else None),
         Step(f"remain-{name}", "keep its pane after claude exits",
-             shlex.join(["tmux", "set-window-option", "-t", session, "remain-on-exit", "on"]),
+             shlex.join(["tmux", "set-window-option", "-t", f"={session}:", "remain-on-exit", "on"]),
              keep_pane),
         Step(f"record-{name}", f"write the session record (plan {plan.short_name})",
              f"(in the kit) write {records.record_path(cfg, name)}", write_record),

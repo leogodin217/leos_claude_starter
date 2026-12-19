@@ -14,8 +14,14 @@ except (OSError, ValueError):
 S = st["sessions"]
 
 
-def target():
+def target(pane=False):
+    """The session a target names. As in tmux 3.4, an exact pane or window target needs the colon
+    (=name:); =name alone names no pane, and display-message then prints an empty line."""
     t = args[args.index("-t") + 1]
+    if pane:
+        if not (t.startswith("=") and t.endswith(":")):
+            return None
+        return t[1:-1]
     return t[1:] if t.startswith("=") else t
 
 
@@ -48,7 +54,7 @@ if cmd == "new-session":
     save()
     sys.exit(0)
 if cmd == "set-window-option":
-    t = target()
+    t = target(pane=True)
     if t not in S:
         sys.exit(1)
     S[t]["options"][args[-2]] = args[-1]
@@ -63,7 +69,10 @@ if cmd == "kill-session":
     save()
     sys.exit(0)
 if cmd == "display-message":
-    t = target()
+    t = target(pane=True)
+    if t is None:
+        print("")
+        sys.exit(0)
     if t not in S:
         sys.exit(1)
     print(args[-1].replace("#{session_path}", S[t]["path"]).replace("#{session_created}", str(S[t]["created"])))

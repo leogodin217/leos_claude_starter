@@ -192,25 +192,36 @@ def _mark(m: Move, leaf: str) -> str:
 
 
 def _grouped(items: list[tuple[Move, str]]) -> list[str]:
-    """By file; a JSON file's leaves under one parent on one line, with their cause."""
+    """By file, then by cause (named once); a JSON golden's leaves under one parent on one line, and
+    sibling parents with the same leaves on one line: `fork/tables/firings/branches/{trunk, trunk@a}`."""
     lines: list[str] = []
-    by_file: dict[str, list[tuple[Move, str]]] = {}
+    by_file: dict[str, dict[str, list[Move]]] = {}
     for m, cause in items:
-        by_file.setdefault(m.file, []).append((m, cause))
-    for f, ms in by_file.items():
-        whole = [(m, c) for m, c in ms if m.key is None]
-        for m, c in whole:
-            lines.append(f"  {f}: {m.kind}" + (f"   [{c}]" if c else ""))
-        leaves = [(m, c) for m, c in ms if m.key is not None]
-        if not leaves:
-            continue
-        lines.append(f"  {f}")
-        groups: dict[tuple[str, str], list[str]] = {}
-        for m, c in leaves:
-            parent, _, leaf = m.key.rpartition("/")
-            groups.setdefault((parent, c), []).append(_mark(m, leaf))
-        for (parent, c), names in groups.items():
-            lines.append(f"    {parent or '(top)'}: {', '.join(names)}" + (f"   [{c}]" if c else ""))
+        by_file.setdefault(m.file, {}).setdefault(cause, []).append(m)
+    for f, causes in by_file.items():
+        for cause, ms in causes.items():
+            label = f"   [{cause}]" if cause else ""
+            whole = [m for m in ms if m.key is None]
+            if whole:
+                lines.append(f"  {f}: {', '.join(m.kind for m in whole)}{label}")
+            leaves = [m for m in ms if m.key is not None]
+            if not leaves:
+                continue
+            lines.append(f"  {f}{label}")
+            parents: dict[str, list[str]] = {}
+            for m in leaves:
+                parent, _, leaf = m.key.rpartition("/")
+                parents.setdefault(parent, []).append(_mark(m, leaf))
+            siblings: dict[tuple[str, str], list[str]] = {}
+            for parent, names in parents.items():
+                head, _, last = parent.rpartition("/")
+                siblings.setdefault((head if head else "\0" + parent, ", ".join(names)), []).append(last)
+            for (head, names), lasts in siblings.items():
+                if head.startswith("\0") or len(lasts) == 1:
+                    where = head[1:] if head.startswith("\0") else f"{head}/{lasts[0]}"
+                else:
+                    where = f"{head}/{{{', '.join(lasts)}}}"
+                lines.append(f"    {where or '(top)'}: {names}")
     return lines
 
 
