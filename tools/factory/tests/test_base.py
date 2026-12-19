@@ -208,6 +208,22 @@ class StepRunnerTests(Kit):
         p.start()
         self.addCleanup(p.stop)
 
+    def proc(self, key: str, dry_run: bool = False) -> steps.Procedure:
+        """A procedure for commit `key` (padded to look like a sha) with the journal j.json."""
+        p = steps.Procedure("t", dry_run)
+        full = key.ljust(40, "0")
+        if not p.open_journal(self.root / "j.json", full):
+            p.key = full
+        return p
+
+    def test_a_journal_is_found_by_a_prefix_of_its_commit(self):
+        log = []
+        self.proc("k1").run(self.steps(log, fail_at="b"))
+        p = steps.Procedure("t", False)
+        self.assertTrue(p.open_journal(self.root / "j.json", "k100000"))
+        self.assertFalse(p.refused)
+        self.assertEqual(p.key, "k1".ljust(40, "0"))
+
     def steps(self, log: list, fail_at: str | None = None, done: set = frozenset()):
         def run(i):
             def f():
@@ -221,7 +237,7 @@ class StepRunnerTests(Kit):
 
     def test_a_failed_check_refuses_before_any_step(self):
         log = []
-        p = steps.Procedure("t", dry_run=False, journal=self.root / "j.json", key="k1")
+        p = self.proc("k1")
         p.check(True, "fine")
         p.check(False, "broken")
         self.assertEqual(p.run(self.steps(log)), steps.REFUSED)
@@ -230,26 +246,26 @@ class StepRunnerTests(Kit):
 
     def test_a_rerun_resumes_after_the_failed_step(self):
         log, j = [], self.root / "j.json"
-        self.assertEqual(steps.Procedure("t", False, j, "k1").run(self.steps(log, fail_at="b")), steps.REFUSED)
+        self.assertEqual(self.proc("k1").run(self.steps(log, fail_at="b")), steps.REFUSED)
         self.assertEqual(log, ["a"])
-        self.assertEqual(steps.Procedure("t", False, j, "k1").run(self.steps(log)), steps.DONE)
+        self.assertEqual(self.proc("k1").run(self.steps(log)), steps.DONE)
         self.assertEqual(log, ["a", "b", "c"])
 
     def test_a_step_found_done_is_not_run(self):
         log = []
-        self.assertEqual(steps.Procedure("t", False, self.root / "j.json", "k1").run(self.steps(log, done={"b"})), 0)
+        self.assertEqual(self.proc("k1").run(self.steps(log, done={"b"})), 0)
         self.assertEqual(log, ["a", "c"])
 
     def test_a_journal_for_another_key_refuses(self):
         log, j = [], self.root / "j.json"
-        steps.Procedure("t", False, j, "k1").run(self.steps(log, fail_at="b"))
-        p = steps.Procedure("t", False, j, "k2")
+        self.proc("k1").run(self.steps(log, fail_at="b"))
+        p = self.proc("k2")
         self.assertEqual(p.run(self.steps(log)), steps.REFUSED)
         self.assertEqual(log, ["a"])
 
     def test_dry_run_runs_nothing_and_writes_no_journal(self):
         log, j = [], self.root / "j.json"
-        self.assertEqual(steps.Procedure("t", True, j, "k1").run(self.steps(log)), steps.DONE)
+        self.assertEqual(self.proc("k1", dry_run=True).run(self.steps(log)), steps.DONE)
         self.assertEqual(log, [])
         self.assertFalse(j.exists())
 
@@ -260,7 +276,7 @@ class StepRunnerTests(Kit):
             raise steps.Waiting("CI pending")
         s = self.steps(log)
         s[1].run = wait
-        self.assertEqual(steps.Procedure("t", False, j, "k1").run(s), steps.WAITING)
+        self.assertEqual(self.proc("k1").run(s), steps.WAITING)
         self.assertEqual(list(json.loads(j.read_text())["steps"]), ["a"])
 
 

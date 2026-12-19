@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""A fake tmux for the kit's tests: sessions live in $FAKE_TMUX_STATE (JSON); every call is logged to $FAKE_LOG."""
+"""A fake tmux for the kit's tests: sessions live in $FAKE_TMUX_STATE (JSON); every call is logged to $FAKE_LOG.
+$FAKE_TMUX_FAIL names a subcommand that fails."""
 import json, os, sys, time
 
 args = sys.argv[1:]
@@ -23,6 +24,9 @@ def save():
 
 
 cmd = args[0]
+if os.environ.get("FAKE_TMUX_FAIL") == cmd:
+    print(f"fake tmux: failing {cmd} as told", file=sys.stderr)
+    sys.exit(1)
 if cmd == "has-session":
     sys.exit(0 if target() in S else 1)
 if cmd == "new-session":

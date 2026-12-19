@@ -47,8 +47,8 @@ class Step:
 class Procedure:
     title: str
     dry_run: bool
-    journal: Path | None = None   # None: not resumable (launch)
-    key: str = ""                 # the commit the journal is for
+    journal: Path | None = None   # None: not resumable (launch, or until open_journal)
+    key: str = ""                 # the full commit the journal is for
     checks: list[tuple[bool, str]] = field(default_factory=list)
     data: dict = field(default_factory=dict)
     _steps_done: dict = field(default_factory=dict)
@@ -56,15 +56,24 @@ class Procedure:
 
     def __post_init__(self):
         print(f"{self.title}{'  (dry run: nothing is changed)' if self.dry_run else ''}")
-        if self.journal is not None:
-            j = state.read_json(self.journal)
-            if j is not None:
-                ok = j.get("key") == self.key
-                self.check(ok, f"journal {self.journal} is for {self.key[:12]}" if ok else
-                           f"journal {self.journal} is for {str(j.get('key'))[:12]}, not {self.key[:12]}")
-                if ok:
-                    self.data = j.get("data", {})
-                    self._steps_done = j.get("steps", {})
+
+    def open_journal(self, path: Path, sha: str) -> bool:
+        """Read the journal. True when it is for `sha` (a 7+ digit prefix of its key) and has steps done:
+        the procedure is resuming, and its checks passed before its first step. A journal for another
+        commit refuses."""
+        self.journal = path
+        j = state.read_json(path)
+        if j is None:
+            return False
+        key = str(j.get("key", ""))
+        if len(sha) < 7 or not key.startswith(sha):
+            self.check(False, f"journal {path} is for {key[:12]}, not {sha}")
+            return False
+        self.key, self.data, self._steps_done = key, j.get("data", {}), j.get("steps", {})
+        if self._steps_done:
+            print(f"resuming: journal {path} has {len(self._steps_done)} steps done; "
+                  f"the checks passed before the first one")
+        return bool(self._steps_done)
 
     def check(self, ok: bool, text: str) -> bool:
         self.checks.append((ok, text))

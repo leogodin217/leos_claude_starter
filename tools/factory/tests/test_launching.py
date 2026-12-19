@@ -1,0 +1,214 @@
+"""launch and relaunch: every check refuses with nothing changed, the whole relaunch, resuming, dry runs."""
+
+from __future__ import annotations
+
+import json
+import os
+import time
+import unittest
+from unittest import mock
+
+from factory import launching, records
+from factory.tests._kit import FAKES, Kit
+
+
+class LaunchTests(Kit):
+    def setUp(self):
+        super().setUp()
+        self.wt = self.worktree("composite", "sprint1")
+        (self.control / "briefs" / "sprint1.md").write_text("/implement-sprint sprint1\n\nDo the work.\n")
+        p = mock.patch.object(launching.time, "sleep")  # mcp_off's read-back pause
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_launch_starts_the_session_with_brief_identity_plan_and_mcp_list(self):
+        code, out = self.factory("launch", "--plan", "fin", "tst-a", str(self.wt), "briefs/sprint1.md")
+        self.assertEqual(code, 0, out)
+        s = self.tmux_state()["claude-tst-a"]
+        self.assertEqual(s["env"], {"FACTORY_ROLE": "worker", "FACTORY_PLAN": "fin"})
+        self.assertEqual(s["path"], str(self.wt))
+        self.assertEqual(s["options"], {"remain-on-exit": "on"})
+        claude, *rest = s["cmd"]
+        self.assertEqual(claude, str(FAKES / "claude"))
+        self.assertEqual(rest[:4], ["--model", "m", "--system-prompt-file",
+                                    str(self.repos["composite"] / ".claude/prompt.md")])
+        self.assertEqual(rest[4], "/implement-sprint sprint1\n\nDo the work.\n\nYour session name is tst-a, for plan fin. "
+                         f"Keep {self.control}/status/tst-a.md current as RULES.md says.\n")
+        mcp = json.loads(self.claude_json.read_text())["projects"][str(self.wt.resolve())]
+        self.assertEqual(mcp["disabledMcpServers"], ["mail", "docs"])
+        rec = records.load(self.cfg, "tst-a")
+        self.assertEqual((rec.plan, rec.repo, rec.branch, rec.worktree, rec.origin, rec.continuation, rec.brief),
+                         ("fin", "composite", "sprint1", str(self.wt), "launch", None,
+                          str(self.control / "briefs" / "sprint1.md")))
+
+    def test_a_repo_without_an_mcp_list_warns_and_launches(self):
+        self.claude_json.write_text(json.dumps({"projects": {}}))
+        code, out = self.factory("launch", "tst-a", str(self.wt), "briefs/sprint1.md")
+        self.assertEqual(code, 0, out)
+        self.assertIn("WARNING: MCP servers stay on", out)
+        self.assertIn("claude-tst-a", self.tmux_state())
+
+    def test_dry_run_prints_the_tmux_line_and_changes_nothing(self):
+        before = self.snapshot_files()
+        code, out = self.factory("launch", "tst-a", str(self.wt), "briefs/sprint1.md", "--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertIn("tmux new-session -d -s claude-tst-a -e FACTORY_ROLE=worker -e FACTORY_PLAN=fin", out)
+        self.assertEqual(self.snapshot_files(), before)
+        self.assertEqual(self.changing_calls(), [])
+
+    def assert_refused(self, words: str, *argv: str):
+        before = self.snapshot_files()
+        code, out = self.factory("launch", *argv)
+        self.assertEqual(code, 1, out)
+        self.assertIn(words, out)
+        self.assertIn("REFUSED", out)
+        self.assertEqual(self.snapshot_files(), before)
+        self.assertEqual(self.changing_calls(), [])
+
+    def test_each_check_refuses_with_nothing_changed(self):
+        brief = "briefs/sprint1.md"
+        self.assert_refused("no single controlled plan matches 'nope'", "--plan", "nope", "tst-a", str(self.wt), brief)
+        self.assert_refused("belongs to no configured repo", "tst-a", str(self.root), brief)
+        self.assert_refused("base brief", "tst-a", str(self.wt), "briefs/missing.md")
+        self.add_tmux("claude-tst-a", self.wt)
+        self.assert_refused("tmux session claude-tst-a exists", "tst-a", str(self.wt), brief)
+        records.save(self.cfg, records.Record("tst-b", "fin", "composite", str(self.wt), "sprint1", "/b", None,
+                                              "claude-tst-b", 1.0, "launch"))
+        self.assert_refused("session record tst-b: live", "tst-b", str(self.wt), brief)
+        (self.repos["composite"] / ".claude/prompt.md").unlink()
+        self.assert_refused("system prompt", "tst-c", str(self.wt), brief)
+
+    def test_no_launch_section_refuses(self):
+        self.cfg_path.write_text(self.cfg_path.read_text().replace('[launch]\ncommand = ["claude", "--model", "m"]\n', ""))
+        self.assert_refused("[launch] is not configured", "tst-a", str(self.wt), "briefs/sprint1.md")
+
+
+class NextNameTests(unittest.TestCase):
+    def test_the_last_letter_or_number_moves_on(self):
+        self.assertEqual(launching.next_name("dates-a"), "dates-b")
+        self.assertEqual(launching.next_name("scripts-9"), "scripts-10")
+        self.assertIsNone(launching.next_name("dates-z"))
+        self.assertIsNone(launching.next_name("dates-"))
+
+
+class RelaunchTests(Kit):
+    def setUp(self):
+        super().setUp()
+        p = mock.patch.object(launching.time, "sleep")
+        p.start()
+        self.addCleanup(p.stop)
+        self.wt = self.worktree("composite", "sprint1")
+        self.sha = self.commit(self.wt, {"code.py": "x = 1\n"})
+        (self.control / "briefs" / "sprint1.md").write_text("Base brief.\n")
+        self.status = self.control / "status" / "tst-a.md"
+        self.status.write_text("session: tst-a   updated: 2026-12-19 09:00\nphase: 3\nwaiting on: control\n"
+                               "ask: none\n")
+        self.add_tmux("claude-tst-a", self.wt, created=int(time.time()) - 3600)
+        self.handoff = self.handoffs / "sprint1" / "HANDOFF.md"
+        self.handoff.parent.mkdir()
+        self.handoff.write_text(f"# Handoff\n\nPhases 1-3 done at {self.sha[:9]}.\n")
+        self.write_report(self.wt, f"Control session: HANDOFF READY {self.sha[:9]}")
+
+    def relaunch(self, *extra: str) -> tuple[int, str]:
+        return self.factory("relaunch", "tst-a", self.sha[:9], *extra)
+
+    def test_the_whole_relaunch(self):
+        code, out = self.relaunch("--note", "Mind the gate.")
+        self.assertEqual(code, 0, out)
+        origin_sha = self.git(self.origin("composite"), "rev-parse", "refs/heads/sprint1")
+        self.assertEqual(origin_sha, self.sha)
+        tm = self.tmux_state()
+        self.assertNotIn("claude-tst-a", tm)
+        self.assertTrue(records.is_closed(self.status))
+        cont = self.control / "briefs" / "tst-b.md"
+        text = cont.read_text()
+        self.assertIn(f"Session tst-a stopped at HANDOFF READY {self.sha[:9]} (commit {self.sha})", text)
+        self.assertIn(f"Start with {self.handoff}. Wherever the brief above says", text)
+        self.assertIn("- Mind the gate.", text)
+        new = tm["claude-tst-b"]
+        self.assertEqual((new["path"], new["env"]["FACTORY_PLAN"]), (str(self.wt), "fin"))
+        self.assertTrue(new["cmd"][-1].startswith("Base brief.\n\n## Continuation"))
+        self.assertTrue(new["cmd"][-1].endswith("Your session name is tst-b, for plan fin. "
+                                                f"Keep {self.control}/status/tst-b.md current as RULES.md says.\n"))
+        old, nxt = records.load(self.cfg, "tst-a"), records.load(self.cfg, "tst-b")
+        self.assertEqual(old.origin, "derived")
+        self.assertIsNotNone(old.ended)
+        self.assertEqual((nxt.continuation, nxt.brief, nxt.origin), (str(cont), old.brief, "launch"))
+        last = (self.control / "DECISIONS.md").read_text().splitlines()[-1]
+        self.assertIn(f"tst-a HANDOFF READY at {self.sha[:9]} (pushed as a backup); tst-b launched in {self.wt}", last)
+
+    def test_dry_run_changes_nothing(self):
+        before = self.snapshot_files()
+        code, out = self.relaunch("--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"git -C {self.wt} push origin {self.sha}:refs/heads/sprint1", out)
+        self.assertIn("tmux kill-session -t =claude-tst-a", out)
+        self.assertEqual(self.snapshot_files(), before)
+        self.assertEqual(self.changing_calls(), [])
+
+    def assert_refused(self, words: str, *extra: str, sha: str | None = None):
+        before = self.snapshot_files()
+        code, out = self.factory("relaunch", "tst-a", sha or self.sha[:9], *extra)
+        self.assertEqual(code, 1, out)
+        self.assertIn(words, out)
+        self.assertIn("REFUSED", out)
+        self.assertEqual(self.snapshot_files(), before)
+        self.assertEqual(self.changing_calls(), [])
+
+    def test_each_check_refuses_with_nothing_changed(self):
+        with mock.patch.dict(os.environ, {"FACTORY_ROLE": "worker"}):
+            self.assert_refused("a worker session may not relaunch")
+        self.assert_refused("not 0000000", sha="0000000")
+        (self.wt / "stray.txt").write_text("x")
+        self.assert_refused("worktree is not clean")
+        (self.wt / "stray.txt").unlink()
+        self.write_report(self.wt, "Control session: BATCH DONE")
+        self.assert_refused("does not say HANDOFF READY")
+        self.write_report(self.wt, f"Control session: HANDOFF READY {self.sha[:9]}")
+        self.handoff.write_text("# Handoff\n\nno commit named\n")
+        self.assert_refused("names no prefix of")
+        self.handoff.write_text(f"at {self.sha[:9]}\n")
+        os.utime(self.handoff, (1, 1))
+        self.assert_refused("is older than the session")
+        self.handoff.write_text(f"at {self.sha[:9]}\n")
+        self.add_tmux("claude-tst-b", self.wt)
+        self.assert_refused("tmux session claude-tst-b exists")
+        st = self.tmux_state()
+        del st["claude-tst-b"]
+        st["claude-tst-a"]["env"] = {}
+        (self.root / "tmux.json").write_text(json.dumps({"sessions": st}))
+        # a session that is not control's has no derived record either
+        self.assert_refused("is not control's")
+
+    def test_the_base_brief_must_exist(self):
+        (self.control / "briefs" / "sprint1.md").unlink()
+        self.assert_refused("base brief")
+
+    def test_a_failed_step_resumes_on_rerun_past_checks_its_own_steps_undid(self):
+        with mock.patch.dict(os.environ, {"FAKE_TMUX_FAIL": "new-session"}):
+            code, out = self.relaunch()
+        self.assertEqual(code, 1, out)
+        self.assertIn("FAILED", out)
+        self.assertNotIn("claude-tst-a", self.tmux_state())  # stopped before the failure
+        code, out = self.relaunch()
+        self.assertEqual(code, 0, out)
+        self.assertIn("resuming", out)
+        self.assertIn("claude-tst-b", self.tmux_state())
+        kills = [c for c in self.calls("tmux") if c[1] == "kill-session"]
+        self.assertEqual(len(kills), 1, "the old session was stopped once")
+        lines = [l for l in (self.control / "DECISIONS.md").read_text().splitlines() if "HANDOFF READY" in l]
+        self.assertEqual(len(lines), 1)
+
+    def test_a_journal_for_another_commit_refuses(self):
+        with mock.patch.dict(os.environ, {"FAKE_TMUX_FAIL": "new-session"}):
+            self.relaunch()
+        other = self.commit(self.wt, {"more.py": "y = 2\n"})
+        self.write_report(self.wt, f"Control session: HANDOFF READY {other[:9]}")
+        self.handoff.write_text(f"at {other[:9]}\n")
+        code, out = self.factory("relaunch", "tst-a", other[:9])
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"is for {self.sha[:12]}, not {other[:9]}", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

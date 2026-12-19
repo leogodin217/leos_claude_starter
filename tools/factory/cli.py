@@ -16,6 +16,8 @@
 Control's procedures (each takes --dry-run; a session's plan comes from its record):
   record        append a ruling to the plan's DECISIONS.md; set Items rows' status
   report        a session's last "Control session:" text (read only)
+  launch        start a worker session in tmux: base brief + identity line, the plan recorded
+  relaunch      at HANDOFF READY <sha>: push as a backup, stop, close, launch the next session
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import config, plans, procedures, signals, state, timing
+from . import config, launching, plans, procedures, records, report, signals, state, timing
 
 
 def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = True) -> dict:
@@ -358,8 +360,6 @@ def cmd_signals(cfg, args) -> int:
 
 
 def cmd_report(cfg, args) -> int:
-    from . import records, report
-
     try:
         res = records.resolve(cfg, args.name)
     except records.SessionError as exc:
@@ -461,6 +461,22 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("report", help="a session's last \"Control session:\" text")
     p.add_argument("name")
     p.set_defaults(fn=cmd_report)
+
+    p = sub.add_parser("launch", help="start a worker session for a plan in a worktree")
+    p.add_argument("name")
+    p.add_argument("worktree")
+    p.add_argument("brief", help="the sprint's base brief; a relative path is relative to the plan's control folder")
+    p.add_argument("--plan", help="short name, slug or unique slug prefix (needed when several plans are controlled)")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=lambda c, a: launching.launch(c, a.plan, a.name, a.worktree, a.brief, a.dry_run))
+
+    p = sub.add_parser("relaunch", help="at HANDOFF READY <sha>: the next session continues in the same worktree")
+    p.add_argument("name")
+    p.add_argument("sha")
+    p.add_argument("--name", dest="new_name", help="the next session's name (default: the last letter or number moved on)")
+    p.add_argument("--note", action="append", default=[], help="a line for the next session's continuation")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=lambda c, a: launching.relaunch(c, a.name, a.sha, a.new_name, a.note, a.dry_run))
 
     p = sub.add_parser("ui")
     p.add_argument("--host", default="127.0.0.1")

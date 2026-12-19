@@ -17,7 +17,7 @@ import textwrap
 from pathlib import Path
 from unittest import mock
 
-from factory import cli, config, report
+from factory import cli, config, launching, report
 from factory.tests._support import Project
 
 FAKES = Path(__file__).resolve().parent / "fakes"
@@ -121,7 +121,7 @@ class Kit(Project):
 
     def patched_paths(self) -> list[tuple]:
         """Machine paths the kit reads, pointed into the temp dir."""
-        return [(report, "CLAUDE_PROJECTS", self.projects)]
+        return [(report, "CLAUDE_PROJECTS", self.projects), (launching, "CLAUDE_JSON", self.claude_json)]
 
     # ------------------------------------------------------------ repos
 
