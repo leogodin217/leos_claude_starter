@@ -55,7 +55,7 @@ class Landing(Kit):
         main = self.repos[self.repo]
         origin_main = self.git(self.origin(self.repo), "rev-parse", "refs/heads/main")
         self.assertEqual(self.git(main, "rev-parse", "HEAD"), origin_main)
-        self.assertIn(self.sha, self.git(self.origin(self.repo), "rev-list", "--parents", "-n", "1", "main"))
+        self.git(self.origin(self.repo), "merge-base", "--is-ancestor", self.sha, "main")  # raises if not merged
         self.assertNotIn(f"claude-{self.name}", self.tmux_state())
         self.assertTrue(records.is_closed(self.status))
         self.assertFalse(self.wt.exists())
@@ -67,7 +67,9 @@ class LocalGatesTests(Landing):
     def setUp(self):
         super().setUp()
         self.prepare("composite", "sprint1", "tst-a",
-                     {"tests/goldens/worlds/a.json": golden(w__tables__firings__rows=8)},
+                     {"tests/goldens/worlds/a.json": golden(w__tables__firings__rows=8),
+                      "docs/sprints/sprint1/spec.md": "spec\n", "docs/sprints/sprint1/phases/p1.md": "p1\n",
+                      "docs/sprints/other/spec.md": "another sprint's spec\n"},
                      'repo = "composite"\n[[move]]\ncause = "settle"\npaths = ["tests/goldens/worlds/a.json"]\n')
 
     def test_the_whole_landing_on_local_gates(self):
@@ -89,6 +91,44 @@ class LocalGatesTests(Landing):
         self.assertIn("left to control:", out)
         self.assertIn("    Findings: one small finding fixed.", out)
         self.assertIn("factory record --plan fin --item A1 --status done", out)
+
+    def remove(self, *paths: str, also: dict[str, str] | None = None) -> str:
+        self.git(self.wt, "rm", "-q", "-r", *paths)
+        return self.commit(self.wt, also or {}, "remove the sprint folder")
+
+    def test_a_descendant_that_only_removes_the_sprint_folder_lands(self):
+        self.gate_run()
+        r1 = self.remove("docs/sprints/sprint1/phases")
+        r2 = self.remove("docs/sprints/sprint1")
+        code, out = self.land()
+        self.assertIn(f"check  ok    tip {r2[:9]} is {self.sha[:9]} plus only the removal of docs/sprints/sprint1/: "
+                      f"{r1[:9]}, {r2[:9]}", out)
+        self.assert_landed(code, out)
+        self.assertIn(r2, self.git(self.origin("composite"), "rev-list", "--parents", "-n", "1", "main"))
+        merge = next(c for c in self.calls("gh") if c[2] == "merge")
+        self.assertEqual(merge[-1], r2, "the merge is pinned to the landed tip")
+        line = self.decisions()[-1]
+        self.assertIn(f"local gates (make test at {self.sha[:9]}:", line)
+        self.assertIn(f"; landed {r2[:9]}: {self.sha[:9]} plus only the removal of docs/sprints/sprint1/ "
+                      f"({r1[:9]}, {r2[:9]})", line)
+
+    def test_a_removal_with_any_other_change_refuses(self):
+        self.gate_run()
+        self.remove("docs/sprints/sprint1", also={"README": "changed\n"})
+        self.assert_refused("adds or changes README")
+
+    def test_a_change_after_the_removal_refuses(self):
+        self.gate_run()
+        self.remove("docs/sprints/sprint1")
+        self.commit(self.wt, {"docs/sprints/sprint1/late.md": "x\n"})
+        self.assert_refused("adds or changes docs/sprints/sprint1/late.md")
+
+    def test_removing_another_sprints_folder_refuses(self):
+        self.gate_run()
+        self.remove("docs/sprints/other")
+        self.assert_refused(f"nor {self.sha[:9]} plus only the removal of docs/sprints/sprint1/ "
+                            "(")
+        self.assertIn("deletes docs/sprints/other/spec.md", self.land()[1])
 
     def test_dry_run_changes_nothing_and_says_what_is_left(self):
         self.gate_run()

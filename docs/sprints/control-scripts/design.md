@@ -223,6 +223,15 @@ file level, a moved `cases` table in nhs.json would pass under the cause "firing
     2026-12-19 18:40)".
   - Without one it refuses, unless `--override "<reason>"`; the line then says "<series> overridden: <reason>".
   - The log is read as it stands (orphans are not folded), so a dry run writes nothing.
+- **Amendment (control, 2026-12-19, second): the sprint folder's removal after acceptance.** The session removes
+  `docs/sprints/<sprint>/` at ACCEPT, after its report and its `make test`. `land <name> <sha>` therefore also
+  accepts a tip that descends from `<sha>` when every commit between them has one parent and only DELETES files under
+  `docs/sprints/<branch>/`. The report check and the local gate stay on `<sha>`; the push and
+  `--match-head-commit` take the tip. The check prints those commits, and the DECISIONS line ends with "landed
+  <tip>: <sha> plus only the removal of docs/sprints/<branch>/ (<commits>)". Any other change (a file added or
+  changed anywhere, another sprint's folder removed, a merge) refuses as before. Not chosen: the session removing
+  the folder before its final gate, because control reads the spec at acceptance and the shared implement-sprint
+  skill would change mid-sprint.
 
 ### D9. Per-repo settings: a new top-level `[[repos]]` in factory.toml
 

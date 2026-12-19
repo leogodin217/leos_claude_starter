@@ -200,19 +200,60 @@ def continuation_text(name: str, sha: str, branch: str, handoff: Path, notes: li
     return "\n".join(lines) + "\n"
 
 
-def tip_checks(p: Procedure, wt: Path, sha: str) -> str | None:
-    """The full sha when `sha` (7 to 40 hex digits) names the worktree's tip and the worktree is clean."""
+def removal_only(wt: Path, base: str, tip: str, folder: str) -> tuple[list[str], str]:
+    """The commits base..tip when `base` is an ancestor of `tip` and each of them, with one parent, only
+    deletes files under `folder` (the sprint folder's removal at ACCEPT); else ([], why not)."""
+    if records.git(wt, "merge-base", "--is-ancestor", base, tip).returncode != 0:
+        return [], f"{tip[:9]} does not descend from {base[:9]}"
+    out = records.git_out(wt, "rev-list", "--reverse", "--parents", f"{base}..{tip}")
+    if out is None:
+        return [], f"git rev-list {base[:9]}..{tip[:9]} failed"
+    commits = []
+    for line in out.splitlines():
+        c, *parents = line.split()
+        if len(parents) != 1:
+            return [], f"{c[:9]} is a merge"
+        changes = records.git_out(wt, "diff-tree", "-r", "--no-commit-id", "--name-status", "--no-renames", c)
+        if changes is None:
+            return [], f"git diff-tree {c[:9]} failed"
+        if not changes.strip():
+            return [], f"{c[:9]} changes no file"
+        for change in changes.splitlines():
+            status, _, path = change.partition("\t")
+            if status != "D" or not path.startswith(folder):
+                return [], f"{c[:9]} {'deletes' if status == 'D' else 'adds or changes'} {path}"
+        commits.append(c)
+    return commits, ""
+
+
+def tip_checks(p: Procedure, wt: Path, sha: str, removal_of: str | None = None) -> str | None:
+    """The full sha when `sha` (7 to 40 hex digits) names the worktree's tip and the worktree is clean.
+
+    With `removal_of` (a folder; land only, control 2026-12-19): the tip may also descend from `sha` by
+    commits that only delete files under that folder; then p.data["tip"] is the tip and
+    p.data["removals"] those commits."""
     if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
         p.check(False, f"{sha!r} is not a commit's sha (7 to 40 hex digits): control names the commit it accepts")
         return None
     full = records.git_out(wt, "rev-parse", "--verify", "--quiet", f"{sha}^{{commit}}")
     tip = records.git_out(wt, "rev-parse", "HEAD")
-    p.check(full is not None and full == tip, f"tip is {sha}" if full and full == tip else
-            f"tip is {(tip or '?')[:12]}, not {sha}")
+    ok = full is not None and full == tip
+    if ok:
+        p.check(True, f"tip is {sha}")
+    elif full and tip and removal_of:
+        removals, why = removal_only(wt, full, tip, removal_of)
+        ok = bool(removals)
+        p.check(ok, f"tip {tip[:9]} is {sha} plus only the removal of {removal_of}: "
+                f"{', '.join(c[:9] for c in removals)}" if ok else
+                f"tip is {tip[:9]}, not {sha}, nor {sha} plus only the removal of {removal_of} ({why})")
+        if ok:
+            p.data.update(tip=tip, removals=removals)
+    else:
+        p.check(False, f"tip is {(tip or '?')[:12]}, not {sha}")
     dirty = records.git_out(wt, "status", "--porcelain")
     p.check(dirty == "", "worktree is clean" if dirty == "" else
             f"worktree is not clean ({len((dirty or '?').splitlines())} paths changed or untracked)")
-    return full if full and full == tip else None
+    return full if ok else None
 
 
 def report_check(p: Procedure, cfg: Config, name: str, wt: Path, verdict: str, sha: str) -> report.Report | None:

@@ -83,7 +83,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
     if not resuming:
         p.check(True, f"session {name}: plan {plan.short_name}, {repo.name} (ci {repo.ci}), branch {rec.branch}, "
                 f"worktree {wt}" + (" (record derived from tmux; saved before the first step)" if res.derived else ""))
-        p.key = tip_checks(p, wt, sha) or sha
+        p.key = tip_checks(p, wt, sha, removal_of=f"docs/sprints/{rec.branch}/") or sha
         rep = report_check(p, cfg, name, wt, "READY FOR ACCEPT", p.key)
         overridden = []
         g = goldens.check(res)
@@ -123,6 +123,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
     if res.derived:
         p.before_first_step = lambda: records.save(cfg, rec)
     key, branch, data = p.key, rec.branch, p.data
+    landing = data.get("tip", key)  # the accepted sha, or its descendant that only removes the sprint folder
 
     # ------------------------------------------------------------ steps
 
@@ -131,7 +132,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
     def find_pr():
         prs = _gh_json(["pr", "list", "--head", branch, "--state", "all", "--json", "number,state,headRefOid"], main)
         for pr in prs:
-            if pr["state"] == "OPEN" or (pr["state"] == "MERGED" and pr["headRefOid"] == key):
+            if pr["state"] == "OPEN" or (pr["state"] == "MERGED" and pr["headRefOid"] == landing):
                 data["pr"] = pr["number"]
                 return f"PR #{pr['number']} ({pr['state'].lower()}) for {branch}"
         return None
@@ -175,7 +176,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
         return f"PR #{data['pr']} is merged ({(data['merge_commit'] or '?')[:9]})"
 
     def merge():
-        sh(["gh", "pr", "merge", str(data["pr"]), "--merge", "--match-head-commit", key], cwd=main)
+        sh(["gh", "pr", "merge", str(data["pr"]), "--merge", "--match-head-commit", landing], cwd=main)
         if not merged():
             raise Failed(f"gh pr merge {data['pr']} ran, but the PR is not merged")
         return f"merged ({data['merge_commit'][:9]})"
@@ -208,12 +209,15 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
                else f"local gates ({'; '.join(data.get('gates') or []) or 'none configured'})")
         text = (f"{repo.name.upper()} PR #{data.get('pr', '<n>')} ({branch}, session {name}) MERGED on {how}; "
                 f"main {(data.get('main') or '<sha>')[:9]}")
+        if data.get("removals"):
+            text += (f"; landed {landing[:9]}: {key[:9]} plus only the removal of docs/sprints/{branch}/ "
+                     f"({', '.join(c[:9] for c in data['removals'])})")
         if data.get("overridden"):
             text += f"; {' and '.join(data['overridden'])} overridden: {data['reason']}"
         return text
 
     steps = [
-        push_step(wt, branch, key, f"push {branch} to origin"),
+        push_step(wt, branch, landing, f"push {branch} to origin"),
         Step("pr", "open the PR (an open one for the branch is reused); the report is its body",
              f"{shlex.join(create)}  < the report's text", open_pr, find_pr),
     ]
@@ -223,7 +227,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
                           wait_ci))
     steps += [
         Step("merge", "merge" + (" on the local gates" if repo.ci == "local" else ""),
-             lambda d: f"gh pr merge {d.get('pr', '<n>')} --merge --match-head-commit {key}", merge, merged),
+             lambda d: f"gh pr merge {d.get('pr', '<n>')} --merge --match-head-commit {landing}", merge, merged),
         Step("pull", "bring the main checkout up to the merge", shlex.join(pull_cmd), pull, pulled),
         stop_step(session),
         close_step(cfg, res),
