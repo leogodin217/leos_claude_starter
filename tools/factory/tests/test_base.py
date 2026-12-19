@@ -245,7 +245,7 @@ class StepRunnerTests(Kit):
         self.assertFalse((self.root / "j.json").exists())
 
     def test_a_rerun_resumes_after_the_failed_step(self):
-        log, j = [], self.root / "j.json"
+        log = []
         self.assertEqual(self.proc("k1").run(self.steps(log, fail_at="b")), steps.REFUSED)
         self.assertEqual(log, ["a"])
         self.assertEqual(self.proc("k1").run(self.steps(log)), steps.DONE)
@@ -257,7 +257,7 @@ class StepRunnerTests(Kit):
         self.assertEqual(log, ["a", "c"])
 
     def test_a_journal_for_another_key_refuses(self):
-        log, j = [], self.root / "j.json"
+        log = []
         self.proc("k1").run(self.steps(log, fail_at="b"))
         p = self.proc("k2")
         self.assertEqual(p.run(self.steps(log)), steps.REFUSED)

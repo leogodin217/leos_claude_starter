@@ -18,6 +18,7 @@ Control's procedures (each takes --dry-run; a session's plan comes from its reco
   report        a session's last "Control session:" text (read only)
   launch        start a worker session in tmux: base brief + identity line, the plan recorded
   relaunch      at HANDOFF READY <sha>: push as a backup, stop, close, launch the next session
+  check-goldens a session's golden moves judged against the sprint's allowed file (read only)
 """
 
 from __future__ import annotations
@@ -30,7 +31,7 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import config, launching, plans, procedures, records, report, signals, state, timing
+from . import config, goldens, launching, plans, procedures, records, report, signals, state, timing
 
 
 def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = True) -> dict:
@@ -373,6 +374,17 @@ def cmd_report(cfg, args) -> int:
     return 0
 
 
+def cmd_check_goldens(cfg, args) -> int:
+    try:
+        res = records.resolve(cfg, args.name)
+    except records.SessionError as exc:
+        print(f"check-goldens: {exc}", file=sys.stderr)
+        return 2
+    result = goldens.check(res, Path(args.allowed).expanduser() if args.allowed else None)
+    print("\n".join(result.lines))
+    return result.code
+
+
 def cmd_ui(cfg, args) -> int:
     from .server import serve
 
@@ -477,6 +489,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--note", action="append", default=[], help="a line for the next session's continuation")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=lambda c, a: launching.relaunch(c, a.name, a.sha, a.new_name, a.note, a.dry_run))
+
+    p = sub.add_parser("check-goldens", help="a session's golden moves against its sprint's allowed moves")
+    p.add_argument("name")
+    p.add_argument("--allowed", help="the allowed file (default: <plan control>/allowed/<branch>.toml)")
+    p.set_defaults(fn=cmd_check_goldens)
 
     p = sub.add_parser("ui")
     p.add_argument("--host", default="127.0.0.1")
