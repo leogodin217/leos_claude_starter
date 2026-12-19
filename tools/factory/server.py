@@ -4,7 +4,7 @@ GET  /            the page (ui.html)
 GET  /api/state   the snapshot as JSON
 POST /api/answer  {"id": ..., "answer": ...} -> writes the answer to disk for control's inbox
 
-It holds no state of its own; every request reads the files again.
+It holds no state of its own; every request reads the files again (the plans too: `Config.fresh`).
 """
 
 from __future__ import annotations
@@ -40,7 +40,7 @@ def make_handler(cfg: config.Config):
             if self.path in ("/", "/index.html"):
                 self._send(200, PAGE.read_bytes(), "text/html; charset=utf-8")
             elif self.path.startswith("/api/state"):
-                self._json(200, snapshot(cfg, all_sessions="all=1" in self.path))
+                self._json(200, snapshot(cfg.fresh(), all_sessions="all=1" in self.path))
             else:
                 self._send(404, b"not found", "text/plain")
 
@@ -60,11 +60,12 @@ def make_handler(cfg: config.Config):
                 return self._json(400, {"error": "need id and answer"})
             if not text:
                 return self._json(400, {"error": "empty answer"})
-            asks = state.open_asks(cfg, state.sessions(cfg, screens=False))
+            view = cfg.fresh()
+            asks = state.open_asks(view, state.sessions(view, screens=False))
             match = [a for a in asks if a["id"] == ask_id]
             if not match:
                 return self._json(404, {"error": "no open ask with that id"})
-            self._json(200, state.write_answer(cfg, match[0], text))
+            self._json(200, state.write_answer(view, match[0], text))
 
     return Handler
 

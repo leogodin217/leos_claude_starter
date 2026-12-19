@@ -83,7 +83,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `inbox [--mark-seen] [--plan P]` | Owner answers control has not picked up; `--plan`: only that plan's (an answer is stamped with its ask's plan; older answers without one show only unfiltered) |
 | `ask --session S --question Q [--option O]... [--recommendation R] [--impact I] [--plan P]` | Raise a structured decision; the same question twice is one ask. Its plan is the session's (`--plan` for a session the kit does not know; another plan than the session's refuses) |
 | `answer [--plan P] <id> "<text>"` | Answer from the command line |
-| `ui [--port 8765]` | The status page on localhost: progress, sessions, decisions needed (with an answer box), the last night and its signals, decisions and milestones |
+| `ui [--port 8765]` | The status page on localhost (below): a section per controlled plan, then the fleet's shared parts |
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
 | `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (repo + command) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct` |
 | `nightly run [--scheduled] [--only repo[:check]]` | One night (see below). `--scheduled` (the timer) applies the window and once-a-night rules |
@@ -164,6 +164,26 @@ goldens = []                    # [[repos.goldens]] glob + format ("json" | "fil
 The starter's own land gate is the kit suite, run through the gate with a series name so the timing log records it
 at the commit: `cd tools && GATE_SERIES="factory kit" <gate> python3 -m unittest discover -s factory/tests -t .`
 (about a minute, one slot).
+
+## The status page
+
+`factory ui` serves the page and `/api/state`, the snapshot `factory status --json` prints. Every request reads the
+files again, the plan notes included (`Config.fresh`), so a plan's new Items or a newly controlled plan show without a
+restart; the page writes nothing but the owner's answers.
+
+- **A section per controlled plan**, at the top: the short name, title and progress (items done), control's liveness
+  and the plan's live watchers ("no watcher: an answer waits until control wakes" when none); the plan note's Status
+  paragraph; its Items (doing, ready by depends-on, counts, one chip each); the decisions waiting on the owner, each
+  with an answer box; its sessions as `orient` lists them (state, phase, doing, waiting on, branch, the first line of
+  the last report and its age), and its finished ones of the last two days; its last 20 DECISIONS lines.
+- **Shared below**: problems (red banner), the machine (full use or quiet), the nightly and its signals, timing drift
+  (series of the timing log past `nightly.drift_pct` of their median, by at least the nightly's floors), plans without control ("Other plans", shown as
+  before), the sessions and asks of no controlled plan, and every decision and milestone with a filter.
+
+An answer typed in any box is stamped with its ask's plan and reaches that plan's control (`inbox --plan P`,
+`orient --plan P`, and `watch --plan P` wakes on it). The server reads `ui.html` at every request but runs the Python
+it started with: after an update of the kit, restart it (stop it by its PID, run `factory ui` again), or a new page
+meets an old snapshot.
 
 ## Installing the hooks
 

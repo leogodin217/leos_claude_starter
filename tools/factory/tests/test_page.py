@@ -1,0 +1,238 @@
+"""The status page per plan (design control-scripts §3, slice 3): the snapshot's section for each controlled plan,
+answers posted for one plan reaching only that plan's control, and the page rendered from a served snapshot.
+
+Fixtures: two controlled plans (fin, oth) and one plain plan; a running session, a structured or status-line ask
+and an answer for each controlled plan; control of fin with a watcher; a session of no plan."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import threading
+import urllib.error
+import urllib.request
+import unittest
+from http.server import ThreadingHTTPServer
+
+from factory import state, timing
+from factory.server import make_handler
+from factory.tests._kit import PLAN, Kit
+
+PLAIN = """\
+---
+type: plan
+status: active
+updated: 2026-12-18
+---
+# A plain plan
+
+## 1. First part
+- [x] one
+- [ ] two
+"""
+
+HARNESS = r"""
+// The page's own script, run against the served snapshot with just enough of a DOM: every element the script
+// looks up by id exists, and what it writes into innerHTML/textContent is what the test reads back.
+const fs = require("fs");
+const [script, snapPath, outPath] = process.argv.slice(2);
+const snap = JSON.parse(fs.readFileSync(snapPath, "utf8"));
+const els = {};
+const el = id => els[id] || (els[id] = {id, innerHTML: "", textContent: "", hidden: false, className: "",
+  value: "", style: {}, addEventListener() {}, contains: () => false});
+globalThis.document = {getElementById: el, querySelector: () => null, addEventListener() {}, activeElement: null,
+                       title: ""};
+globalThis.fetch = async () => ({ok: true, json: async () => snap});
+globalThis.setInterval = () => 0;
+new Function(fs.readFileSync(script, "utf8"))();
+setTimeout(() => {
+  const out = {};
+  for (const [id, e] of Object.entries(els)) out[id] = {html: e.innerHTML, text: e.textContent, hidden: e.hidden,
+                                                        cls: e.className};
+  out.title = document.title;
+  fs.writeFileSync(outPath, JSON.stringify(out));
+}, 50);
+"""
+
+
+class PageTests(Kit):
+    def setUp(self):
+        super().setUp()
+        r = self.root
+        # plan fin (the Kit's): a running worker with a report and a structured ask, a closed one, control, a watcher
+        self.wt = self.worktree("composite", "sprint1")
+        self.add_tmux("claude-tst-a", self.wt, env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "fin"})
+        (self.control / "status" / "tst-a.md").write_text(
+            "session: tst-a\nphase: 2 (build)\ndoing: the parser\nwaiting on: tests (kit)\nask: none\n")
+        self.write_report(self.wt, "Phase 1 done.\nControl session: HANDOFF READY abc1234\nmore lines")
+        (self.control / "status" / "tst-old.md").write_text("session: tst-old\nphase: done (accepted)\n")
+        me = {"pid": os.getpid(), "pid_started": state._stat(os.getpid())[20]}
+        state.write_json(self.cfg.beats_dir / "control-fin.json",
+                         {**me, "role": "control", "plan": "fin", "state": "idle", "at": 1.0})
+        state.write_json(self.cfg.watchers_dir / "w.json", {**me, "plan": "fin", "since": 0})
+        with (self.control / "DECISIONS.md").open("a") as f:
+            for n in range(25):
+                f.write(f"- 2026-12-19 10:{n:02d} fin ruling {n}\n")
+        self.assertEqual(self.factory("ask", "--session", "tst-a", "--question", "Merge now?", "--option", "yes",
+                                      "--option", "no")[0], 0)
+        # plan oth: its own folder, a running worker whose status carries an ask, no watcher
+        self.other = r / "control-o"
+        for d in ("status", "briefs", "allowed"):
+            (self.other / d).mkdir(parents=True)
+        (self.other / "STATE.md").write_text("# State\n")
+        (self.other / "DECISIONS.md").write_text("- 2026-12-18 09:00 oth ruling\n")
+        (r / "plans" / "o.md").write_text(
+            PLAN.format(control=self.other, handoffs=self.handoffs).replace("short-name: fin", "short-name: oth")
+            .replace("# A plan", "# The other plan").replace("Building.", "Waiting on **forge**.")
+            .replace("| doing |", "| done |"))
+        wt_f = self.worktree("forge", "forge-work")
+        self.add_tmux("claude-tst-f", wt_f, env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "oth"})
+        (self.other / "status" / "tst-f.md").write_text("session: tst-f\nphase: 1\nask: left or right?\n")
+        # a plain plan, and a session of no plan (the configured status folder, the owner's tmux session)
+        (r / "plans" / "plain.md").write_text(PLAIN)
+        self.add_tmux("claude-tst-p", r, env={})
+        (r / "status" / "tst-p.md").write_text("session: tst-p\nphase: solo\nask: shared question?\n")
+        # a timing series that drifts: the page shows it fleet-wide
+        timing.append(self.cfg.timing_log, [
+            {"kind": "run", "repo": "composite", "series": "make test", "start": n, "wall_s": w, "exit": 0}
+            for n, w in enumerate((100, 100, 100, 200))] + [
+            {"kind": "run", "repo": "composite", "series": "tiny", "start": n, "wall_s": w, "exit": 0}
+            for n, w in enumerate((1.0, 1.0, 1.0, 1.9))])  # +90%, but under the 2 s floor: noise
+
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(self.cfg))
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def get(self, path: str):
+        with urllib.request.urlopen(self.base + path, timeout=20) as r:
+            body = r.read()
+        return json.loads(body) if path.startswith("/api/") else body.decode()
+
+    def post(self, body: dict) -> int:
+        req = urllib.request.Request(self.base + "/api/answer", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status
+        except urllib.error.HTTPError as e:
+            return e.code
+
+    def plans(self, snap: dict) -> dict:
+        return {p["short_name"]: p for p in snap["controlled"]}
+
+    def test_the_snapshot_has_a_section_per_controlled_plan(self):
+        snap = self.get("/api/state")
+        by = self.plans(snap)
+        self.assertEqual(sorted(by), ["fin", "oth"], "the plain plan has no section")
+        fin, oth = by["fin"], by["oth"]
+        self.assertEqual((fin["title"], fin["status_text"], fin["counts"]), ("A plan", "Building.", {"doing": 1, "todo": 2}))
+        self.assertEqual((fin["doing"], fin["ready"]), (["A1"], ["B1"]))
+        self.assertEqual((oth["doing"], oth["ready"], oth["fraction"]), ([], ["A2", "B1"], 1 / 3),
+                         "ready by depends-on: A2 once A1 is done")
+        self.assertEqual([v["name"] for v in fin["sessions"]], ["tst-a"])
+        a = fin["sessions"][0]
+        self.assertEqual((a["status"]["phase"], a["status"]["waiting on"], a["branch"], a["where"]),
+                         ("2 (build)", "tests (kit)", "sprint1", "tmux running"))
+        self.assertEqual(a["report"]["first"], "Control session: HANDOFF READY abc1234")
+        self.assertEqual([f["name"] for f in fin["finished"]], ["tst-old"], "a closed session, under the plan")
+        self.assertEqual(fin["control"]["liveness"], "idle")
+        self.assertEqual([w["pid"] for w in fin["watchers"]], [os.getpid()])
+        self.assertEqual((oth["control"], oth["watchers"]), (None, []))
+        self.assertEqual([v["name"] for v in oth["sessions"]], ["tst-f"])
+        self.assertEqual([q["question"] for q in fin["asks"]], ["Merge now?"])
+        self.assertEqual([q["question"] for q in oth["asks"]], ["left or right?"])
+        self.assertEqual(len(fin["decisions"]), 20, "the last 20 lines")
+        self.assertEqual((fin["decisions"][0]["text"], fin["decisions"][-1]["text"]), ("fin ruling 24", "fin ruling 5"))
+        self.assertEqual([d["text"] for d in oth["decisions"]], ["oth ruling"])
+        # the fleet-wide parts stay shared: every session and ask, every active plan, the timing drift
+        self.assertEqual(next(s for s in snap["sessions"] if s["name"] == "tst-p")["plan"], None)
+        self.assertIn("shared question?", [q["question"] for q in snap["asks"] if q["plan"] is None])
+        self.assertEqual(sorted(p["slug"] for p in snap["plans"]), ["o", "plain", "the-plan"])
+        self.assertEqual([(r["series"], round(r["wall_change_pct"])) for r in snap["timings"]["drift"]],
+                         [("make test", 100)])
+
+    def test_a_plan_edited_while_the_page_runs_shows_at_the_next_request(self):
+        self.assertEqual(self.plans(self.get("/api/state"))["fin"]["doing"], ["A1"])
+        self.note.write_text(self.note.read_text().replace("Building.", "Landing.").replace("| doing |", "| done |"))
+        fin = self.plans(self.get("/api/state"))["fin"]
+        self.assertEqual((fin["status_text"], fin["doing"], fin["ready"]), ("Landing.", [], ["A2", "B1"]))
+
+    def test_the_page_writes_nothing(self):
+        running = timing.running_dir(self.cfg.timing_log)
+        running.mkdir(parents=True, exist_ok=True)
+        orphan = running / "x.json"
+        orphan.write_text(json.dumps({"kind": "run", "series": "s", "pid": 2 ** 22 + 7, "start": 1}))
+        before = self.snapshot_files()
+        self.get("/api/state")
+        self.assertEqual(self.snapshot_files(), before, "an orphan run is left for the gate or `timings` to fold")
+
+    def test_an_answer_for_one_plan_reaches_that_plans_inbox_only(self):
+        by = self.plans(self.get("/api/state"))
+        self.assertEqual(self.post({"id": by["fin"]["asks"][0]["id"], "answer": "yes"}), 200)
+        self.assertEqual(self.post({"id": by["oth"]["asks"][0]["id"], "answer": "left"}), 200)
+        self.assertEqual([(a["session"], a["answer"]) for a in state.inbox(self.cfg, plan="fin")], [("tst-a", "yes")])
+        self.assertEqual([(a["session"], a["answer"]) for a in state.inbox(self.cfg, plan="oth")], [("tst-f", "left")])
+        code, out = self.factory("inbox", "--plan", "oth")
+        self.assertEqual(code, 0)
+        self.assertIn("left", out)
+        self.assertNotIn("yes", out)
+        by = self.plans(self.get("/api/state"))
+        self.assertTrue(by["fin"]["asks"][0]["answered"] and by["oth"]["asks"][0]["answered"],
+                        "the page shows each answered, waiting for control")
+
+    def test_the_page_renders_every_section_from_the_served_snapshot(self):
+        node = shutil.which("node") or shutil.which("nodejs")
+        if node is None:
+            self.skipTest("no node to run the page's script")
+        page = self.get("/")
+        script = self.root / "page.js"
+        script.write_text(page.split("<script>", 1)[1].split("</script>", 1)[0])
+        harness, snap_path, out_path = self.root / "harness.js", self.root / "snap.json", self.root / "out.json"
+        harness.write_text(HARNESS)
+        snap_path.write_text(json.dumps(self.get("/api/state")))
+        r = subprocess.run([node, str(harness), str(script), str(snap_path), str(out_path)],
+                           capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        el = json.loads(out_path.read_text())
+        html = lambda i: el[i]["html"]
+        for p in ("fin", "oth"):
+            self.assertIn(f'id="plan-{p}-box"', html("controlled"), f"plan {p} gets a section")
+        self.assertIn("A plan", html("plan-fin-head"))
+        self.assertIn("watching (pid", html("plan-fin-head"))
+        self.assertIn("no watcher: an answer waits until control wakes", html("plan-oth-head"))
+        self.assertIn("33% (1/3 items done)", html("plan-oth-head"))
+        self.assertEqual(html("plan-oth-status"), "Waiting on <b>forge</b>.")
+        self.assertIn('<span class="lab">doing</span> <b>A1</b> Sprint one (tst-a; branch <code>sprint1</code>)',
+                      html("plan-fin-items"))
+        self.assertIn('<span class="lab">ready</span> <b>A2</b>', html("plan-oth-items"))
+        self.assertIn("Merge now?", html("plan-fin-asks"))
+        self.assertIn("<textarea", html("plan-fin-asks"))
+        self.assertIn("Send to control of fin", html("plan-fin-asks"))
+        self.assertIn("left or right?", html("plan-oth-asks"))
+        self.assertNotIn("left or right?", html("plan-fin-asks"))
+        self.assertIn("tst-a", html("plan-fin-sess"))
+        self.assertIn("Control session: HANDOFF READY abc1234", html("plan-fin-sess"))
+        self.assertIn("waiting on: <b>tests (kit)</b>", html("plan-fin-sess"))
+        self.assertIn("Recently finished (1)", html("plan-fin-sess"))
+        self.assertIn("fin ruling 24", html("plan-fin-dec"))
+        self.assertNotIn("fin ruling 4<", html("plan-fin-dec"), "only the last 20")
+        self.assertIn("oth ruling", html("plan-oth-dec"))
+        # shared: sessions and asks of no controlled plan, the other plans, the timing drift, the machine
+        self.assertIn("tst-p", html("sessions"))
+        self.assertNotIn("tst-a", html("sessions"))
+        self.assertIn("shared question?", html("asks"))
+        self.assertNotIn("Merge now?", html("asks"))
+        self.assertEqual(el["h-plans"]["text"], "Other plans")
+        self.assertIn("A plain plan", html("plans"))
+        self.assertNotIn("The other plan", html("plans"))
+        self.assertIn("make test", html("timings"))
+        self.assertEqual(el["machine"]["text"], "full use")
+        self.assertTrue(el["night-sec"]["hidden"], "no [nightly] section: the card stays hidden")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import os
 import tomllib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 MACHINE_REGISTRY = Path("~/.config/factory.json").expanduser()
@@ -146,6 +146,11 @@ class Config:
             from . import plans
             self._controlled = plans.controlled(self.plans_dir, self.plan_statuses)
         return self._controlled
+
+    def fresh(self) -> "Config":
+        """This config with its controlled plans read again at next use: for a long-running reader (the page),
+        so a plan's Items, Status and a newly controlled plan show without a restart."""
+        return replace(self)
 
     def status_folders(self) -> list[tuple[Path, str | None]]:
         """Every status folder with the plan it belongs to: each controlled plan's `status/` (design D2), then

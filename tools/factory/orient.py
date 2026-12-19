@@ -8,6 +8,7 @@ through this output (the kit command, the plan's folder and files), never throug
 from __future__ import annotations
 
 import time
+from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
@@ -43,18 +44,91 @@ def section(path: str, title: str) -> str:
     return "\n".join(out).strip()
 
 
-def _report_line(cfg: Config, name: str, worktree: str | None, now: float) -> str:
+def last_report(cfg: Config, name: str, worktree: str | None) -> dict | None:
+    """The session's last report: its first line (from the mark on) and when, as epoch seconds (None when the
+    transcript's timestamp does not parse) and as written."""
     rep = report.find(cfg, name, worktree or "/nonexistent")
     if rep is None:
-        return "no report yet"
+        return None
     text = rep.text[rep.text.index(report.MARK):] if report.MARK in rep.text else rep.text
-    first = text.splitlines()[0].strip()
     try:
         at = datetime.fromisoformat(rep.at.replace("Z", "+00:00")).timestamp()
-        age = f"{_ago(now - at)} ago"
     except ValueError:
-        age = rep.at or "at an unknown time"
-    return f"last report {age}: {first[:160]}"
+        at = None
+    return {"first": text.splitlines()[0].strip()[:160], "at": at, "at_text": rep.at}
+
+
+def _report_line(rep: dict | None, now: float) -> str:
+    if rep is None:
+        return "no report yet"
+    age = f"{_ago(now - rep['at'])} ago" if rep["at"] is not None else rep["at_text"] or "at an unknown time"
+    return f"last report {age}: {rep['first']}"
+
+
+def sessions_of(cfg: Config, short: str, sess: list[state.Session], running: list[records.Running],
+                now: float) -> list[state.Session]:
+    """The plan's sessions control must know of: running in tmux, running per heartbeat, or an open status file
+    (phase not done) touched within two days. Control sessions are left out."""
+    run_by_name = {r.name: r for r in running}
+    mine = []
+    for s in sess:
+        if (s.beat or {}).get("role") == "control":
+            continue
+        plan_of = s.plan or (run_by_name[s.name].plan if s.name in run_by_name else None)
+        closed = s.status.get("phase", "").split()[:1] == ["done"]  # "done", or "done (accepted at …)"
+        if plan_of == short and (s.name in run_by_name or state.is_running(s) or
+                                 (s.status and not closed and state.is_current(s, now))):
+            mine.append(s)
+    return mine
+
+
+def session_view(cfg: Config, s: state.Session, running: list[records.Running]) -> dict:
+    """Where a plan's session works and what it last reported, beside its liveness and status."""
+    r = next((x for x in running if x.name == s.name), None)
+    rec = state.read_json(records.record_path(cfg, s.name)) or {}
+    worktree = (r.worktree if r else "") or rec.get("worktree") or (s.beat or {}).get("cwd") or ""
+    return {
+        "name": s.name, "liveness": s.liveness, "detail": s.detail,
+        "where": "tmux running" if r else ("tmux, pane exited" if s.in_tmux else "no tmux session"),
+        "worktree": worktree, "branch": (r.branch if r else None) or rec.get("branch"),
+        "status": s.status, "status_mtime": s.status_mtime, "beat_at": (s.beat or {}).get("at"),
+        "report": last_report(cfg, s.name, worktree),
+    }
+
+
+def plan_view(cfg: Config, plan: plans.Plan, sess: list[state.Session], running: list[records.Running],
+              asks: list[dict], rulings: list[dict], now: float) -> dict:
+    """One controlled plan as the page shows it: its Status and Items, control and its watchers, its sessions
+    (as orient lists them, each with its last report), its finished sessions of the last two days, its open
+    asks and its last 20 DECISIONS lines. `sess` is every session, `asks` and `rulings` every plan's."""
+    short = plan.short_name
+    mine = sessions_of(cfg, short, sess, running, now)
+    names = {s.name for s in mine}
+    control = next((s for s in sess if s.name == f"{state.CONTROL_PREFIX}{short}"), None)
+    finished = [s for s in sess if s.plan == short and s.name not in names and s is not control
+                and (s.beat or {}).get("role") != "control" and state.is_current(s, now)]
+    counts: dict[str, int] = {}
+    for i in plan.items:
+        counts[i.status or "-"] = counts.get(i.status or "-", 0) + 1
+    try:
+        status = section(plan.path, "Status")
+    except OSError:
+        status = ""
+    return {
+        "short_name": short, "slug": plan.slug, "title": plan.title, "path": plan.path,
+        "control_dir": str(plan.control), "status_text": status,
+        "fraction": plan.fraction, "counts": counts, "items": [asdict(i) for i in plan.items],
+        "doing": [i.id for i in plan.items if i.status.lower() == "doing"],
+        "ready": [i.id for i in plan.items if i.ready],
+        "control": None if control is None else {
+            "liveness": control.liveness, "detail": control.detail, "at": (control.beat or {}).get("at")},
+        "watchers": [{k: w.get(k) for k in ("pid", "plan", "since")} for w in state.live_watchers(cfg, short)],
+        "sessions": [session_view(cfg, s, running) for s in mine],
+        "finished": [{"name": s.name, "phase": s.status.get("phase", ""), "status_mtime": s.status_mtime}
+                     for s in finished],
+        "asks": [a for a in asks if a["plan"] == short],
+        "decisions": [d for d in rulings if d.get("plan") == short and d["source"] != "answer"][:20],
+    }
 
 
 def _repo_name(cfg: Config, worktree: str) -> str:
@@ -142,29 +216,14 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
     out.append("")
 
     running = records.running_workers(cfg)
-    run_by_name = {r.name: r for r in running}
-    sess = state.sessions(cfg, now, screens=False)
-    mine = []
-    for s in sess:
-        if (s.beat or {}).get("role") == "control":
-            continue
-        plan_of = s.plan or (run_by_name[s.name].plan if s.name in run_by_name else None)
-        closed = s.status.get("phase", "").split()[:1] == ["done"]  # "done", or "done (accepted at …)"
-        if plan_of == short and (s.name in run_by_name or state.is_running(s) or
-                                 (s.status and not closed and state.is_current(s, now))):
-            mine.append(s)
+    mine = sessions_of(cfg, short, state.sessions(cfg, now, screens=False), running, now)
     out.append(f"sessions of {short}: {len(mine)}" + ("" if mine else " (none running or open)"))
-    for s in mine:
-        rec = state.read_json(records.record_path(cfg, s.name)) or {}
-        r = run_by_name.get(s.name)
-        worktree = (r.worktree if r else "") or rec.get("worktree") or (s.beat or {}).get("cwd") or ""
-        branch = (r.branch if r else None) or rec.get("branch") or "?"
-        where = "tmux running" if r else ("tmux, pane exited" if s.in_tmux else "no tmux session")
-        out.append(f"  {s.name:<20} {s.liveness} ({where}; {s.detail[:60]})")
-        out.append(f"  {'':<20} {_home(worktree) or '?'}  branch {branch}")
-        if s.status.get("phase"):
-            out.append(f"  {'':<20} phase: {s.status['phase'][:120]}")
-        out.append(f"  {'':<20} {_report_line(cfg, s.name, worktree, now)}")
+    for v in (session_view(cfg, s, running) for s in mine):
+        out.append(f"  {v['name']:<20} {v['liveness']} ({v['where']}; {v['detail'][:60]})")
+        out.append(f"  {'':<20} {_home(v['worktree']) or '?'}  branch {v['branch'] or '?'}")
+        if v["status"].get("phase"):
+            out.append(f"  {'':<20} phase: {v['status']['phase'][:120]}")
+        out.append(f"  {'':<20} {_report_line(v['report'], now)}")
     out.append("")
 
     beside = [r for r in running if r.plan != short]
