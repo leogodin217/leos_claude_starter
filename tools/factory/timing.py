@@ -541,13 +541,21 @@ def ok(rec: dict) -> bool:
     return rec.get("exit") == 0 and not rec.get("killed")
 
 
+def series_mode(r: dict) -> str | None:
+    """The mode that is part of a line's series: a gate run named by its own command is one series per mode
+    (slot, parallel, exclusive), so a target that gains workers starts a new series. A run named by
+    $GATE_SERIES (its series is not its command) and every other kind of line has none: the name alone."""
+    return r.get("mode") if r.get("kind") == "run" and r.get("series") == r.get("command") else None
+
+
 def series(lines: list[dict], kind: str | None = None, repo: str | None = None) -> dict[tuple, list[dict]]:
-    """(kind, repo, series) -> its lines, oldest first. pytest lines have no series (`pytest_runs` reports them)."""
+    """(kind, repo, series, mode) -> its lines, oldest first; mode as `series_mode`. pytest lines have no series
+    (`pytest_runs` reports them)."""
     out: dict[tuple, list[dict]] = {}
     for r in sorted(lines, key=lambda r: r.get("start") or r.get("end") or 0):
         if r.get("kind") == "pytest" or kind and r.get("kind") != kind or repo and r.get("repo") != repo:
             continue
-        out.setdefault((r.get("kind"), r.get("repo"), r.get("series")), []).append(r)
+        out.setdefault((r.get("kind"), r.get("repo"), r.get("series"), series_mode(r)), []).append(r)
     return out
 
 
@@ -565,14 +573,14 @@ def change_pct(value: float | None, ref: float | None) -> float | None:
 def report_rows(lines: list[dict], window: int, drift_pct: float, kind: str | None = None,
                 repo: str | None = None) -> list[dict]:
     rows = []
-    for (k, rp, name), recs in series(lines, kind, repo).items():
+    for (k, rp, name, mode), recs in series(lines, kind, repo).items():
         last = recs[-1]
         before = [r for r in recs[:-1] if ok(r)][-window:]
         mw = median([r.get("wall_s") for r in before])
         mp = median([peak_of(r) for r in before])
         dw, dp = change_pct(last.get("wall_s"), mw), change_pct(peak_of(last), mp)
         rows.append({
-            "kind": k, "repo": rp, "series": name, "runs": len(recs), "points": len(before),
+            "kind": k, "repo": rp, "series": name, "mode": mode, "runs": len(recs), "points": len(before),
             "last_exit": "killed" if last.get("killed") else last.get("exit"),
             "last_wall_s": last.get("wall_s"), "median_wall_s": mw, "wall_change_pct": dw,
             "last_peak_kb": peak_of(last), "median_peak_kb": mp, "peak_change_pct": dp,
@@ -594,12 +602,18 @@ def _fmt_pct(p):
     return "" if p is None else f"{p:+.0f}%"
 
 
+def series_label(row: dict) -> str:
+    """A report row's series as shown: its name, and its mode when the mode is part of the series."""
+    name = row["series"] or "-"
+    return f"{name} [{row['mode']}]" if row.get("mode") else name
+
+
 def format_report(rows: list[dict]) -> str:
     out = [f"{'kind':<7} {'repo':<16} {'series':<60} {'n':>3} {'exit':>6} {'wall':>7} {'median':>7} {'chg':>5}"
            f" {'peak':>6} {'median':>6} {'chg':>5} thp"]
     for r in rows:
         out.append(
-            f"{(r['kind'] or '-'):<7} {(r['repo'] or '-')[:16]:<16} {(r['series'] or '-')[-60:]:<60} {r['runs']:>3}"
+            f"{(r['kind'] or '-'):<7} {(r['repo'] or '-')[:16]:<16} {series_label(r)[-60:]:<60} {r['runs']:>3}"
             f" {str(r['last_exit']):>6} {_fmt_s(r['last_wall_s']):>7} {_fmt_s(r['median_wall_s']):>7}"
             f" {_fmt_pct(r['wall_change_pct']):>5} {_fmt_kb(r['last_peak_kb']):>6} {_fmt_kb(r['median_peak_kb']):>6}"
             f" {_fmt_pct(r['peak_change_pct']):>5} {r['thp'] or '-'}{'  DRIFT' if r['drift'] else ''}")

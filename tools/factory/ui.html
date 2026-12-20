@@ -313,7 +313,7 @@ function renderTimings(t) {
   if (!t.drift.length) return `<p class="empty">No series past +${t.drift_pct}% of its median (${t.series} series in the log).</p>`;
   return t.drift.map(r => `<div class="sess">
       <div><span class="badge l-warn">drift</span><div class="kv">${esc(r.repo || "–")}</div></div>
-      <div><div class="name">${esc(r.series || "–")}</div>
+      <div><div class="name">${esc(r.series || "–")}${r.mode ? ` <span class="kv">[${esc(r.mode)}]</span>` : ""}</div>
         <div class="kv">wall ${secs(r.last_wall_s)} vs median ${secs(r.median_wall_s)} <b>${chg(r.wall_change_pct)}</b>
           · peak ${r.last_peak_kb ? (r.last_peak_kb / 1048576).toFixed(2) + " GiB" : "–"} <b>${chg(r.peak_change_pct)}</b>
           · ${r.runs} runs${r.thp ? ` · THP ${esc(r.thp)}` : ""}</div></div></div>`).join("");

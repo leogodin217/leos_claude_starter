@@ -85,7 +85,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `answer [--plan P] <id> "<text>"` | Answer from the command line |
 | `ui [--port 8765]` | The status page on localhost (below): a section per controlled plan, then the fleet's shared parts |
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
-| `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (repo + command) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct`. pytest sessions are not series |
+| `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (below) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct`. pytest sessions are not series |
 | `timings --pytest [--repo R] [--json]` | Per repo and branch: wall time in pytest sessions (gated ones included), in mutant runs among them, in gate runs, and in either; each with overlaps counted once, and the span from first start to last end |
 | `timings --slowest REPO [--window N] [--json]` | The 20 slowest tests over REPO's last N pytest sessions that ended (default 20; a killed one has no durations): each test's median, max and last duration over the sessions whose 20 slowest name it |
 | `nightly run [--scheduled] [--only repo[:check]]` | One night (see below). `--scheduled` (the timer) applies the window and once-a-night rules |
@@ -239,7 +239,13 @@ summed RSS of the command's process tree once a second, keeps the largest single
 (`max_proc_rss_kb`, as `/usr/bin/time -v` reports it), passes the exit code through (`128+N` for a
 signal) and appends one line to `[timing] log` (default `<state_dir>/timing.jsonl`). A run whose wrapper
 is killed outright is folded into the log as `killed` by the next reader, from `<log>.running/`.
-`$GATE_SERIES` names a series when the command line carries paths that change per run; `kind` and
+A run's series is its command and its mode (`slot`, `parallel`, `exclusive`): a target whose meaning changes
+when it gains workers (composite's `make test` under T1) starts a new series rather than reading as a drift of
+the serial one. `$GATE_SERIES` names a series when the command line carries paths that change per run; a
+named series is one series whatever its mode. The key is read, not written: a line whose `series` is its
+`command` is keyed by its mode as well, so every line already in the log reads the same way. `factory timings`
+shows such a series as `<command> [<mode>]`, the page as the command with its mode beside it. A land gate
+(`land_gates`) still names the series alone: a passing run at the commit in any mode counts. `kind` and
 `parent` leave room for other lines (the nightly writes `export` lines, the pytest plugin `pytest` lines).
 The command runs with `FACTORY_GATE_RUN=<id>`; every gate line has `pytest`, the pytest sessions that ran
 inside it (below), `[]` for none.

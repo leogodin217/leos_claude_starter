@@ -9,7 +9,7 @@
   ui        serve the status page on localhost
   snapshot  the whole state as JSON (what the page reads)
   quiet     the owner needs the machine: on, off, status (the gate reads it; running suites finish)
-  timings   each timing-log series (repo + command) against its rolling median; --pytest, --slowest REPO
+  timings   each timing-log series (repo + command + mode, or GATE_SERIES) against its rolling median; --pytest, --slowest REPO
   nightly   run the nightly heavy checks (run, plan = dry run, install-timer)
   signals   the nightly's signals; triage them (dismiss, watch, promote)
 
