@@ -75,9 +75,12 @@ memory caps. Those stay in the project's control folder until a second project n
    find's -exec; an unguarded variable in a target (`$X`, `${X}`, `${X:-y}`), or `"${X:?}"` of a variable the
    command does not set earlier (or sets from a command substitution other than `mktemp`); rm after another
    command and `;`, a newline, `||`, `&` or `|` (`&&`, and a bare assignment before it, pass); `rm -r` of `/`, `~`,
-   `$HOME` or a folder above it, or a repo root (a folder holding `.git`, judged from the event's cwd). It reads
-   `bash -c`, `sh -c`, `eval` and a command substitution's body the same way, and skips here-document bodies,
-   comments and quoted text. What it cannot read it refuses when the command mentions rm.
+   `$HOME` or a folder above it, a repo root (a folder holding `.git`, judged from the event's cwd) or a `.*` glob;
+   a brace expansion in a target, or a tilde form other than `~` and `~/` (`~+`, `~user`); a command name computed
+   at run time that may be rm (`"$RM"`, or `$c` after `c=rm`). It reads `bash -c`, `sh -c`, `eval` and a command
+   substitution's body the same way, counts a shell run by find -exec or xargs whose script mentions rm as rm, and
+   skips here-document bodies (inside `$(...)` too), comments and quoted text. What it cannot read it refuses when
+   the command mentions rm. `rm -d` is not judged: it removes only an empty folder.
 
 3. **Machine**: `~/.config/factory.json` points at the project file:
 
@@ -346,9 +349,10 @@ replace it (2026-12-20); it must append the inherited `PYTHONPATH` (or drop `PYT
 A run is a parallel suite when `--parallel` says so; for a `make` command, when what make would run has
 workers: `make -n <the same arguments>` (sub-makes through `$(MAKE) -C` run under `-n` too) prints a pytest
 command with `-n` or `--numprocesses`, for any target and whatever variable carries the flag. `make test XDIST=`
-prints none and takes a slot. When `make -n` fails (or takes over a minute) the run counts as parallel, and the
-gate says so on stderr. Any other command is parallel when its arguments carry `-n` or `--numprocesses`.
-A recipe line marked `+` runs under `make -n` too: a gated Makefile keeps those lines harmless.
+prints none and takes a slot, as does `-n 0`. When `make -n` fails (or takes over a minute) the run counts as
+parallel, and the gate says so on stderr. Any other command is parallel when its arguments carry `-n` or
+`--numprocesses`. `make -n` is not free of effects: it still evaluates `$(shell ...)`, runs recipe lines marked `+`
+or naming `$(MAKE)` (with `-n` passed down), and remakes included makefiles; a gated Makefile keeps those harmless.
 
 By default the three slots are the only limit: parallel suites run side by side, at whatever worker count
 they ask for. `factory quiet on` creates one machine-level file (`$FACTORY_QUIET`, default

@@ -12,8 +12,12 @@ same command. Refused:
   command does not set (or sets from a command substitution other than mktemp);
 - rm chained after another command with `;` or a newline (also `||`, `&`, `|`): it runs whether or not that
   command did what it should. `&&` passes, and so does a bare assignment before the `;`;
-- rm -r of /, ~, $HOME (or a folder above it) or a repo root (a folder holding .git: `.` at a repo's top).
-The same reading applies inside `bash -c '...'`, `sh -c`, `eval` and a command substitution's body.
+- rm -r of /, ~, $HOME (or a folder above it) or a repo root (a folder holding .git: `.` at a repo's top), or of
+  a `.*` glob;
+- a brace expansion in a target, or a tilde form other than ~ and ~/ (~+, ~user);
+- a command name computed at run time that may be rm: "$RM", or $c after c=rm or c=$(which rm).
+The same reading applies inside `bash -c '...'`, `sh -c`, `eval` and a command substitution's body; a shell run by
+find -exec or xargs whose script mentions rm counts as rm there.
 """
 
 from __future__ import annotations
@@ -50,13 +54,26 @@ OPS = ("&&", "||", ";;", "|&", ";", "|", "&", "(", ")")
 REDIRS = ("<<<", "<<-", "<<", ">>", "&>>", "&>", ">&", "<&", ">|", "<>", ">", "<")
 
 
+_HEREDOC = re.compile(r"<<(-?)\s*(?:'([^']*)'|\"([^\"]*)\"|\\?([^\s;&|<>()]+))")
+
+
 def _balanced(s: str, i: int, open_: str, close: str) -> int:
-    """Index just past the `close` that matches the `open_` before s[i], quotes and nesting respected."""
+    """Index just past the `close` that matches the `open_` before s[i], quotes, nesting and here-documents
+    respected ($(cat <<'EOF' ... EOF): a body's apostrophes are text)."""
     depth = 1
+    pending: list[tuple[str, bool]] = []
     while i < len(s):
         c = s[i]
         if c == "\\":
             i += 2
+            continue
+        if c == "\n" and pending:
+            i = _past_bodies(s, i + 1, pending)
+            pending = []
+            continue
+        if s.startswith("<<", i) and not s.startswith("<<<", i) and (m := _HEREDOC.match(s, i)):
+            pending.append((m.group(2) or m.group(3) or m.group(4) or "", m.group(1) == "-"))
+            i = m.end()
             continue
         if c == "'":
             j = s.find("'", i + 1)
@@ -77,6 +94,18 @@ def _balanced(s: str, i: int, open_: str, close: str) -> int:
                 return i + 1
         i += 1
     return len(s)
+
+
+def _past_bodies(s: str, i: int, heredocs: list[tuple[str, bool]]) -> int:
+    """Index past the here-document bodies starting at s[i], one per (delimiter, strip tabs)."""
+    for delim, strip in heredocs:
+        while i < len(s):
+            j = s.find("\n", i)
+            line = s[i:] if j < 0 else s[i:j]
+            i = len(s) if j < 0 else j + 1
+            if (line.lstrip("\t") if strip else line) == delim:
+                break
+    return i
 
 
 def _backtick_end(s: str, i: int) -> int:
@@ -167,18 +196,13 @@ def lex(s: str) -> list[tuple[str, object]]:
             end_word()
             toks.append(("op", "\n"))
             i += 1
-            for delim, strip in heredocs:  # the bodies start on the next line
-                while i < len(s):
-                    j = s.find("\n", i)
-                    line = s[i:] if j < 0 else s[i:j]
-                    i = len(s) if j < 0 else j + 1
-                    if (line.lstrip("\t") if strip else line) == delim:
-                        break
+            i = _past_bodies(s, i, heredocs)  # the bodies start on the next line
             heredocs.clear()
         elif c == "#" and word is None:
             j = s.find("\n", i)
             i = len(s) if j < 0 else j
-        elif c == "'":
+        elif c == "'" or s.startswith("$'", i):
+            i += c == "$"
             j = s.find("'", i + 1)
             j = len(s) if j < 0 else j
             add(s[i + 1:j], "'")
@@ -235,6 +259,9 @@ _ASSIGN = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\+?=")
 _EXPANSION = re.compile(r"\$(?:\{([^}]*)\}|([A-Za-z_][A-Za-z0-9_]*|[0-9@*#?$!-]))")
 _GUARDED = re.compile(r"([A-Za-z_][A-Za-z0-9_]*):\?.*", re.S)  # the inside of "${VAR:?}" or "${VAR:?message}"
 _MKTEMP = re.compile(r"^\s*mktemp(\s|$)")
+_RM_WORD = re.compile(r"(?<![\w.-])rm(?![\w.-])")
+_RM_MENTION = re.compile(r"(?<![A-Za-z])rm(?![A-Za-z])", re.I)  # $RM, ${RM_CMD}: a variable named for rm
+_BRACES = re.compile(r"\{[^{}]*(,|\.\.)[^{}]*\}")
 DANGER_OPS = {";", "\n", "||", "&", "|", "|&"}
 LOOPS = {"for", "while", "until", "select"}
 OPENERS = {"if", "case"} | LOOPS
@@ -254,6 +281,8 @@ class _Context:
     danger: bool = False             # a command before ran past a `;`, newline, `||`, `&` or `|`
     stack: list[tuple[str, bool]] = field(default_factory=list)   # (if | case | loop, danger at the opener)
     header: bool = False             # in a for/select/case header: its words are no command
+    closed: bool = False             # a group or compound command just ended: `)`, `}`, fi, done, esac
+    written: dict[str, str] = field(default_factory=dict)  # VAR -> its assignment as written (c=rm, c=$(which rm))
 
     @property
     def in_loop(self) -> bool:
@@ -266,7 +295,7 @@ def rm_check(command: str, cwd: str | os.PathLike | None = None) -> str | None:
     try:
         return _read(command, _Context(Path(cwd) if cwd else None))
     except Exception as exc:  # a reading this module did not foresee: deny, never let rm through unread
-        if re.search(r"(?<![\w.-])rm(?![\w.-])", command):
+        if _RM_WORD.search(command):
             return f"the command mentions rm and could not be read ({type(exc).__name__}); write it plainly"
         return None
 
@@ -287,13 +316,15 @@ def _read(command: str, ctx: _Context) -> str | None:
                 continue
             if not words and tok.bare and _keyword(tok.text, ctx):
                 continue
+            ctx.closed = False
             words.append(tok)
             continue
         if reason := _command(words, ctx):
             return reason
-        real = bool(words) and not _assignments_only(words) and not ctx.header
+        real = (bool(words) and not _assignments_only(words) and not ctx.header) or (not words and ctx.closed)
         if real and tok in DANGER_OPS:
             ctx.danger = True
+        ctx.closed = tok == ")"
         if tok == ")" and ctx.header and ctx.stack and ctx.stack[-1][0] == "case":
             ctx.header = False  # case x in a) ...: the first pattern ends the header
         words = []
@@ -319,8 +350,10 @@ def _keyword(w: str, ctx: _Context) -> bool:
                 ctx.danger = before
                 break
         ctx.header = False
+        ctx.closed = True
         return True
     if w in ("{", "}", "!"):
+        ctx.closed = w == "}"
         return True
     return False
 
@@ -344,6 +377,7 @@ def _command(words: list[Word], ctx: _Context) -> str | None:
             literal = not w.subs and "$" not in w.expanded_text()
             from_mktemp = len(w.subs) == 1 and _MKTEMP.match(w.subs[0])
             ctx.assigned[name] = value if literal else ("" if from_mktemp else None)
+            ctx.written[name] = w.text
         return None
     i = 0
     while i < len(words) and _ASSIGN.match(words[i].text) and words[i].parts[0][1] == "":
@@ -351,15 +385,22 @@ def _command(words: list[Word], ctx: _Context) -> str | None:
     i = _past_wrappers(words, i)
     if i >= len(words):
         return None
-    name = os.path.basename(words[i].text)
+    first = words[i]
+    name = os.path.basename(first.text)
     rest = words[i + 1:]
+    if first.subs or "$" in first.expanded_text():
+        reads = [_var(m) for m in _EXPANSION.finditer(first.expanded_text())]
+        if _RM_MENTION.search(first.text) or any(_RM_WORD.search(ctx.written.get(v or "", "")) for v in reads):
+            return f"a command name computed at run time ({first.text}) that may be rm: name rm itself"
     if name == "rm":
         return _rm(rest, ctx)
-    if name in ("xargs", "parallel") and any(os.path.basename(w.text) == "rm" for w in rest):
-        return f"rm through {name}: the paths come from input, not from the command"
-    if name == "find" and any(a.text in ("-exec", "-execdir", "-ok", "-okdir") and
-                              os.path.basename(b.text) == "rm" for a, b in zip(rest, rest[1:])):
-        return "rm as find -exec: the paths come from the search, not from the command"
+    if name in ("xargs", "parallel"):
+        if (run := _run_by(rest, XARGS_VALUED)) and _runs_rm(run):
+            return f"rm through {name}: the paths come from input, not from the command"
+    if name == "find":
+        for a, j in zip(rest, range(len(rest))):
+            if a.text in ("-exec", "-execdir", "-ok", "-okdir") and _runs_rm(rest[j + 1:]):
+                return "rm as find -exec: the paths come from the search, not from the command"
     if name in SHELLS or name == "eval":
         body = " ".join(w.text for w in rest) if name == "eval" else next(
             (b.text for a, b in zip(rest, rest[1:]) if re.fullmatch(r"-[a-z]*c", a.text)), None)
@@ -369,6 +410,31 @@ def _command(words: list[Word], ctx: _Context) -> str | None:
             if reason := _read(body, inner):
                 return f"{reason} (inside {name}{' -c' if name != 'eval' else ''})"
     return None
+
+
+XARGS_VALUED = {"-a", "-d", "-E", "-e", "-I", "-i", "-L", "-l", "-n", "-P", "-s", "--arg-file", "--delimiter",
+                "--max-args", "--max-procs", "--max-lines", "--replace", "--eof", "--max-chars", "-j", "--jobs"}
+
+
+def _run_by(args: list[Word], valued: set[str]) -> list[Word]:
+    """The command a runner (xargs, parallel) runs: its words after the runner's own options."""
+    i = 0
+    while i < len(args) and args[i].text.startswith("-") and args[i].text != "-":
+        i += 2 if args[i].text in valued else 1
+    return args[i:]
+
+
+def _runs_rm(words: list[Word]) -> bool:
+    """Whether a command run by another (find -exec, xargs) is rm, or a shell whose script mentions rm."""
+    if not words:
+        return False
+    i = _past_wrappers(words, 0)
+    if i >= len(words):
+        return False
+    name = os.path.basename(words[i].text)
+    if name == "rm":
+        return True
+    return name in SHELLS | {"eval"} and any(_RM_WORD.search(w.text) for w in words[i + 1:])
 
 
 def _past_wrappers(words: list[Word], i: int) -> int:
@@ -410,6 +476,10 @@ def _rm(args: list[Word], ctx: _Context) -> str | None:
     for w in targets:
         if w.subs or "`" in w.expanded_text():
             return f"a command substitution in an rm target ({w.text}): the path is computed at run time"
+        if _BRACES.search(w.expanded_text()):
+            return f"a brace expansion in an rm target ({w.text}): write each path out"
+        if w.parts and w.parts[0][1] == "" and w.text.startswith("~") and not re.match(r"~(/|$)", w.text):
+            return f"an rm target {w.text}: only ~ and ~/... name a folder you can read off the command"
     if recursive:
         for w in targets:
             if what := _too_wide(w, ctx):
@@ -456,6 +526,8 @@ def _too_wide(w: Word, ctx: _Context) -> str | None:
         text = text[:m.start()] + value + text[m.end():]
     if "\0" in text:
         text = w.text  # a quoted or escaped part is literal: read the word as typed
+    if text == ".*" or text.endswith("/.*"):
+        return f"{w.text} (a .* glob can reach ..)"
     while len(text) >= 2 and text.endswith(("/*", "/.")):
         text = text[:-2] or "/"
     if text and text.strip("/") == "":

@@ -87,6 +87,24 @@ DENY = [
     ("echo $(rm -rf $X)", "an unguarded variable"),
     ("/bin/rm -rf $X", "an unguarded variable"),
     ("\\rm -rf $X", "an unguarded variable"),
+    # what the review found getting through (2026-12-20)
+    ("find . -exec sh -c 'rm -rf \"$1\"' _ {} \\;", "rm as find -exec"),
+    ("xargs -0 sh -c 'rm -rf \"$@\"' _ < list.txt", "rm through xargs"),
+    ("xargs -I{} rm -f {} < list.txt", "rm through xargs"),
+    ("rm -rf $'/'", "rm -r of / (the root folder)"),
+    ("rm -rf /{,}", "a brace expansion in an rm target"),
+    ("rm -f a{1..3}.txt", "a brace expansion in an rm target"),
+    ("rm -rf ~+", "an rm target ~+: only ~ and ~/... name a folder"),
+    ("rm -rf ~root/x", "an rm target ~root/x"),
+    ("rm -rf .*", "rm -r of .* (a .* glob can reach ..)"),
+    ("c=rm; $c -rf /", "a command name computed at run time ($c)"),
+    ('"$RM" -rf build', "a command name computed at run time ($RM)"),
+    ("c=$(which rm) && $c -f a.txt", "a command name computed at run time ($c)"),
+    ("(ls); rm -f a.txt", "rm chained after another command"),
+    ("if true; then ls; fi; rm -f a.txt", "rm chained after another command"),
+    ("{ ls; }; rm -f a.txt", "rm chained after another command"),
+    ('echo "$(cat <<EOF\nit\'s here\nEOF\n)"; rm -f x.txt', "rm chained after another command"),
+    ("for f in a; do echo; done; rm -f a.txt", "rm chained after another command"),
 ]
 
 PASS = [
@@ -129,6 +147,15 @@ PASS = [
     "for f in a b; do echo $f; done",
     "find . -name '*.pyc' -delete",
     "python3 -c 'import os'",
+    "git ls-files | xargs grep -l rm",
+    "xargs -I{} grep -w rm {} < list.txt",
+    "find . -name '*.md' -exec grep -l rm {} +",
+    "rm -f 'a{1,2}.txt'",
+    "$PYTHON -m pytest -q",
+    'N="python3 cli.py" && $N status x resolved',
+    "V=/tmp/venv/bin/substrate; $V validate scenario.yaml # then rm the copy",
+    "(cd /tmp/x && rm -rf build); echo done",
+    'git commit -qm "$(cat <<\'EOF\'\nControl\'s two changes (rm the old one)\nEOF\n)" && git log -1',
 ]
 
 

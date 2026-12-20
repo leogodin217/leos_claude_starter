@@ -239,6 +239,13 @@ class GateTests(GateProject):
         self.assertEqual(r.stdout, "pytest tests\n", "XDIST= reaches the sub-make: no workers")
         self.assertEqual([l["mode"] for l in self.lines()], ["parallel", "slot"])
 
+    def test_make_with_zero_workers_is_a_slot_run(self):
+        top = self.recursive_make()
+        for xdist in ("XDIST=-n 0", "XDIST=-n0", "XDIST=--numprocesses=0"):
+            self.run_gate("make", "-s", "-C", str(top), "suites", xdist)
+        self.run_gate("make", "-s", "-C", str(top), "suites", "XDIST=--numprocesses=4")
+        self.assertEqual([l["mode"] for l in self.lines()], ["slot", "slot", "slot", "parallel"])
+
     def test_make_counts_as_parallel_when_make_n_fails(self):
         top = self.recursive_make()
         r = self.run_gate("make", "-C", str(top), "no-such-target")

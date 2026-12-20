@@ -74,13 +74,15 @@ if [[ $1 == --parallel ]]; then shift; PAR=1; fi
 # Detect (2026-12-20): for make, from what make would run: `make -n <the same arguments>` (recursive
 # $(MAKE) -C lines run under -n too) printing a pytest command with -n or --numprocesses, for any
 # target and whatever variable carries the flag (composite's $(XDIST)); `make test XDIST=` prints none
-# and stays a slot. Fail safe: when `make -n` fails or hangs, the run is parallel. For any other
-# command, an xdist flag among its arguments (for make, -n is a dry run).
+# and stays a slot, as does -n 0. Fail safe: when `make -n` fails or hangs, the run is parallel. For
+# any other command, an xdist flag among its arguments (for make, -n is a dry run). make -n is not
+# free: it still runs $(shell ...), recipe lines marked + or naming $(MAKE), and remakes included
+# makefiles; a gated Makefile keeps those harmless.
 if [[ $PAR == 0 && ${1##*/} == make ]]; then
   if ! dry=$(timeout 60 "$1" -n "${@:2}" </dev/null 2>/dev/null); then
     PAR=1
     echo "gate: make -n ${*:2} failed, so this run counts as parallel" >&2
-  elif grep -qE '(^|[^[:alnum:]_.-])pytest[^;&|]*[[:space:]](-n[[:space:]]*[^[:space:]-]|--numprocesses)' <<<"$dry"; then
+  elif grep -qE '(^|[^[:alnum:]_.-])pytest[^;&|]*[[:space:]](-n[[:space:]]*|--numprocesses[=[:space:]]+)([1-9]|auto|logical)' <<<"$dry"; then
     PAR=1
   fi
 elif [[ $PAR == 0 ]]; then
