@@ -1,0 +1,295 @@
+"""The pytest plugin and its watcher on a fixture repo, and the views over pytest lines.
+
+The plugin runs under a pytest with pytest-xdist: $FACTORY_TEST_PYTHON, or the one uv keeps in its cache
+(`uv run --offline --no-project --with pytest --with pytest-xdist`). Without either these tests fail: a skip
+would leave the gate proving nothing about the plugin.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import functools
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import textwrap
+import time
+import unittest
+
+from factory import cli, pytest_runs, timing
+from factory.tests._support import TOOLS, GateProject
+
+PLUGIN_DIR = TOOLS / "factory" / "pytest_plugin"
+
+FILES = {
+    "tests/test_ok.py": """
+        import time
+        import pytest
+        def test_slow(): time.sleep(0.25)
+        def test_fast(): pass
+        def test_skipped(): pytest.skip("no")
+        def test_other(): pass
+        """,
+    "tests/test_bad.py": """
+        import pytest
+        def test_assert(): assert 1 == 2
+        def test_fail(): pytest.fail("no")
+        def test_type(): raise TypeError("x")
+        @pytest.fixture
+        def broken(): raise ValueError("setup")
+        def test_setup(broken): pass
+        """,
+    "tests/test_kill.py": """
+        import os, signal, time
+        def test_slow(): time.sleep(0.3)
+        def test_killed(): os.kill(os.getpid(), signal.SIGKILL)
+        """,
+    "tests/test_inner.py": """
+        def test_inner(pytester):
+            pytester.makepyfile(test_x="def test_x(): pass")
+            pytester.runpytest().assert_outcomes(passed=1)
+        """,
+}
+
+
+@functools.cache
+def pytest_python() -> str:
+    if os.environ.get("FACTORY_TEST_PYTHON"):
+        return os.environ["FACTORY_TEST_PYTHON"]
+    r = subprocess.run(["uv", "run", "--offline", "--no-project", "--with", "pytest", "--with", "pytest-xdist",
+                        "python", "-c", "import sys; print(sys.executable)"],
+                       capture_output=True, text=True, timeout=120, cwd=TOOLS)
+    if r.returncode != 0:
+        raise RuntimeError(f"the plugin's tests need a pytest with pytest-xdist: set FACTORY_TEST_PYTHON, or have uv"
+                           f" with both in its cache\n{r.stderr}")
+    return r.stdout.strip()
+
+
+def _timeless(out: str) -> str:
+    return re.sub(r" in [\d.]+s", " in Ns", out)
+
+
+class PluginProject(GateProject):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.make_repo(self.root / "repo", {k: textwrap.dedent(v) for k, v in FILES.items()})
+        self.git(self.repo, "checkout", "-q", "-b", "feat")
+
+    def plugin_env(self, **env) -> dict:
+        return self.env(PYTEST_PLUGINS="factory_pytest", PYTHONPATH=str(PLUGIN_DIR), FACTORY_PYTHON=sys.executable,
+                        FACTORY_SESSION="s1", **env)
+
+    def pytest(self, *args, plugin=True, **env):
+        cmd = [pytest_python(), "-m", "pytest", "-p", "no:cacheprovider", *args]
+        return subprocess.run(cmd + ([] if plugin else ["-p", "no:factory_pytest"]), cwd=self.repo,
+                              env=self.plugin_env(**env), capture_output=True, text=True, timeout=120)
+
+    def same_run(self, *args, **env):
+        """Run with the plugin and without it: the exit status and the output (times aside) are the same."""
+        a, b = self.pytest(*args, **env), self.pytest(*args, plugin=False, **env)
+        self.assertEqual((a.returncode, _timeless(a.stdout), _timeless(a.stderr)),
+                         (b.returncode, _timeless(b.stdout), _timeless(b.stderr)))
+        return a
+
+    def noted(self) -> list[str]:
+        return [e["source"] + ": " + e["message"] for e in json.loads(self.errors.read_text()).values()] \
+            if self.errors.exists() else []
+
+    def line(self) -> dict:
+        """The one line in the log, once the watcher wrote it (a killed run's: within a second of the death)."""
+        deadline = time.time() + 10
+        while not self.lines() and time.time() < deadline:
+            time.sleep(0.1)
+        (line,) = self.lines()
+        return line
+
+
+class PluginTests(PluginProject):
+    def test_a_passing_run_writes_one_line_and_changes_nothing(self):
+        r = self.same_run("tests/test_ok.py", "-k", "not other")
+        line = self.line()
+        self.assertEqual(r.returncode, 0)
+        self.assertEqual((line["v"], line["kind"], line["source"], line["parent"]), (1, "pytest", "pytest", None))
+        self.assertEqual((line["repo"], line["branch"], line["worktree"], line["commit"], line["session"]),
+                         ("repo", "feat", str(self.repo), self.git(self.repo, "rev-parse", "HEAD"), "s1"))
+        self.assertEqual(line["command"], "pytest -p no:cacheprovider tests/test_ok.py -k 'not other'")
+        self.assertEqual({k: line[k] for k in pytest_runs.COUNTS},
+                         {"collected": 4, "passed": 2, "failed": 0, "errors": 0, "skipped": 1, "xfailed": 0,
+                          "xpassed": 0, "deselected": 1})
+        self.assertEqual((line["exit"], line["killed"], line["workers"], line["mutant"]), (0, False, None, None))
+        self.assertEqual((line["failures"], line["ends"]), ({"assertion": 0, "error": 0}, {}))
+        self.assertGreater(line["wall_s"], 0.25)
+        self.assertEqual(line["slowest"][0][0], "tests/test_ok.py::test_slow")
+        self.assertGreaterEqual(line["slowest"][0][1], 0.25)
+        self.assertEqual(len(line["slowest"]), 3)
+        self.assertEqual(self.noted(), [])
+
+    def test_a_failing_run_tells_assertion_failures_from_errors(self):
+        r = self.same_run("tests/test_bad.py")
+        line = self.line()
+        self.assertEqual((r.returncode, line["exit"], line["failed"], line["errors"]), (1, 1, 3, 1))
+        self.assertEqual(line["failures"], {"assertion": 2, "error": 2})
+        self.assertEqual(line["ends"], {"AssertionError": 1, "Failed": 1, "TypeError": 1, "ValueError": 1})
+
+    def test_under_xdist_the_controller_writes_one_line_with_the_workers_facts(self):
+        r = self.same_run("-n", "2", "tests/test_ok.py", "tests/test_bad.py", "-k", "not other")
+        line = self.line()
+        self.assertEqual((r.returncode, line["workers"]), (1, 2))
+        self.assertEqual({k: line[k] for k in ("collected", "deselected", "passed", "failed", "errors", "skipped")},
+                         {"collected": 8, "deselected": 1, "passed": 2, "failed": 3, "errors": 1, "skipped": 1})
+        self.assertEqual(line["failures"], {"assertion": 2, "error": 2}, "classified on the workers")
+        self.assertEqual(line["slowest"][0][0], "tests/test_ok.py::test_slow")
+        self.assertGreaterEqual(line["slowest"][0][1], 0.25)
+        self.assertEqual(self.noted(), [])
+
+    def test_an_inner_session_in_the_same_process_writes_nothing(self):
+        r = self.pytest("-p", "pytester", "tests/test_inner.py")
+        line = self.line()
+        self.assertEqual((r.returncode, line["passed"], line["command"]),
+                         (0, 1, "pytest -p no:cacheprovider -p pytester tests/test_inner.py"))
+
+    def test_a_run_killed_outright_is_written_as_killed(self):
+        r = self.pytest("tests/test_kill.py")
+        self.assertEqual(r.returncode, -9)
+        line = self.line()
+        self.assertEqual((line["killed"], line["exit"], line["passed"]), (True, None, None))
+        self.assertGreater(line["wall_s"], 0.3)
+
+
+class GatedTests(PluginProject):
+    def test_inside_a_gate_run_the_session_joins_the_gates_line(self):
+        r = subprocess.run([str(self.gate), pytest_python(), "-m", "pytest", "-p", "no:cacheprovider",
+                            "tests/test_ok.py"], cwd=self.repo, env=self.plugin_env(), capture_output=True,
+                           text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        line = self.line()
+        self.assertEqual((line["kind"], line["source"]), ("run", "gate"), "no line of the session's own")
+        (session,) = line["pytest"]
+        self.assertEqual(set(session), set(pytest_runs.SESSION_FIELDS))
+        self.assertEqual((session["passed"], session["exit"]), (3, 0))
+        tick = 0.011  # the session's start is the process's, to a clock tick
+        self.assertTrue(line["start"] - tick <= session["start"] < session["end"] <= line["end"], (line, session))
+        self.assertFalse(list(timing.running_dir(self.cfg.timing_log).iterdir()))
+
+    def test_a_gate_without_a_running_record_gets_a_line_naming_it(self):
+        self.pytest("tests/test_ok.py", FACTORY_GATE_RUN="abc")
+        line = self.line()
+        self.assertEqual((line["kind"], line["parent"], line["passed"]), ("pytest", "abc", 3))
+
+    def test_a_gate_line_without_pytest_carries_an_empty_list(self):
+        r = subprocess.run([str(self.gate), sys.executable, "-c", "pass"], cwd=self.root, env=self.env(),
+                           timeout=60)
+        self.assertEqual((r.returncode, self.line()["pytest"]), (0, []))
+
+
+class MutantTests(PluginProject):
+    def mutant(self, *args, expect="killed") -> dict:
+        self.pytest(*args, FACTORY_MUTANT="m", FACTORY_MUTANT_EXPECT=expect)
+        return self.line()["mutant"]
+
+    def test_an_assertion_kills(self):
+        self.assertEqual(self.mutant("tests/test_bad.py", "-k", "assert or fail"),
+                         {"name": "m", "expect": "killed", "outcome": "killed", "as_expected": True})
+
+    def test_a_passing_run_survives(self):
+        self.assertEqual(self.mutant("tests/test_ok.py", expect="survives"),
+                         {"name": "m", "expect": "survives", "outcome": "survived", "as_expected": True})
+
+    def test_an_error_without_an_assertion_is_a_crash(self):
+        self.assertEqual(self.mutant("tests/test_bad.py", "-k", "type or setup")["outcome"], "crashed")
+
+    def test_a_run_killed_outright_is_a_crash(self):
+        self.assertEqual(self.mutant("tests/test_kill.py")["outcome"], "crashed")
+
+    def test_no_expectation_records_none(self):
+        self.pytest("tests/test_ok.py", FACTORY_MUTANT="m")
+        self.assertEqual(self.line()["mutant"],
+                         {"name": "m", "expect": None, "outcome": "survived", "as_expected": None})
+
+
+class FailOpenTests(PluginProject):
+    extra_toml = """
+        [timing]
+        log = "blocker/timing.jsonl"
+        """
+
+    def test_an_unwritable_log_leaves_the_run_alone_and_is_noted(self):
+        (self.root / "blocker").write_text("a file where the log's folder should be")
+        self.same_run("tests/test_bad.py")
+        self.same_run("-n", "2", "tests/test_ok.py")
+        self.assertTrue(any(n.startswith("pytest timing: ") for n in self.noted()), self.noted())
+
+    def test_no_config_leaves_the_run_alone_and_is_noted(self):
+        self.same_run("tests/test_ok.py", FACTORY_CONFIG=str(self.root / "missing.toml"))
+        self.assertTrue(any("missing.toml" in n for n in self.noted()), self.noted())
+
+
+# ---------------------------------------------------------------- the views
+
+
+def _pytest_line(start, end, branch="b", repo="r", slowest=(), mutant=None):
+    return {"kind": "pytest", "repo": repo, "branch": branch, "start": start, "end": end,
+            "slowest": [list(s) for s in slowest], "mutant": mutant}
+
+
+def _gate_line(start, end, branch="b", repo="r", sessions=()):
+    return {"kind": "run", "source": "gate", "repo": repo, "branch": branch, "start": start, "end": end,
+            "pytest": [{"start": a, "end": b, "slowest": [], "mutant": None} for a, b in sessions]}
+
+
+class ViewTests(unittest.TestCase):
+    LINES = [
+        _pytest_line(100, 110), _pytest_line(105, 115),  # overlapping: 15 s, not 20
+        _pytest_line(200, 230, mutant={"name": "m"}),
+        _gate_line(300, 340, sessions=[(301, 339)]),  # gated 40 s, of which 38 in pytest
+        _gate_line(320, 350),  # overlaps the first gate run: gated 50 s in all
+        _pytest_line(100, 200, branch="other"),
+        {"kind": "export", "repo": "r", "branch": "b", "start": 0, "end": 1000},
+    ]
+
+    def test_branch_time_counts_overlaps_once_and_gated_sessions_as_pytest(self):
+        rows = {r["branch"]: r for r in pytest_runs.branch_rows(self.LINES)}
+        b = rows["b"]
+        self.assertEqual((b["sessions"], b["pytest_s"], b["mutants"], b["mutant_s"]), (4, 15 + 30 + 38, 1, 30))
+        self.assertEqual((b["gated_runs"], b["gated_s"], b["either_s"]), (2, 50, 15 + 30 + 50))
+        self.assertEqual((b["first"], b["last"]), (100, 350))
+        self.assertEqual(rows["other"]["pytest_s"], 100)
+        self.assertEqual([r["branch"] for r in pytest_runs.branch_rows(self.LINES, repo="nope")], [])
+
+    def test_slowest_over_the_repos_recent_sessions(self):
+        lines = [_pytest_line(i, i + 1, slowest=[("t::a", float(i)), ("t::b", 2.5)]) for i in range(1, 6)]
+        lines.append(_pytest_line(0, 1, repo="x", slowest=[("t::z", 99.0)]))
+        rows, n = pytest_runs.slowest_rows(lines, "r", window=3)
+        self.assertEqual(n, 3)
+        self.assertEqual([(r["test"], r["sessions"], r["median_s"], r["max_s"], r["last_s"]) for r in rows],
+                         [("t::a", 3, 4.0, 5.0, 5.0), ("t::b", 3, 2.5, 2.5, 2.5)])
+
+    def test_the_series_report_leaves_pytest_lines_out(self):
+        lines = [_pytest_line(1, 2), {"kind": "run", "repo": "r", "series": "s", "start": 1, "end": 2,
+                                      "wall_s": 1, "exit": 0}]
+        self.assertEqual([r["series"] for r in timing.report_rows(lines, 10, 20.0)], ["s"])
+
+
+class CommandTests(PluginProject):
+    def factory(self, *args) -> str:
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(cli.main(["--config", str(self.cfg_path), "timings", *args]), 0)
+        return out.getvalue()
+
+    def test_timings_pytest_and_slowest_read_the_plugins_lines(self):
+        self.pytest("tests/test_ok.py")
+        (row,) = json.loads(self.factory("--pytest", "--json"))
+        self.assertEqual((row["repo"], row["branch"], row["sessions"], row["gated_runs"]), ("repo", "feat", 1, 0))
+        self.assertIn("feat", self.factory("--pytest"))
+        rows = json.loads(self.factory("--slowest", "repo", "--json"))
+        self.assertEqual(rows[0]["test"], "tests/test_ok.py::test_slow")
+        self.assertIn("tests/test_ok.py::test_slow", self.factory("--slowest", "repo"))
+        self.assertIn("no pytest sessions of nope", self.factory("--slowest", "nope"))
+
+
+if __name__ == "__main__":
+    unittest.main()

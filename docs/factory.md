@@ -21,7 +21,7 @@ Background and evidence: the vault research note *the control session as an acci
 | Policy | Owner judgement no script can check | a file the project names (`paths.policy`); briefs point to it |
 | Observer | Reads the state, shows it, carries the owner's answers back | `factory status`, `factory watch`, `factory ui` |
 | Gate | One machine-wide lock for long and heavy runs: three slots, `--exclusive` takes all three; parallel suites share the slots, or run one at a time when the machine is quiet; a run killed for memory is re-run once | `gate` (source here; the project installs a copy where its sessions call it) |
-| Timing log | One JSON line per gate run: repo, commit, command, mode, wait, wall, exit, peak RSS of the whole run, THP | `timing.py`, `factory timings` |
+| Timing log | One JSON line per gate run: repo, commit, command, mode, wait, wall, exit, peak RSS of the whole run, THP; and per pytest session outside a gate run (counts, failures, slowest tests, a mutant's outcome) | `timing.py`, `pytest_runs.py`, `pytest_plugin/`, `factory timings` |
 | Nightly | Heavy checks on each fleet repo's main, one at a time under `gate --exclusive`, from a systemd user timer | `nightly.py`, `factory nightly` |
 | Signal | One problem a night found, keyed by repo + check + subject, triaged by the owner | `signals.py`, `factory signals`, `hooks/factory_signals.py` |
 
@@ -85,7 +85,9 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `answer [--plan P] <id> "<text>"` | Answer from the command line |
 | `ui [--port 8765]` | The status page on localhost (below): a section per controlled plan, then the fleet's shared parts |
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
-| `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (repo + command) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct` |
+| `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (repo + command) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct`. pytest sessions are not series |
+| `timings --pytest [--repo R] [--json]` | Per repo and branch: wall time in pytest sessions (gated ones included), in mutant runs among them, in gate runs, and in either; each with overlaps counted once, and the span from first start to last end |
+| `timings --slowest REPO [--window N] [--json]` | The 20 slowest tests over REPO's last N pytest sessions (default 20): each test's median, max and last duration over the sessions whose slowest list names it |
 | `nightly run [--scheduled] [--only repo[:check]]` | One night (see below). `--scheduled` (the timer) applies the window and once-a-night rules |
 | `nightly plan` | The night as a dry run: every step and command, nothing run |
 | `nightly install-timer [--print]` | Writes `~/.config/systemd/user/factory-nightly.{service,timer}` and enables the timer |
@@ -238,7 +240,9 @@ summed RSS of the command's process tree once a second, keeps the largest single
 signal) and appends one line to `[timing] log` (default `<state_dir>/timing.jsonl`). A run whose wrapper
 is killed outright is folded into the log as `killed` by the next reader, from `<log>.running/`.
 `$GATE_SERIES` names a series when the command line carries paths that change per run; `kind` and
-`parent` leave room for other lines (the nightly writes `export` lines; `test` is reserved).
+`parent` leave room for other lines (the nightly writes `export` lines, the pytest plugin `pytest` lines).
+The command runs with `FACTORY_GATE_RUN=<id>`; every gate line has `pytest`, the pytest sessions that ran
+inside it (below), `[]` for none.
 
 The command runs with `FACTORY_GATE_HELD=<mode>`. A gate called inside it (a kit script that gates its own
 steps, run under an outer `--exclusive`) runs at once, untimed, when the held mode covers its own
@@ -247,6 +251,70 @@ exit 2: before this, a nested `--exclusive` waited forever on its parent's lock.
 
 Install the gate by copying `tools/factory/gate` (its locks live beside the copy); test the copy, then
 `mv` it over the old one.
+
+## pytest runs
+
+Every pytest session, gated or not, is measured by the kit's pytest plugin,
+`tools/factory/pytest_plugin/factory_pytest.py`. Its folder holds only that module, so putting it on
+`PYTHONPATH` adds nothing else. It works under `.venv/bin/pytest`, `python -m pytest` and `uv run pytest` in
+any repo, with or without pytest-xdist. `-p no:factory_pytest` turns it off for one run.
+
+| Env | Meaning |
+|---|---|
+| `PYTEST_PLUGINS=factory_pytest` and the plugin folder on `PYTHONPATH` | loads it (both needed: pytest fails with "Error importing plugin" when the first reaches a run the second does not) |
+| `FACTORY_PYTHON` | the Python that runs the kit's watcher, default `/usr/bin/python3` (as the gate); the run's own Python when that is not executable |
+| `FACTORY_CONFIG`, `FACTORY_PROJECT`, `FACTORY_SESSION`, `TMUX` | as for the rest of the kit: which log, which session |
+| `FACTORY_GATE_RUN=<id>` | set by the gate: the session goes into that gate run's line |
+| `FACTORY_MUTANT=<name>`, `FACTORY_MUTANT_EXPECT=killed\|survives` | the run is a mutant's: its line gets the outcome |
+
+At session start the plugin starts a watcher (`pytest_runs.watch`, in a process session of its own) that
+resolves the log, the repo and the session while the tests run. At session end (after every other plugin's,
+so the exit status is final) it hands the watcher its results and waits at most 5 s for the write. A pytest
+killed outright (a signal, `timeout`, `memcap`) never reaches session end: the watcher sees it go and writes
+the session as killed. Under xdist only the controller writes, from the reports it receives; each worker
+classifies its own failures (the exception exists only there) into a folder the controller passes in
+`workerinput`, so a crashed worker's are still read. An inner session in the same process (pytester's inline
+runs) writes nothing.
+
+Fail open: any error in the plugin or the watcher is swallowed and noted in the kit's errors (`factory check`,
+sources "pytest plugin" and "pytest timing"); a missing config or an unwritable log is noted the same way. The
+plugin prints nothing and never changes the exit status: the run's output and exit are what they would be
+without it. When the watcher cannot be started at all, nothing is noted.
+
+A session outside any gate run is one line:
+
+| Field | Meaning |
+|---|---|
+| `v`, `kind`, `source`, `id` | `1`, `"pytest"`, `"pytest"`, the session's id |
+| `repo`, `branch`, `worktree`, `commit`, `session` | from git at the session's cwd, as a gate line; `FACTORY_SESSION` or the tmux session |
+| `command`, `cwd` | `pytest` and the arguments as pytest got them; where it ran |
+| `start`, `end`, `wall_s` | the process's start (to a clock tick) to the session's end |
+| `exit`, `killed` | pytest's exit status; `killed` true (and `exit` null, every count null) when it died before its end |
+| `workers` | xdist's worker count, null without xdist |
+| `collected`, `deselected`, `passed`, `failed`, `errors`, `skipped`, `xfailed`, `xpassed` | as pytest's summary counts them; `collected` before deselection, a collection error an error |
+| `failures` | `{"assertion": n, "error": n}`: each failed or errored phase by assertion (an `AssertionError`, or pytest's `Failed`: `pytest.fail`, a `pytest.raises` that saw nothing, a strict xpass) or by any other exception (pytest-timeout's `Failed: Timeout` counts here) |
+| `ends` | each failed phase's exception name and how many: `TypeError`, `Timeout`, `collection error`, `worker crashed` (xdist), `unknown` |
+| `slowest` | the 20 slowest test ids, `[id, seconds]`, setup + call + teardown |
+| `mutant` | null, or `{name, expect, outcome, as_expected}`: outcome `killed` (exit 1, some failure by assertion, none ending in `MemoryError`, `Timeout` or `worker crashed`), `survived` (exit 0), `crashed` (anything else, a killed run included); `as_expected` null without a valid expectation |
+| `parent` | null; a gate run's id when the session ran inside one whose line was already written |
+
+Inside a gate run the session writes no line of its own: its fields from `id` on (no identity, which the gate
+line has) go into that line's `pytest` list. `factory timings --pytest` counts them as pytest time and the gate
+run as gated time; `--slowest` reads both.
+
+### Turning it on for every session
+
+Control applies this after landing (back up `~/.claude/settings.json` first): add to its `env` object
+
+```json
+"PYTEST_PLUGINS": "factory_pytest",
+"PYTHONPATH": "/home/leo/projects/leos_claude_starter/tools/factory/pytest_plugin"
+```
+
+Every Claude Code session started afterwards, in any worktree, then has both. Before that, check that no tool
+the sessions run replaces `PYTHONPATH` for a pytest child without keeping the inherited value: there pytest
+would find `PYTEST_PLUGINS` and fail to import the plugin. Composite's `tools/qa/mutants.py` (`child_env`) does
+replace it (2026-12-20); it must append the inherited `PYTHONPATH` (or drop `PYTEST_PLUGINS`) first.
 
 ## Load: full use and quiet
 
@@ -357,4 +425,6 @@ counts as done).
 ## Tests
 
 `cd tools && python3 -m unittest discover -s factory/tests -t .`; as the starter's land gate, through the gate with
-`GATE_SERIES="factory kit"` (above). The note CLI's plan fields are tested there too (`test_plan_fields.py`).
+`GATE_SERIES="factory kit"` (above). The pytest plugin's tests run a real pytest with pytest-xdist:
+`$FACTORY_TEST_PYTHON`, or the one `uv run --offline --no-project --with pytest --with pytest-xdist` finds in uv's
+cache; without either they fail rather than skip. The note CLI's plan fields are tested there too (`test_plan_fields.py`).

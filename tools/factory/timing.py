@@ -7,10 +7,15 @@ failure: it is run once more, and the crash and the re-run are two lines (`_cras
 lands in the log: the wrapper keeps `<log>.running/<id>.json` fresh while it runs, and any reader
 folds an entry whose wrapper is gone into the log as `killed`.
 
+The command runs with FACTORY_GATE_RUN=<id>. A pytest session inside it (the kit's pytest plugin) writes no
+line of its own: it leaves its record in `<log>.running/<id>.pytest/`, and the run's line carries them all
+as `pytest` (`take_pytest`).
+
 Line schema, version 1 (`kind` and `parent` leave room for other kinds of line):
-  kind "run":    one gate run (fields in `_start_record`)
+  kind "run":    one gate run (fields in `_start_record`, `pytest` the sessions inside it)
   kind "export": one export a nightly check measured (world, config, wall_s, max_proc_rss_kb, thp, parent)
-  kind "test":   reserved for pytest per-test durations; nothing writes it yet
+  kind "pytest": one pytest session outside any gate run (factory/pytest_runs.py; `parent` a gate run's id
+                 when the gate's line was already written)
 """
 
 from __future__ import annotations
@@ -87,6 +92,24 @@ def append(log: Path, records: list[dict]) -> None:
             _append_unlocked(log, records)
 
 
+def pytest_dir(log: Path, run_id: str) -> Path:
+    """Where the pytest sessions of gate run `run_id` leave their records until the run's line is written."""
+    return running_dir(log) / f"{run_id}.pytest"
+
+
+def take_pytest(log: Path, run_id: str) -> list[dict]:
+    """The pytest sessions' records of gate run `run_id`, oldest first, removed. Hold the log's lock."""
+    d = pytest_dir(log, run_id)
+    out = []
+    for f in sorted(d.glob("*.json")):
+        if (rec := state.read_json(f)) is not None:
+            out.append(rec)
+        f.unlink()
+    if d.is_dir():
+        d.rmdir()
+    return sorted(out, key=lambda r: r.get("start") or 0)
+
+
 def fold_orphans(log: Path) -> int:
     """Move every running entry whose wrapper is gone into the log as killed. Returns how many."""
     rdir = running_dir(log)
@@ -107,7 +130,7 @@ def fold_orphans(log: Path) -> int:
                 continue
             if state.pid_alive(rec.get("pid"), rec.get("pid_start")):
                 continue
-            rec.update(end=rec.get("last_seen"), exit=None, killed=True)
+            rec.update(end=rec.get("last_seen"), exit=None, killed=True, pytest=take_pytest(log, rec["id"]))
             rec["wall_s"] = round(rec["end"] - rec["start"], 3) if rec.get("end") and rec.get("start") else None
             for k in ("pid", "pid_start", "last_seen"):
                 rec.pop(k, None)
@@ -444,7 +467,8 @@ def _attempt(cmd: list[str], mode: str, queued: float | None, ctl: _Control, run
         state.record_error("gate kernel log", f"only exit 137 counts as a crash: {type(exc).__name__}: {exc}")
 
     try:
-        proc = subprocess.Popen(cmd, close_fds=False, **_tee_target())  # the gate's lock fds stay inherited
+        proc = subprocess.Popen(cmd, close_fds=False, env={**os.environ, "FACTORY_GATE_RUN": run_id},
+                                **_tee_target())  # the gate's lock fds stay inherited
     except OSError as exc:
         print(f"gate: {cmd[0]}: {exc.strerror}", file=sys.stderr)
         code = 127 if isinstance(exc, FileNotFoundError) else 126
@@ -499,6 +523,7 @@ def _finish(rec, log, code, peak, max_proc, sig=None, crash=None, line_id=None) 
                 "exit": code, "signal": sig, "killed": False, "crash": crash,
                 "peak_rss_kb": max(peak, max_proc), "max_proc_rss_kb": max_proc}
         with _Locked(log):
+            line["pytest"] = take_pytest(log, rec["id"])
             _append_unlocked(log, [line])
             (running_dir(log) / f"{rec['id']}.json").unlink(missing_ok=True)
 
@@ -517,10 +542,10 @@ def ok(rec: dict) -> bool:
 
 
 def series(lines: list[dict], kind: str | None = None, repo: str | None = None) -> dict[tuple, list[dict]]:
-    """(kind, repo, series) -> its lines, oldest first."""
+    """(kind, repo, series) -> its lines, oldest first. pytest lines have no series (`pytest_runs` reports them)."""
     out: dict[tuple, list[dict]] = {}
     for r in sorted(lines, key=lambda r: r.get("start") or r.get("end") or 0):
-        if kind and r.get("kind") != kind or repo and r.get("repo") != repo:
+        if r.get("kind") == "pytest" or kind and r.get("kind") != kind or repo and r.get("repo") != repo:
             continue
         out.setdefault((r.get("kind"), r.get("repo"), r.get("series")), []).append(r)
     return out
