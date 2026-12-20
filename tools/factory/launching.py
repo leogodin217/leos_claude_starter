@@ -201,38 +201,56 @@ def continuation_text(name: str, sha: str, branch: str, handoff: Path, notes: li
     return "\n".join(lines) + "\n"
 
 
-def removal_only(wt: Path, base: str, tip: str, folder: str) -> tuple[list[str], str]:
-    """The commits base..tip when `base` is an ancestor of `tip` and each of them, with one parent, only
-    deletes files under `folder` (the sprint folder's removal at ACCEPT); else ([], why not)."""
+SPRINTS = "docs/sprints/"
+
+
+def removal_only(wt: Path, main: str, base: str, tip: str) -> tuple[list[str], str, str]:
+    """(the commits base..tip, the folder, "") when `base` is an ancestor of `tip` and each of those commits,
+    with one parent, only deletes files of one folder docs/sprints/<x>/ that the branch itself added (absent
+    at merge-base(main, base); what they delete was there at `base`): the sprint folder's removal at ACCEPT,
+    whatever the sprint is called. Else ([], "", why not)."""
     if records.git(wt, "merge-base", "--is-ancestor", base, tip).returncode != 0:
-        return [], f"{tip[:9]} does not descend from {base[:9]}"
+        return [], "", f"{tip[:9]} does not descend from {base[:9]}"
+    fork = records.git_out(wt, "merge-base", main, base)
+    if not fork:
+        return [], "", f"no merge base of {main} and {base[:9]}"
     out = records.git_out(wt, "rev-list", "--reverse", "--parents", f"{base}..{tip}")
     if out is None:
-        return [], f"git rev-list {base[:9]}..{tip[:9]} failed"
-    commits = []
+        return [], "", f"git rev-list {base[:9]}..{tip[:9]} failed"
+    commits, folder = [], ""
     for line in out.splitlines():
         c, *parents = line.split()
         if len(parents) != 1:
-            return [], f"{c[:9]} is a merge"
+            return [], "", f"{c[:9]} is a merge"
         changes = records.git_out(wt, "diff-tree", "-r", "--no-commit-id", "--name-status", "--no-renames", c)
         if changes is None:
-            return [], f"git diff-tree {c[:9]} failed"
+            return [], "", f"git diff-tree {c[:9]} failed"
         if not changes.strip():
-            return [], f"{c[:9]} changes no file"
+            return [], "", f"{c[:9]} changes no file"
         for change in changes.splitlines():
             status, _, path = change.partition("\t")
-            if status != "D" or not path.startswith(folder):
-                return [], f"{c[:9]} {'deletes' if status == 'D' else 'adds or changes'} {path}"
+            if status != "D":
+                return [], "", f"{c[:9]} adds or changes {path}"
+            parts = path.split("/")
+            if not path.startswith(SPRINTS) or len(parts) < 4:
+                return [], "", f"{c[:9]} deletes {path}, outside a sprint folder"
+            here = "/".join(parts[:3]) + "/"
+            if not folder:
+                if records.git(wt, "cat-file", "-e", f"{fork}:{here.rstrip('/')}").returncode == 0:
+                    return [], "", f"{c[:9]} deletes {path}: {here} was on {main} before the branch ({fork[:9]})"
+                folder = here
+            elif here != folder:
+                return [], "", f"{c[:9]} deletes {path}: a second folder besides {folder}"
         commits.append(c)
-    return commits, ""
+    return commits, folder, ""
 
 
-def tip_checks(p: Procedure, wt: Path, sha: str, removal_of: str | None = None) -> str | None:
+def tip_checks(p: Procedure, wt: Path, sha: str, main: str | None = None) -> str | None:
     """The full sha when `sha` (7 to 40 hex digits) names the worktree's tip and the worktree is clean.
 
-    With `removal_of` (a folder; land only, control 2026-12-19): the tip may also descend from `sha` by
-    commits that only delete files under that folder; then p.data["tip"] is the tip and
-    p.data["removals"] those commits."""
+    With `main` (land only, control 2026-12-19, amended 2026-12-20): the tip may also descend from `sha` by
+    commits that only delete files of the sprint folder the branch added (`removal_only`); then
+    p.data["tip"] is the tip, p.data["removals"] those commits and p.data["folder"] the folder."""
     if not re.fullmatch(r"[0-9a-f]{7,40}", sha):
         p.check(False, f"{sha!r} is not a commit's sha (7 to 40 hex digits): control names the commit it accepts")
         return None
@@ -241,14 +259,15 @@ def tip_checks(p: Procedure, wt: Path, sha: str, removal_of: str | None = None) 
     ok = full is not None and full == tip
     if ok:
         p.check(True, f"tip is {sha}")
-    elif full and tip and removal_of:
-        removals, why = removal_only(wt, full, tip, removal_of)
+    elif full and tip and main:
+        removals, folder, why = removal_only(wt, main, full, tip)
         ok = bool(removals)
-        p.check(ok, f"tip {tip[:9]} is {sha} plus only the removal of {removal_of}: "
+        p.check(ok, f"tip {tip[:9]} is {sha} plus only the removal of {folder}, a sprint folder the branch added: "
                 f"{', '.join(c[:9] for c in removals)}" if ok else
-                f"tip is {tip[:9]}, not {sha}, nor {sha} plus only the removal of {removal_of} ({why})")
+                f"tip is {tip[:9]}, not {sha}, nor {sha} plus only the removal of a sprint folder the branch added "
+                f"({why})")
         if ok:
-            p.data.update(tip=tip, removals=removals)
+            p.data.update(tip=tip, removals=removals, folder=folder)
     else:
         p.check(False, f"tip is {(tip or '?')[:12]}, not {sha}")
     dirty = records.git_out(wt, "status", "--porcelain")
@@ -258,16 +277,19 @@ def tip_checks(p: Procedure, wt: Path, sha: str, removal_of: str | None = None) 
 
 
 def report_check(p: Procedure, cfg: Config, name: str, wt: Path, verdict: str, sha: str) -> report.Report | None:
-    rep = report.find(cfg, name, wt)
-    prefix = report.names(rep, verdict, sha)
+    """The latest report that gives `verdict <sha>`; the reports after it (a note that the sprint folder is
+    removed, a timer's note) are named in the check line, and do not hide it."""
+    rep, prefix, later = report.naming(cfg, name, wt, verdict, sha)
     if prefix:
-        p.check(True, f"last report ({rep.at}) says {verdict} {prefix}")
-    elif rep is None:
+        after = (f"; {len(later)} later report{'s' if len(later) > 1 else ''}, the last ({later[-1].at}): "
+                 f"\"{report.first_line(later[-1])[:100]}\"" if later else "")
+        p.check(True, f"report ({rep.at}) says {verdict} {prefix}{after}")
+    elif not later:
         p.check(False, f"no report from {name} (no \"{report.MARK}\" text)")
     else:
-        first = rep.text[rep.text.index(report.MARK):].splitlines()[0][:100]
-        p.check(False, f"last report ({rep.at}) does not say {verdict} {sha[:9]}: \"{first}\"")
-    return rep if prefix else None
+        p.check(False, f"no report says {verdict} {sha[:9]}; the last ({later[-1].at}): "
+                f"\"{report.first_line(later[-1])[:100]}\"")
+    return rep
 
 
 def old_session_check(p: Procedure, session: str) -> bool:
@@ -328,7 +350,8 @@ def worker_check(p: Procedure, what: str) -> None:
 
 def handoff_check(p: Procedure, handoff: Path, started: float, sha: str) -> None:
     if not handoff.is_file():
-        p.check(False, f"{handoff} does not exist")
+        p.check(False, f"{handoff} does not exist: relaunch reads <handoffs>/<branch>/HANDOFF.md, the branch's "
+                "name, not the sprint's")
         return
     fresh = handoff.stat().st_mtime > started
     named = any(sha.startswith(t) for t in re.findall(r"\b[0-9a-f]{7,40}\b", handoff.read_text()))

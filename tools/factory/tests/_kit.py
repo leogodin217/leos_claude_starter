@@ -203,12 +203,13 @@ class Kit(Project):
 
     # ------------------------------------------------------------ reports
 
-    def write_report(self, worktree: Path, text: str, session_id: str = "s1") -> Path:
+    def write_report(self, worktree: Path, text: str, session_id: str = "s1", at: str = "2026-12-19T10:00:00Z"
+                     ) -> Path:
         d = self.projects / report.project_folder(worktree)
         d.mkdir(parents=True, exist_ok=True)
         t = d / f"{session_id}.jsonl"
         lines = [{"type": "user", "message": {"content": "go"}},
-                 {"type": "assistant", "timestamp": "2026-12-19T10:00:00Z",
+                 {"type": "assistant", "timestamp": at,
                   "message": {"content": [{"type": "text", "text": text}]}}]
         with open(t, "a") as f:
             for l in lines:

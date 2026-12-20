@@ -2,6 +2,7 @@
 
 The transcript is the one the session's heartbeat names, or else the newest transcript in the
 worktree's project folder (~/.claude/projects/<the worktree's path, every other character a dash>).
+land and relaunch read instead the latest report that gives their verdict for the sha (`naming`).
 """
 
 from __future__ import annotations
@@ -40,8 +41,9 @@ def transcript(cfg: Config, name: str, worktree: Path | str) -> Path | None:
     return found[-1] if found else None
 
 
-def last_report(path: Path) -> Report | None:
-    last = None
+def reports(path: Path) -> list[Report]:
+    """Every text block of the transcript that holds the mark, oldest first."""
+    out = []
     with open(path, errors="replace") as f:
         for line in f:
             try:
@@ -53,13 +55,37 @@ def last_report(path: Path) -> Report | None:
             content = (x.get("message") or {}).get("content") or []
             for part in content if isinstance(content, list) else []:
                 if isinstance(part, dict) and part.get("type") == "text" and MARK in part.get("text", ""):
-                    last = Report(path, x.get("timestamp", ""), part["text"])
-    return last
+                    out.append(Report(path, x.get("timestamp", ""), part["text"]))
+    return out
+
+
+def last_report(path: Path) -> Report | None:
+    found = reports(path)
+    return found[-1] if found else None
 
 
 def find(cfg: Config, name: str, worktree: Path | str) -> Report | None:
     t = transcript(cfg, name, worktree)
     return last_report(t) if t else None
+
+
+def first_line(rep: Report) -> str:
+    """The report's text from the mark to the end of that line."""
+    return rep.text[rep.text.index(MARK):].splitlines()[0].strip() if MARK in rep.text else rep.text.strip()
+
+
+def naming(cfg: Config, name: str, worktree: Path | str, verdict: str, sha: str
+           ) -> tuple[Report | None, str | None, list[Report]]:
+    """The latest report that gives `verdict` with a prefix of `sha`, that prefix, and every report after it
+    (D8 amendment 2026-12-20: a later report, such as one saying the sprint folder is removed, does not hide
+    it). When none gives it: (None, None, every report)."""
+    t = transcript(cfg, name, worktree)
+    found = reports(t) if t else []
+    for i in range(len(found) - 1, -1, -1):
+        prefix = names(found[i], verdict, sha)
+        if prefix:
+            return found[i], prefix, found[i + 1:]
+    return None, None, found
 
 
 def names(rep: Report | None, verdict: str, sha: str) -> str | None:

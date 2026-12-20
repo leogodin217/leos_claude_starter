@@ -88,7 +88,7 @@ Filenames: slug only, lowercase, hyphenated (e.g., `state-store-resume-bug.md`).
 | `retro` | (no status) | `sprint` (req, repo path), `sprint-end` (req, date) |
 | `decision` | `active \| superseded` | `decided-on` (req, date), `alternatives` (text), `supersedes` (wikilink) |
 | `research` | `in-progress \| complete \| abandoned` | `sources` (URL list), `conclusion` (text) |
-| `plan` | `active \| complete \| wont-do` | `repos` (req, list of registered repos — the repos this plan coordinates, author order preserved). No `area`. Optional, all three or none: `control` (the plan's control folder), `short-name` (what factory commands and `/control` take), `handoffs` (where `<sprint>/HANDOFF.md` lives) — see rule 9. |
+| `plan` | `active \| complete \| wont-do` | `repos` (req, list of registered repos — the repos this plan coordinates, author order preserved). No `area`. Optional, all three or none: `control` (the plan's control folder), `short-name` (what factory commands and `/control` take), `handoffs` (where `<branch>/HANDOFF.md` lives, the branch's name, which `factory relaunch` reads) — see rule 9. |
 
 **`discovered-in` + `batch` (findings).** `discovered-in` is a controlled *context* — how the finding surfaced: `qa \| code-review \| arch-design \| arch-review \| planning \| other`. `batch` is a free grouping slug (sprint / round / topic, e.g. `snapshot-resume`, `nhs-perf`). They were one composite `context__instance` field; now split so each half is queryable.
 

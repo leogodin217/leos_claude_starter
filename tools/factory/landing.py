@@ -83,7 +83,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
     if not resuming:
         p.check(True, f"session {name}: plan {plan.short_name}, {repo.name} (ci {repo.ci}), branch {rec.branch}, "
                 f"worktree {wt}" + (" (record derived from tmux; saved before the first step)" if res.derived else ""))
-        p.key = tip_checks(p, wt, sha, removal_of=f"docs/sprints/{rec.branch}/") or sha
+        p.key = tip_checks(p, wt, sha, main=repo.main) or sha
         rep = report_check(p, cfg, name, wt, "READY FOR ACCEPT", p.key)
         overridden = []
         g = goldens.check(res)
@@ -123,7 +123,11 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
     if res.derived:
         p.before_first_step = lambda: records.save(cfg, rec)
     key, branch, data = p.key, rec.branch, p.data
-    landing = data.get("tip", key)  # the accepted sha, or its descendant that only removes the sprint folder
+    landing = data.get("tip", key)  # the accepted sha, or its descendant that only removes its sprint folder
+
+    def accepted() -> report.Report | None:
+        """The accept report (read again on a resumed run, which skipped the checks)."""
+        return rep or report.naming(cfg, name, wt, "READY FOR ACCEPT", key)[0]
 
     # ------------------------------------------------------------ steps
 
@@ -138,7 +142,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
         return None
 
     def open_pr():
-        body = (rep or report.find(cfg, name, wt))
+        body = accepted()
         data["pr"] = _pr_number(sh(create, cwd=main, input=body.text if body else title))
         return f"opened PR #{data['pr']}"
 
@@ -210,7 +214,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
         text = (f"{repo.name.upper()} PR #{data.get('pr', '<n>')} ({branch}, session {name}) MERGED on {how}; "
                 f"main {(data.get('main') or '<sha>')[:9]}")
         if data.get("removals"):
-            text += (f"; landed {landing[:9]}: {key[:9]} plus only the removal of docs/sprints/{branch}/ "
+            text += (f"; landed {landing[:9]}: {key[:9]} plus only the removal of {data['folder']} "
                      f"({', '.join(c[:9] for c in data['removals'])})")
         if data.get("overridden"):
             text += f"; {' and '.join(data['overridden'])} overridden: {data['reason']}"
@@ -243,7 +247,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
     ]
     code = p.run(steps)
     if code == 0:
-        left_to_control(plan, name, branch, rep or report.find(cfg, name, wt))
+        left_to_control(plan, name, branch, accepted())
     return code
 
 

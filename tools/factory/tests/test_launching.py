@@ -149,6 +149,15 @@ class RelaunchTests(Kit):
         last = (self.control / "DECISIONS.md").read_text().splitlines()[-1]
         self.assertIn(f"tst-a HANDOFF READY at {self.sha[:9]} (pushed as a backup); tst-b launched in {self.wt}", last)
 
+    def test_a_later_timer_note_does_not_hide_the_handoff_report(self):
+        note = ("Control session: that notice was only the backup timer I set while the last spike ran; nothing has "
+                "changed since my report above.")
+        self.write_report(self.wt, note, at="2026-12-20T04:29:30.370Z")
+        code, out = self.relaunch("--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"report (2026-12-19T10:00:00Z) says HANDOFF READY {self.sha[:9]}; 1 later report, the last "
+                      "(2026-12-20T04:29:30.370Z): \"Control session: that notice was only the backup timer", out)
+
     def test_dry_run_changes_nothing(self):
         before = self.snapshot_files()
         code, out = self.relaunch("--dry-run")
@@ -174,9 +183,13 @@ class RelaunchTests(Kit):
         (self.wt / "stray.txt").write_text("x")
         self.assert_refused("worktree is not clean")
         (self.wt / "stray.txt").unlink()
-        self.write_report(self.wt, "Control session: BATCH DONE")
-        self.assert_refused("does not say HANDOFF READY")
-        self.write_report(self.wt, f"Control session: HANDOFF READY {self.sha[:9]}")
+        self.write_report(self.wt, "Control session: BATCH DONE", "s2")  # a newer transcript
+        self.assert_refused(f"no report says HANDOFF READY {self.sha[:9]}")
+        self.write_report(self.wt, f"Control session: HANDOFF READY {self.sha[:9]}", "s2")
+        # queue-a, 2026-12-20 06:50: the handoff was beside the sprint's name, not the branch's.
+        self.handoff.rename(self.handoffs / "sprint1" / "OLD.md")
+        self.assert_refused(f"{self.handoff} does not exist: relaunch reads <handoffs>/<branch>/HANDOFF.md, the "
+                            "branch's name, not the sprint's")
         self.handoff.write_text("# Handoff\n\nno commit named\n")
         self.assert_refused("names no prefix of")
         self.handoff.write_text(f"at {self.sha[:9]}\n")
