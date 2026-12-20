@@ -233,6 +233,31 @@ class FileGoldenTests(Kit):
         self.assertIn("NOT ALLOWED (1 moves)\n  tests/y/golden/new.sql: added", out)
 
 
+class TopLevelSidecarTests(Kit):
+    """queue-b, 2026-12-20: nhs, an example world, keeps its sidecar at the top level; the allowed key
+    `*/sidecar` did not take it, and control added the bare key."""
+
+    def test_star_folder_keys_take_a_top_level_leaf(self):
+        nhs = {"sidecar": "s0", "tables": {"cases": {"content": "c0", "rows": 3}}}
+        main = self.repos["composite"]
+        self.commit(main, {"tests/goldens/worlds/nhs.json": json.dumps(nhs, indent=1)})
+        wt = self.worktree("composite", "leaving-a-queue-2")
+        self.add_tmux("claude-tst-q", wt)
+        (self.control / "status" / "tst-q.md").write_text("phase: 9\n")
+        (self.control / "allowed" / "leaving-a-queue-2.toml").write_text(
+            'repo = "composite"\n[[move]]\ncause = "sprint end: nhs by the gloss of exited (sidecar only)"\n'
+            'paths = ["tests/goldens/worlds/nhs.json"]\nkeys = ["*/sidecar"]\n')
+        nhs.update(sidecar="s1")
+        nhs["tables"]["cases"]["content"] = "c1"
+        self.commit(wt, {"tests/goldens/worlds/nhs.json": json.dumps(nhs, indent=1)})
+        code, out = self.factory("check-goldens", "tst-q")
+        self.assertEqual(code, 1, out)
+        allowed = out[out.index("ALLOWED"):out.index("NOT ALLOWED")]
+        self.assertIn("  tests/goldens/worlds/nhs.json   [sprint end: nhs by the gloss of exited (sidecar only)]\n"
+                      "    (top): sidecar\n", allowed)
+        self.assertIn("NOT ALLOWED (1 moves)\n  tests/goldens/worlds/nhs.json\n    tables/cases: content\n", out)
+
+
 class GlobTests(unittest.TestCase):
     def test_a_double_star_folder_may_be_no_folder(self):
         self.assertTrue(goldens.glob_match("tests/goldens/a.json", "tests/goldens/**/*.json"))
@@ -241,6 +266,16 @@ class GlobTests(unittest.TestCase):
         self.assertTrue(goldens.glob_match("tests/p/q/golden/r/x.sql", "tests/**/golden/**"))
         self.assertFalse(goldens.glob_match("tests/goldens/a.yaml", "tests/goldens/**/*.json"))
         self.assertFalse(goldens.glob_match("src/golden.py", "tests/**/golden/**"))
+
+    def test_a_star_folder_may_be_no_folder(self):
+        for key in ("sidecar", "w/sidecar", "a/b/sidecar"):
+            self.assertTrue(goldens.glob_match(key, "*/sidecar"), key)
+        self.assertTrue(goldens.glob_match("tables/firings/rows", "*/tables/firings/*"))
+        self.assertTrue(goldens.glob_match("x/y", "x/*/y"))
+        self.assertTrue(goldens.glob_match("a/x/y", "*/x/*/y"))
+        self.assertFalse(goldens.glob_match("notsidecar", "*/sidecar"))
+        self.assertFalse(goldens.glob_match("ab", "a*/b"), "a * inside a folder's name still needs its folder")
+        self.assertFalse(goldens.glob_match("tables/firings", "*/tables/firings/*"))
 
 
 class JudgeTests(unittest.TestCase):

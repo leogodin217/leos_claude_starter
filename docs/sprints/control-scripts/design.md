@@ -45,7 +45,7 @@ names its state (the owner's requirement); (c) one fixed folder per plan, found 
 |---|---|---|
 | `control` | the plan's control folder (layout in D4) | `~/.claude/handoffs/control2` |
 | `short-name` | the name commands and `/control` take: lowercase letters, digits and dashes, unique among plans | `finish` |
-| `handoffs` | where a sprint's handoff lives: `<handoffs>/<sprint>/HANDOFF.md` | `~/.claude/handoffs` |
+| `handoffs` | where a sprint's handoff lives: `<handoffs>/<branch>/HANDOFF.md` (the branch's name, F4) | `~/.claude/handoffs` |
 
 - A plan is **controlled** when its status is one of `[plans] statuses` and it has `control`.
 - Commands take a plan by short name, slug or unique slug prefix (`--plan finish`). `--plan` may be left out only when
@@ -194,7 +194,9 @@ keys = ["*/tables/firings/*", "*/sidecar"]   # optional: which digests inside a 
 A file-level check lost because composite's allowed moves are written per digest ("nhs in firings and the sidecar"). At
 file level, a moved `cases` table in nhs.json would pass under the cause "firings".
 
-**Matching.** All globs use `fnmatch` (`*` spans folders), for the config's globs, `paths` and `keys` alike.
+**Matching.** All globs use `fnmatch` (`*` spans folders), for the config's globs, `paths` and `keys` alike. A `**/`
+(B17), and a `*/` that is a whole folder (F3), may also match no folder: the key `*/sidecar` takes an example world's
+top-level `sidecar`.
 
 **The comparison base.** `git merge-base <main> HEAD` in the worktree:
 - no fetch, no network;
@@ -207,6 +209,7 @@ file level, a moved `cases` table in nhs.json would pass under the cause "firing
 - **The sha is an argument** (`land <name> <sha>`): it records control's acceptance. The command refuses unless the tip
   is that sha and the session's last report says `READY FOR ACCEPT <sha>` (or `HANDOFF READY <sha>`), matching a prefix
   of 7 or more hex digits. Taking the sha from the report alone could land a commit made after control read it.
+  Amended (F1, 2026-12-20): the latest report that says it, not the last report; the reports after it are named.
 - **All refusals come first.** Every precondition known in advance is checked before the first push. A command never
   half-runs for a reason it could have seen.
 - **Resuming.** Options: re-run every step idempotently; keep a journal; both. **Chosen both.** A journal per session
@@ -234,7 +237,9 @@ file level, a moved `cases` table in nhs.json would pass under the cause "firing
   `docs/sprints/<branch>/`. The report check and the local gate stay on `<sha>`; the push and
   `--match-head-commit` take the tip. The check prints those commits, and the DECISIONS line ends with "landed
   <tip>: <sha> plus only the removal of docs/sprints/<branch>/ (<commits>)". Any other change (a file added or
-  changed anywhere, another sprint's folder removed, a merge) refuses as before. Not chosen: the session removing
+  changed anywhere, another sprint's folder removed, a merge) refuses as before. Amended (F2, 2026-12-20): the folder
+  is the one `docs/sprints/<x>/` the branch added (absent at `merge-base(<main>, <sha>)`), whatever its name; the
+  check line and the DECISIONS line name it. Not chosen: the session removing
   the folder before its final gate, because control reads the spec at acceptance and the shared implement-sprint
   skill would change mid-sprint.
 
@@ -444,6 +449,37 @@ plan's watchers in each plan's head (E2). About 20 minutes of the slice.
   0 s +35%") to 5. `factory timings` is unchanged. Lost: the CLI's flag alone (noise buries the real drifts on a page
   read at a glance); changing `timings` too (not asked; it prints every series with its numbers).
 
+### Fast follow build decisions (land-fixes, 2026-12-20)
+
+Three snags `land` and `relaunch` hit on 2026-12-19/20 (control2 DECISIONS.md, 22:52 to 09:28). None escalates (no
+ruling contradicted, no ability removed, nothing composite's or forge's authors or consumers see changes, no scope
+dropped).
+
+- **F1. The report is the latest that gives the verdict for the sha** (dates-b, 22:52: the session's own report that
+  the sprint folder was removed, asked for by control, displaced the accept report). Options: (a) the last report
+  (before: any later line hides it); (b) skip later reports that look like a removal or timer note (prose patterns, a
+  new one each time); (c) the latest report naming `<verdict> <prefix of sha>`. **Chosen (c)**, for land and relaunch
+  alike (one function). The check line names how many reports came after it and the last one's first line, so a later
+  word is never silent; the PR's body and "left to control" read the report found. A later report naming another sha
+  needs no rule: the tip check holds land to `<sha>` or its removal-only descendant. Would change: a session that
+  withdraws a verdict in words with no commit, if control lands without reading the check line.
+- **F2. The sprint folder is the one the branch added, not the branch's name** (queue-b, 09:28: branch
+  leaving-a-queue-2, folder docs/sprints/leaving-a-queue/). Options: (a) `docs/sprints/<branch>/` (before); (b) a sprint
+  name kept in the session record or the allowed file (one more field to get right, and the allowed file's `sprint`
+  must already be the branch); (c) any `docs/sprints/<x>/` absent at `merge-base(<main>, <sha>)`: the branch added
+  it, so removing it leaves main as it was. **Chosen (c)**, one folder only: a second folder's deletion, a file
+  directly in `docs/sprints/`, or a folder main already had refuses, each named. Deleting part of the folder still
+  counts, as before. Would change: a sprint whose documents span two folders.
+- **F3. A `*/` that is a whole folder may match no folder, in every glob** (queue-b: the key `*/sidecar` missed nhs's
+  top-level `sidecar`; control added the bare key). Options: (a) keys only; (b) every glob, as D7 has one rule for
+  the config's globs, `paths` and `keys`. **Chosen (b)**: one rule to read, B17's. In paths it widens an allowed
+  `a/*/x.json` to `a/x.json` (never meant to be refused) and a config glob judges a little more (the strict side).
+  `a*/b` still needs its folder: only a `*` that is the whole folder name drops.
+- **F4. relaunch's handoff is the branch's** (queue-a, 06:50: control's base brief named the sprint's folder). No
+  change to what it reads (B4: the branch keys the base brief, the allowed file and the handoff). Its refusal says
+  so, and docs/factory.md's relaunch row and `handoffs` field name `<handoffs>/<branch>/HANDOFF.md`, so a base brief
+  names that path.
+
 ---
 
 ## 2. Command interfaces
@@ -483,8 +519,9 @@ At "HANDOFF READY <sha>".
   - not a worker session;
   - the session resolves (record, or derived);
   - the worktree's tip is `<sha>` and the worktree is clean;
-  - the last report names `HANDOFF READY <sha>`;
-  - `<handoffs>/<branch>/HANDOFF.md` was written after the session started and names a 7+ digit prefix of `<sha>`;
+  - a report names `HANDOFF READY <sha>` (the latest that does; later reports are named: F1);
+  - `<handoffs>/<branch>/HANDOFF.md` (the branch's name, not the sprint's: F4) was written after the session started
+    and names a 7+ digit prefix of `<sha>`;
   - the next session does not exist. Its name is the last letter moved on by one (`dates-a` → `dates-b`; `--name`
     overrides).
 - **Does:**
@@ -521,8 +558,9 @@ At "READY FOR ACCEPT <sha>".
 - **Checks** (all before the first push):
   - not a worker session;
   - the session resolves;
-  - the tip is `<sha>` and the worktree is clean;
-  - the report names `READY FOR ACCEPT <sha>`;
+  - the tip is `<sha>`, or `<sha>` plus only the removal of the sprint folder the branch added (D8's amendment, F2),
+    and the worktree is clean;
+  - a report names `READY FOR ACCEPT <sha>` (the latest that does; later reports are named: F1);
   - `check-goldens` passes, or `--override` gives a reason;
   - the main checkout is on its main branch and clean.
 - **Does:**

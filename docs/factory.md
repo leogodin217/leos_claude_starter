@@ -100,11 +100,11 @@ Exit codes: 0 done, 1 refused or failed, 2 usage or config error, 3 waiting (re-
 | Command | Use |
 |---|---|
 | `launch [--plan P] <name> <worktree> <brief>` | Starts a worker in tmux (`FACTORY_ROLE=worker`, `FACTORY_PLAN`): the repo's MCP servers off for the worktree, the base brief (relative: to the plan's control folder) plus the identity line; writes the session record |
-| `relaunch <name> <sha> [--name N] [--note T]...` | At `HANDOFF READY <sha>`: pushes the branch as a backup, stops the session, closes its status file, writes the continuation, launches the next session in the same worktree. Resumable |
-| `check-goldens <name> [--allowed FILE]` | The branch's golden moves since `merge-base(main, HEAD)`, judged against `<control>/allowed/<branch>.toml`. Exit 1 on a move not allowed, 2 on a bad allowed file. A repo with `goldens = []` needs no allowed file: it passes with "no goldens declared for <repo>" |
-| `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>`: every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log), then PR, CI or local gates, merge, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
+| `relaunch <name> <sha> [--name N] [--note T]...` | At `HANDOFF READY <sha>`, with `<handoffs>/<branch>/HANDOFF.md` naming the sha (the branch's name, not the sprint's: a base brief names this path): pushes the branch as a backup, stops the session, closes its status file, writes the continuation, launches the next session in the same worktree. Resumable |
+| `check-goldens <name> [--allowed FILE]` | The branch's golden moves since `merge-base(main, HEAD)`, judged against `<control>/allowed/<branch>.toml`. Globs are fnmatch (`*` spans folders); `**/`, and `*/` as a whole folder, also match no folder (`*/sidecar` takes a top-level `sidecar`). Exit 1 on a move not allowed, 2 on a bad allowed file. A repo with `goldens = []` needs no allowed file: it passes with "no goldens declared for <repo>" |
+| `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
 | `record [--plan P] ["<text>"] [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing |
-| `report <name>` | The session's last `Control session:` text, with its transcript and time |
+| `report <name>` | The session's last `Control session:` text, with its transcript and time (land and relaunch read the latest that gives their verdict) |
 | `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or the commands to start one), inbox and open asks, each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
 
 ## Plans under control
@@ -116,7 +116,7 @@ A plan is **controlled** when its status is one of `[plans] statuses` and its no
 |---|---|---|
 | `control` | the plan's control folder | an existing folder holding the layout below; no other plan's |
 | `short-name` | what commands and `/control` take | lowercase letters, digits and dashes; no other plan's |
-| `handoffs` | where a sprint's `<handoffs>/<sprint>/HANDOFF.md` lives | an existing folder |
+| `handoffs` | where a sprint's `<handoffs>/<branch>/HANDOFF.md` lives (the branch's name, which relaunch reads) | an existing folder |
 
 The control folder's layout (`factory check` names what is missing):
 

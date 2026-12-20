@@ -67,10 +67,13 @@ class Landing(Kit):
 class LocalGatesTests(Landing):
     def setUp(self):
         super().setUp()
+        main = self.repos["composite"]
+        self.commit(main, {"docs/sprints/other/spec.md": "an earlier sprint's spec, on main\n"})
+        self.git(main, "push", "-q", "origin", "main")
         self.prepare("composite", "sprint1", "tst-a",
                      {"tests/goldens/worlds/a.json": golden(w__tables__firings__rows=8),
                       "docs/sprints/sprint1/spec.md": "spec\n", "docs/sprints/sprint1/phases/p1.md": "p1\n",
-                      "docs/sprints/other/spec.md": "another sprint's spec\n"},
+                      "docs/sprints/other/more.md": "this branch's note in that folder\n"},
                      'repo = "composite"\n[[move]]\ncause = "settle"\npaths = ["tests/goldens/worlds/a.json"]\n')
 
     def test_the_whole_landing_on_local_gates(self):
@@ -102,8 +105,8 @@ class LocalGatesTests(Landing):
         r1 = self.remove("docs/sprints/sprint1/phases")
         r2 = self.remove("docs/sprints/sprint1")
         code, out = self.land()
-        self.assertIn(f"check  ok    tip {r2[:9]} is {self.sha[:9]} plus only the removal of docs/sprints/sprint1/: "
-                      f"{r1[:9]}, {r2[:9]}", out)
+        self.assertIn(f"check  ok    tip {r2[:9]} is {self.sha[:9]} plus only the removal of docs/sprints/sprint1/, "
+                      f"a sprint folder the branch added: {r1[:9]}, {r2[:9]}", out)
         self.assert_landed(code, out)
         self.assertIn(r2, self.git(self.origin("composite"), "rev-list", "--parents", "-n", "1", "main"))
         merge = next(c for c in self.calls("gh") if c[2] == "merge")
@@ -124,12 +127,45 @@ class LocalGatesTests(Landing):
         self.commit(self.wt, {"docs/sprints/sprint1/late.md": "x\n"})
         self.assert_refused("adds or changes docs/sprints/sprint1/late.md")
 
-    def test_removing_another_sprints_folder_refuses(self):
+    def test_removing_a_sprint_folder_main_already_had_refuses(self):
         self.gate_run()
-        self.remove("docs/sprints/other")
-        self.assert_refused(f"nor {self.sha[:9]} plus only the removal of docs/sprints/sprint1/ "
-                            "(")
-        self.assertIn("deletes docs/sprints/other/spec.md", self.land()[1])
+        r = self.remove("docs/sprints/other/more.md")
+        base = self.git(self.wt, "merge-base", "main", self.sha)
+        self.assert_refused(f"nor {self.sha[:9]} plus only the removal of a sprint folder the branch added "
+                            f"({r[:9]} deletes docs/sprints/other/more.md: docs/sprints/other/ was on main before "
+                            f"the branch ({base[:9]}))")
+
+    def test_removing_a_second_folder_refuses(self):
+        self.commit(self.wt, {"docs/sprints/sprint1b/spec.md": "a second folder of this branch\n"})
+        self.sha = self.git(self.wt, "rev-parse", "HEAD")
+        self.write_report(self.wt, f"Control session: READY FOR ACCEPT {self.sha[:9]}")
+        self.gate_run()
+        self.remove("docs/sprints/sprint1")
+        r = self.remove("docs/sprints/sprint1b")
+        self.assert_refused(f"({r[:9]} deletes docs/sprints/sprint1b/spec.md: a second folder besides "
+                            "docs/sprints/sprint1/)")
+
+    def test_a_deletion_outside_a_sprint_folder_refuses(self):
+        self.commit(self.wt, {"docs/sprints/index.md": "sprints\n"})
+        self.sha = self.git(self.wt, "rev-parse", "HEAD")
+        self.write_report(self.wt, f"Control session: READY FOR ACCEPT {self.sha[:9]}")
+        self.gate_run()
+        r = self.remove("docs/sprints/index.md")
+        self.assert_refused(f"({r[:9]} deletes docs/sprints/index.md, outside a sprint folder)")
+
+    def test_a_later_report_of_the_folder_removal_does_not_hide_the_accept(self):
+        # dates-b, 2026-12-19 22:52: the accept report, then control's request answered in a report of its own.
+        self.gate_run()
+        r = self.remove("docs/sprints/sprint1")
+        note = (f"Control session: sprint folder removed in {r[:9]}, the tree is clean, `~/.cache/schedules` is "
+                "deleted, and my status file reads done.")
+        self.write_report(self.wt, note, at="2026-12-20T02:52:07.375Z")
+        code, out = self.land()
+        self.assertIn(f"check  ok    report (2026-12-19T10:00:00Z) says READY FOR ACCEPT {self.sha[:9]}; 1 later "
+                      f"report, the last (2026-12-20T02:52:07.375Z): \"{note[:100]}\"", out)
+        self.assert_landed(code, out)
+        self.assertEqual(self.gh_state()["prs"][0]["body"], self.report_text, "the accept report is the PR's body")
+        self.assertIn("    Findings: one small finding fixed.", out)
 
     def test_dry_run_changes_nothing_and_says_what_is_left(self):
         self.gate_run()
@@ -185,9 +221,10 @@ class LocalGatesTests(Landing):
         (self.wt / "stray").write_text("x")
         self.assert_refused("worktree is not clean")
         (self.wt / "stray").unlink()
-        self.write_report(self.wt, f"Control session: HANDOFF READY {self.sha[:9]}")
-        self.assert_refused("does not say READY FOR ACCEPT")
-        self.write_report(self.wt, self.report_text)
+        self.write_report(self.wt, f"Control session: HANDOFF READY {self.sha[:9]}", "s2")  # a newer transcript
+        self.assert_refused(f"no report says READY FOR ACCEPT {self.sha[:9]}; the last (2026-12-19T10:00:00Z): "
+                            f"\"Control session: HANDOFF READY {self.sha[:9]}\"")
+        self.write_report(self.wt, self.report_text, "s2")
         (self.repos["composite"] / "junk").write_text("x")
         self.assert_refused("main checkout")
         (self.repos["composite"] / "junk").unlink()
@@ -218,6 +255,18 @@ class LocalGatesTests(Landing):
         self.assertIn("resuming", out)
         self.assert_landed(code, out)
         self.assertEqual(len([c for c in self.calls("gh") if c[2] == "create"]), 1)
+
+    def test_a_resumed_landing_still_takes_the_accept_report_for_the_pr(self):
+        self.gate_run()
+        self.set_gh(fail="pr create")
+        self.assertEqual(self.land()[0], 1)
+        self.write_report(self.wt, "Control session: the PR step failed; nothing else changed.")
+        self.set_gh(fail=None)
+        code, out = self.land()
+        self.assertIn("resuming", out)
+        self.assert_landed(code, out)
+        self.assertEqual(self.gh_state()["prs"][0]["body"], self.report_text)
+        self.assertIn("    Findings: one small finding fixed.", out)
 
     def test_a_rerun_after_the_worktree_is_gone_finishes(self):
         self.gate_run()
@@ -253,6 +302,33 @@ class LocalGatesTests(Landing):
         self.assertIn("already done: PR #7 (open) for sprint1", out)
         self.assertFalse([c for c in self.calls("gh") if c[2] == "create"])
         self.assertIn("COMPOSITE PR #7 (sprint1, session tst-a)", self.decisions()[-1])
+
+
+class SprintNamedApartTests(Landing):
+    """queue-b, 2026-12-20 09:28: branch leaving-a-queue-2 for sprint leaving-a-queue. The accept report, the
+    session's re-said one naming the removal, then one naming the tip; control lands the accepted sha."""
+
+    def test_the_removal_of_the_folder_the_branch_added_lands_and_the_line_names_it(self):
+        sha = self.prepare("composite", "leaving-a-queue-2", "tst-q",
+                           {"docs/sprints/leaving-a-queue/spec.md": "spec\n",
+                            "docs/sprints/leaving-a-queue/state.yaml": "phase: 8\n", "code.py": "x = 1\n"},
+                           'repo = "composite"\n')
+        self.gate_run()
+        self.git(self.wt, "rm", "-q", "-r", "docs/sprints/leaving-a-queue")
+        tip = self.commit(self.wt, {}, "remove the sprint folder")
+        self.write_report(self.wt, f"Control session: READY FOR ACCEPT {sha[:9]} (sprint folder removed in {tip[:9]})",
+                          at="2026-12-20T14:26:35.455Z")
+        self.write_report(self.wt, f"Control session: READY FOR ACCEPT {tip[:9]} ({sha[:9]} plus only the sprint "
+                          "folder's removal)", at="2026-12-20T14:27:53.067Z")
+        code, out = self.land()
+        self.assertIn(f"check  ok    tip {tip[:9]} is {sha[:9]} plus only the removal of docs/sprints/leaving-a-queue/, "
+                      f"a sprint folder the branch added: {tip[:9]}", out)
+        self.assertIn(f"check  ok    report (2026-12-20T14:26:35.455Z) says READY FOR ACCEPT {sha[:9]}; 1 later "
+                      "report, the last (2026-12-20T14:27:53.067Z)", out)
+        self.assert_landed(code, out)
+        self.assertTrue(self.decisions()[-1].endswith(
+            f"; landed {tip[:9]}: {sha[:9]} plus only the removal of docs/sprints/leaving-a-queue/ ({tip[:9]})"),
+            self.decisions()[-1])
 
 
 class NoGoldensTests(Landing):

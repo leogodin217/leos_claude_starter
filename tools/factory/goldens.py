@@ -4,7 +4,7 @@ the sprint's allowed moves (design control-scripts D7). Read only.
 The base is `git merge-base <main> HEAD` in the worktree (no fetch); only commits are judged. A move is
 each changed scalar leaf of a JSON golden, keyed by its path (`reference/tables/firings/content`), or
 each changed file of a `file` golden; an added or removed golden is one move. All globs are fnmatch
-(`*` spans folders; `**/` also matches no folder).
+(`*` spans folders; `**/`, and `*/` as a whole folder, also match no folder: `*/sidecar` takes `sidecar`).
 
 The allowed file (`<control>/allowed/<branch>.toml` by default):
 
@@ -27,6 +27,7 @@ that does not parse.
 from __future__ import annotations
 
 import json
+import re
 import tomllib
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
@@ -39,12 +40,19 @@ from .records import Resolved, git, git_out
 EXPECTS = ("move", "may")
 
 
+# A `**/`, or a `*/` that is a whole folder (at the start or after a `/`): either may match no folder at all.
+_NO_FOLDER = re.compile(r"\*\*/|(?:^|(?<=/))\*/")
+
+
 def glob_match(path: str, pattern: str) -> bool:
-    """fnmatch, where `*` spans folders, and where each `**/` may also match no folder at all
-    (`tests/goldens/**/*.json` matches `tests/goldens/a.json`)."""
-    parts = pattern.split("**/")
-    for keep in product((True, False), repeat=len(parts) - 1):
-        candidate = parts[0] + "".join(("**/" if k else "") + rest for k, rest in zip(keep, parts[1:]))
+    """fnmatch, where `*` spans folders, and where each `**/` (B17), and each `*/` that is a whole folder,
+    may also match no folder at all: `tests/goldens/**/*.json` matches `tests/goldens/a.json`, and the key
+    `*/sidecar` matches `sidecar` (an example world's golden keeps its sidecar at the top level). `a*/b`
+    still needs its folder."""
+    seps = _NO_FOLDER.findall(pattern)
+    parts = _NO_FOLDER.split(pattern)
+    for keep in product((True, False), repeat=len(seps)):
+        candidate = parts[0] + "".join((sep if k else "") + rest for k, sep, rest in zip(keep, seps, parts[1:]))
         if fnmatch(path, candidate):
             return True
     return False
