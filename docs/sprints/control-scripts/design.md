@@ -297,6 +297,20 @@ cannot be forgotten.
   start a watcher.
 - It fails open on any error and records that the same way.
 
+**Amendment (owner, 2026-12-20): a wake must be read.** On 2026-12-20 control woke three times (10:36, 11:17, 12:18),
+read the watcher's lines, ran `status` and re-armed, and never ran `orient --mark-seen` or `report`: an owner answer
+would not have been marked picked up, and a report carrying an ask could have been missed, since `status` shows the
+phase, not the report.
+- **`factory wake --plan P`** is the wake in one command: orient's output with the inbox marked seen, each session of
+  P whose liveness or report changed since the last wake with its whole latest report and its status (phase, waiting
+  on, ask), and the next watcher's command. It writes the plan's **wake stamp** `<state_dir>/wakes/<P>.json`.
+- **The watcher names it.** `watch --plan P` exiting on a change writes the plan's **woke stamp**
+  `<state_dir>/woke/<P>.json`, and its last line is `next: factory wake --plan P`.
+- **The guard checks it.** When the woke stamp is newer than the wake stamp, the guard blocks the turn's end once and
+  names `factory wake --plan P`, whether or not a worker runs (an owner answer can be the change). The once-only rule
+  and the gap record are as above; when both blocks apply, one block names both, the wake first.
+- Build decisions W1-W10 below.
+
 ### D12. Answers reach their plan's control
 
 - `write_answer` stamps each answer with the plan of the ask's session, whether the answer comes from the page or the
@@ -480,6 +494,47 @@ dropped).
   so, and docs/factory.md's relaunch row and `handoffs` field name `<handoffs>/<branch>/HANDOFF.md`, so a base brief
   names that path.
 
+### Fast follow build decisions (wake-and-reading, 2026-12-20)
+
+D11's amendment, `factory finding`, and three standing rules in the /control skill (read whole and cite; the learner
+test; a second reader), from control's slips of 2026-12-20 (vault finding
+findings-that-span-repos-or-turn-on-intent-are-triaged-wrongly-by-agents). None escalates: no ruling contradicted, no
+ability removed (`orient` and `report` are unchanged), nothing composite's or forge's authors or consumers see changes,
+no scope dropped.
+
+- **W1. Two stamps per plan, in the kit's state folder**: `woke/<P>.json` (the watcher's) and `wakes/<P>.json`
+  (wake's), beside `watchers/` and `beats/`. Options: (a) one file per plan holding both times; (b) the plan's control
+  folder; (c) two files in `<state_dir>`. **Chosen (c).** (a) lost: two writers of one file (a watcher exiting while a
+  wake runs) need a lock for no gain. (b) lost: the control folder is the plan's operating state for people (D4); the
+  kit's machine state (watchers, beats, answers) lives in `<state_dir>`.
+- **W2. "Changed" compares liveness by kind**: working, in tool and background are one kind, busy. Lost: the exact
+  liveness (every wake would reprint each working session, which moves between them at every tool call); the report
+  alone (a session that died or went stale without a new report would not be shown). Would change: a busy state
+  control must act on.
+- **W3. A report the last wake already printed whole is named, not printed again**: its first line and
+  `factory report <name>`. Lost: printing it whole again. Beside a changed liveness, an old report printed whole reads
+  as new, which is the misreading this work is for, and it costs control's context at every wake. A first wake (no
+  stamp) prints every session's report whole. Would change: control losing what it read between wakes.
+- **W4. The wake stamp's time is when the wake began reading**, so a watcher that wakes while a wake runs is unread.
+- **W5. A watcher without `--plan` stamps every controlled plan** and names a wake per plan. Lost: no stamp (the guard
+  counts an unfiltered watcher as every plan's watcher, D11; its wake must count the same way); only the plans whose
+  sessions changed (a factory problem belongs to every plan).
+- **W6. wake prints orient's whole output** (one source; the skill's step 1 was `orient --mark-seen`), then the
+  changed sessions. Lost: a cut of orient (two views of a plan to keep in step). Without `--plan` and several plans
+  controlled it lists them and exits 2: nothing was read or written.
+- **W7. The unread wake blocks whether or not a worker runs**; the no-watcher block keeps D11's condition. An owner
+  answer reaches control through the watcher when no session runs.
+- **W8. `finding` runs the note CLI of the kit's own repo** (as the note CLI loads the kit beside it, C1) with
+  `--vault` and `--vault-path` from `[plans] vault` (the config now keeps the vault's name and folder), from the kit's
+  repo folder, so the binding of the repo control runs in does not matter. Lost: importing the note CLI's resolver
+  (its internals; the brief named `path`); a note CLI found on PATH (another copy, maybe another version). It prints
+  any note the slug names, not only findings: the slug space is the vault's, and the frontmatter says the type.
+- **W9. The learner test is written without fleet names**: "the producer's emit", "the consumer's presentation". The
+  skill holds no fleet names (§2; `test_skill`); for this fleet the producer is composite and the consumer forge, as
+  the brief states it.
+- **W10. The skill's wake splits act, record and the watcher into steps**, and says the Stop hook enforces it. The
+  start-up keeps `orient`: a fresh control has no wake to read and needs the plan's files and Items.
+
 ---
 
 ## 2. Command interfaces
@@ -614,13 +669,26 @@ For one plan it prints:
 
 Without a plan, when several are controlled, it lists them. It replaces wake.sh and RESUME.md's first steps.
 
+### `factory wake [--plan P] [--dry-run]` (D11's amendment)
+
+What `orient --plan P --mark-seen` prints, then each session of P whose liveness (by kind, W2) or report changed since
+the last wake: its status file's phase, waiting on and ask, and its whole latest report (W3), then the sessions gone
+and unchanged since, then the commands for the next watcher. Writes `<state_dir>/wakes/<P>.json`. `--dry-run` writes
+no stamp and marks nothing seen.
+
+### `factory finding <slug>`
+
+Read only. A vault note printed whole after its path, its Log included: the slug or a unique prefix, resolved by the
+note CLI's `path` (W8). Exit 1 on an unknown or ambiguous slug, 2 when the config names no vault.
+
 ### `factory status|watch|inbox|answer|ask ... [--plan P]`
 
 - **Without `--plan`:** as today. `status` also shows `[plan]` after a planned session's name.
 - **With `--plan`:**
   - only that plan's sessions, asks and answers;
   - `watch --plan P` wakes on P's sessions, on answers for P, and on factory problems.
-- **Every `watch`:** registers itself while it runs (D11) and ignores control-role sessions.
+- **Every `watch`:** registers itself while it runs (D11) and ignores control-role sessions. On a change it writes the
+  woke stamp of its plan (every controlled plan's without `--plan`) and its last line is `next: factory wake --plan P`.
 
 ### Hooks
 
@@ -640,7 +708,9 @@ Without a plan, when several are controlled, it lists them. It replaces wake.sh 
 4. Tell the owner in plain words where things stand.
 5. Carry on with STATE.md's next action.
 
-**On every wake:** `orient --plan P --mark-seen`, `report <name>`, and a new watcher before the turn ends.
+**On every wake:** `orient --plan P --mark-seen`, `report <name>`, and a new watcher before the turn ends. Amended
+(2026-12-20): `wake --plan P`, act, record, a new watcher; the guard enforces it. Standing rules added: read whole and
+cite; the learner test for data findings; a second reader for accepting a strict plan and closing a finding.
 
 **Standing rules** (generic, from CONTROL.md and RESUME.md):
 - Answer the owner first.

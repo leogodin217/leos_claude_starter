@@ -17,9 +17,10 @@ Below, `P` is the plan's short name. One control per plan: a newer control of P 
 it loads this skill (installed: `~/.claude/skills/control/factory`). Always pass `--plan P` to commands that take it.
 
 **Dry run.** When the arguments hold `--dry-run`, this is a trial: run only what reads (`orient` without `--mark-seen`,
-`status`, `report`, `check-goldens`, `inbox` without `--mark-seen`, reading files) and the changing commands only with
-their own `--dry-run`. Do not start the watcher: print the exact command you would start. Send nothing to a session,
-answer nothing, record nothing, write no file, push, kill or launch nothing. End with what you would do next.
+`status`, `report`, `finding`, `check-goldens`, `inbox` without `--mark-seen`, reading files) and the changing commands
+(`wake` among them) only with their own `--dry-run`. Do not start the watcher: print the exact command you would
+start. Send nothing to a session, answer nothing, record nothing, write no file, push, kill or launch nothing. End with
+what you would do next.
 
 ## Start-up
 
@@ -36,11 +37,16 @@ answer nothing, record nothing, write no file, push, kill or launch nothing. End
 
 ## On every wake
 
-1. `factory orient --plan P --mark-seen` (owner answers in the inbox are acted on, recorded, and relayed).
-2. `factory report <name>` for each session the watcher named, then read its status file. Open its screen or
-   transcript only when the status is stale, unclear or carries an ask.
-3. Act, record, and start a new watcher before the turn ends while any session of P runs. A Stop hook blocks a turn
-   that ends without one and names the command.
+1. `factory wake --plan P`. It shows what `orient --mark-seen` shows (the plan's inbox answers, now marked picked up,
+   and its open asks), then each session whose liveness or report changed since the last wake, with its whole latest
+   report and its status (phase, waiting on, ask), and ends with the command for the next watcher. Read each report
+   it prints whole. Open a session's screen or transcript only when its status is stale, unclear or carries an ask.
+2. Act: answer the owner's answers and the sessions' asks, rule, accept.
+3. Record each ruling (`factory record`).
+4. Start the new watcher it names before the turn ends while any session of P runs.
+
+The Stop hook enforces this: it blocks, once, a turn that ends after the watcher woke with no `factory wake` since, or
+with no watcher while a session of P runs, and names the commands.
 
 ## Standing rules
 
@@ -60,7 +66,20 @@ answer nothing, record nothing, write no file, push, kill or launch nothing. End
   concurrently; no `/arch-design` starts until the work it depends on is finished; resource contention is the owner's
   to manage; "quiet" means quiet mode (`factory quiet on`, `off` on "go"). That is the owner's rule as this skill was
   written: the owner's current word is in STATE.md and DECISIONS.md, and it wins.
-- **Read state before screens.** Status files, `factory orient`, `factory status` and `factory report` first.
+- **Read state before screens.** Status files, `factory wake`, `factory orient`, `factory status` and `factory report`
+  first.
+- **Read whole, cite it.** Before ruling on, accepting, closing or describing a report, a plan or a finding, read it
+  whole: the report (`factory report <name>`, or as `factory wake` printed it), the plan file itself, the finding
+  (`factory finding <slug>`, its Log included). A first line, a title, a summary or a status file is not the thing.
+  Every ruling you record or tell the owner quotes the line it rests on.
+- **The learner test** for findings about data. Before closing or downgrading one, state what a learner sees in the
+  published tables (a README line or one query). Then ask whether the producer's emit already carries the
+  distinction: if it does, the fix is presentation (the consumer's, the repo that publishes the tables), not the
+  producer's truth.
+- **A second reader** for decisions that are hard to undo: accepting a strict-tier plan, and closing a finding. Brief
+  a fresh read-only agent with the raw material (the plan file, or the finding and its evidence), not your
+  conclusion, and ask for its own reading. Compare the two, and tell the owner where they differ. Not for
+  standard-tier plans or handoffs.
 - **Fresh sessions at stage boundaries.** A sprint, a findings batch, a fold, a review: each gets a new session from
   its brief. At `HANDOFF READY <sha>` the session's successor continues from the handoff (`factory relaunch`).
 - **Scripts for every deterministic step**, judgement for the rest:

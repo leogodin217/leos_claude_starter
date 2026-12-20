@@ -79,7 +79,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 |---|---|
 | `status [--plan P]` | Problems first, then running sessions (attention first; `[plan]` after a planned session's name), open asks, plan progress. Finished sessions are counted; `--all` lists them. `--json`. `--plan`: only that plan's sessions, asks, rulings and progress |
 | `check` | Validates the config, every guard pattern and the configured paths, and reports hook failures from the last 24 h. Exit 1 on any problem. Run it after editing the project config |
-| `watch --timeout 30 [--plan P]` | Blocks until a session needs attention or goes idle, or the owner answers; prints only that. Run it as a background task in place of screen-scraping watchers. `--plan`: that plan's sessions and answers (factory problems always). Control sessions are never watched. While it runs it is registered in `<state_dir>/watchers/<pid>.json` (the watch guard reads it) |
+| `watch --timeout 30 [--plan P]` | Blocks until a session needs attention or goes idle, or the owner answers; prints only that. Run it as a background task in place of screen-scraping watchers. `--plan`: that plan's sessions and answers (factory problems always). Control sessions are never watched. While it runs it is registered in `<state_dir>/watchers/<pid>.json` (the watch guard reads it). When it exits on a change (not on "no change") it writes the plan's woke stamp `<state_dir>/woke/<P>.json` (without `--plan`: every controlled plan's) and its last line is `next: factory wake --plan P` |
 | `inbox [--mark-seen] [--plan P]` | Owner answers control has not picked up; `--plan`: only that plan's (an answer is stamped with its ask's plan; older answers without one show only unfiltered) |
 | `ask --session S --question Q [--option O]... [--recommendation R] [--impact I] [--plan P]` | Raise a structured decision; the same question twice is one ask. Its plan is the session's (`--plan` for a session the kit does not know; another plan than the session's refuses) |
 | `answer [--plan P] <id> "<text>"` | Answer from the command line |
@@ -106,6 +106,8 @@ Exit codes: 0 done, 1 refused or failed, 2 usage or config error, 3 waiting (re-
 | `record [--plan P] ["<text>"] [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing |
 | `report <name>` | The session's last `Control session:` text, with its transcript and time (land and relaunch read the latest that gives their verdict) |
 | `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or the commands to start one), inbox and open asks, each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
+| `wake [--plan P] [--dry-run]` | Control's wake in one command: what `orient --plan P --mark-seen` shows (the inbox answers, now marked picked up, and the open asks), then each session of P whose liveness or report changed since the last wake (the busy states working, in tool and background count as one), each with its status file's phase, waiting on and ask and its whole latest report (a report already printed by the last wake is named, not printed again), the sessions gone and unchanged since, and the exact commands for the next watcher. Writes the plan's wake stamp `<state_dir>/wakes/<P>.json` (when, and what each session showed). Read only otherwise; `--dry-run` writes no stamp and marks nothing seen |
+| `finding <slug>` | A vault note printed whole, its Log included, after its path: the slug or a unique prefix, resolved by the note CLI's `path` (the note CLI of the kit's repo) in the vault `[plans] vault` names. Read only. Exit 1 when the slug is unknown or ambiguous (the note CLI's words), 2 when the config names no vault |
 
 ## Plans under control
 
@@ -210,11 +212,15 @@ fail open, so they are safe to register for every session in `~/.claude/settings
 Running sessions pick up a settings change without a restart; a session shows `no heartbeat` only until
 its next event.
 
-**The watch guard** (`factory_watch_guard.py`, Stop) acts only in a control session. In control of plan P, when a
-worker of P runs (a live tmux session with `FACTORY_ROLE=worker` whose pane has not exited) and no `factory watch` for P
-or for every plan is alive, it blocks the turn's end once, naming the sessions and the exact commands (the watcher as a
-background task, then `status`). When the hook is already active it allows the stop and records the gap in the error
-record below, so `check`, `status` and the page show it.
+**The watch guard** (`factory_watch_guard.py`, Stop) acts only in a control session. In control of plan P it blocks
+the turn's end once, naming the exact commands, when
+- the plan's watcher woke after its last wake: the woke stamp `<state_dir>/woke/<P>.json` is newer than the wake stamp
+  `<state_dir>/wakes/<P>.json` (or there is none). It names `factory wake --plan P`;
+- a worker of P runs (a live tmux session with `FACTORY_ROLE=worker` whose pane has not exited) and no `factory watch`
+  for P or for every plan is alive. It names the sessions and the watcher as a background task, then `status`.
+
+When both apply, one block names both, the wake first. When the hook is already active it allows the stop and records
+each gap in the error record below, so `check`, `status` and the page show it.
 
 **Failing open, but not silently.** A hook that cannot load the config, or meets a guard pattern that does
 not compile, allows the call and records the failure in `~/.local/state/factory/errors.json` (one entry

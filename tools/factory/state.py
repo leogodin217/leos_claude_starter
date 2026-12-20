@@ -290,6 +290,24 @@ def live_watchers(cfg: Config, plan: str | None = None) -> list[dict]:
     return [w for _, w in _watcher_files(cfg) if w and (plan is None or w.get("plan") in (None, plan))]
 
 
+# ---------------------------------------------------------------- wakes (design D11, amended 2026-12-20)
+
+
+def stamp_woke(cfg: Config, plan: str, now: float | None = None) -> None:
+    """A watcher of `plan` exited on a change: control must run `factory wake --plan <plan>` before its turn ends."""
+    write_json(cfg.woke_dir / f"{plan}.json", {"at": time.time() if now is None else now})
+
+
+def unread_wake(cfg: Config, plan: str) -> tuple[float, float | None] | None:
+    """(when the plan's watcher last woke, when its last wake ran or None) while the watcher's wake is newer than
+    the last `factory wake`; None when every wake was read."""
+    woke = (read_json(cfg.woke_dir / f"{plan}.json") or {}).get("at")
+    read = (read_json(cfg.wakes_dir / f"{plan}.json") or {}).get("at")
+    if woke is None or (read is not None and read >= woke):
+        return None
+    return woke, read
+
+
 # ---------------------------------------------------------------- heartbeat
 
 EVENT_STATE = {

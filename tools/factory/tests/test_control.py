@@ -175,6 +175,58 @@ class WatchGuardTests(Kit):
         (self.control / "status" / "tst-a.md").write_text("session: tst-a\n")
         self.assertIn('"block"', self.stop()[0])
 
+    def blocked(self, **kw) -> str:
+        out, _ = self.stop(**kw)
+        self.assertNotEqual(out, "", "expected a block")
+        return json.loads(out)["reason"]
+
+    def woke(self, at):
+        state.stamp_woke(self.cfg, "fin", now=at)
+
+    def woken(self, at):
+        state.write_json(self.cfg.wakes_dir / "fin.json", {"at": at, "sessions": {}})
+
+    def test_a_wake_unread_blocks_once_naming_the_wake(self):
+        self.watcher("fin")
+        self.woken(1000.0)
+        self.woke(2000.0)
+        reason = self.blocked()
+        self.assertIn("plan fin's watcher woke at ", reason)
+        self.assertIn(", before it: what it woke on is unread", reason)
+        self.assertIn("python3 -m factory wake --plan fin and act on what it prints", reason)
+        self.assertNotIn("watch --plan", reason, "a watcher runs: only the wake is named")
+        self.assertEqual(state.read_json(self.errors), None)
+        out, errors = self.stop(active=True)
+        self.assertEqual(out, "", "once: an active hook allows")
+        self.assertEqual([e["message"][:79] for e in errors.values()],
+                         ["control of plan fin ended a turn without factory wake after its watcher woke at"])
+
+    def test_a_wake_unread_blocks_with_no_wake_ever_and_no_worker_running(self):
+        st = json.loads((self.root / "tmux.json").read_text())
+        del st["sessions"]["claude-tst-a"]
+        (self.root / "tmux.json").write_text(json.dumps(st))
+        self.woke(2000.0)
+        reason = self.blocked()
+        self.assertIn("woke at ", reason)
+        self.assertIn("and no wake has run since", reason)
+
+    def test_a_wake_after_the_woke_stamp_allows(self):
+        self.watcher("fin")
+        self.woke(2000.0)
+        self.woken(2000.5)
+        self.assertEqual(self.stop(), ("", {}))
+
+    def test_both_apply_one_block_names_both_commands_in_order(self):
+        self.woke(2000.0)
+        reason = self.blocked()
+        self.assertIn("what it woke on is unread; and no watcher for plan fin while tst-a runs", reason)
+        wake, watch = reason.index("factory wake --plan fin"), reason.index("factory watch --plan fin --timeout 60")
+        self.assertLess(wake, watch, "the wake first, then the watcher it names")
+        self.assertIn("run_in_background, never with &", reason)
+        out, errors = self.stop(active=True)
+        self.assertEqual(out, "")
+        self.assertEqual(len(errors), 2, "each gap recorded")
+
     def test_fails_open_and_records(self):
         self.cfg_path.write_text("[broken")
         out, errors = self.stop()

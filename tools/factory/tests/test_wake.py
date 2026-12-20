@@ -1,0 +1,247 @@
+"""factory wake (control's wake in one command), the watcher's woke stamp and its last line, and factory finding
+(design control-scripts D11, amended 2026-12-20)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import tempfile
+from pathlib import Path
+from unittest import mock
+
+from factory import cli, config, state
+from factory.tests._kit import PLAN, Kit
+from factory.tests._support import Project
+
+REPORT = """Phase 3 done at 1234abcd.
+
+Control session: PHASE DONE 1234abcd
+- gates: fixtures pass
+- finding: the second line control must read
+Ask: may phase 4 widen the allowed file? Options: yes, no. Recommendation: yes."""
+
+
+class WakeTests(Kit):
+    def setUp(self):
+        super().setUp()
+        self.wt = self.worktree("composite", "sprint1")
+        self.add_tmux("claude-tst-a", self.wt, env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "fin"})
+        self.status = self.control / "status" / "tst-a.md"
+        self.status.write_text("session: tst-a\nphase: 3 (build)\nwaiting on: nothing\nask: none\n")
+        self.write_report(self.wt, "Started.\nControl session: PLAN READY abc1234\nthe plan's second line")
+
+    def wake(self, *argv):
+        return self.factory("wake", "--plan", "fin", *argv)
+
+    def stamp(self):
+        return state.read_json(self.cfg.wakes_dir / "fin.json")
+
+    def test_a_wake_with_an_inbox_answer_marks_it_seen_and_shows_orient(self):
+        state.write_answer(self.cfg, {"id": "a1", "session": "tst-a", "question": "Q?", "plan": "fin"}, "yes, go")
+        code, out = self.wake()
+        self.assertEqual(code, 0, out)
+        for words in ("plan fin: A plan", "items: 3", "inbox: 1 answer(s) from the owner not yet picked up "
+                      "(now marked seen)\n  [a1] tst-a: yes, go", "sessions of fin: 1",
+                      "no wake recorded for fin yet: every session is shown (1)"):
+            self.assertIn(words, out)
+        self.assertEqual(state.inbox(self.cfg, plan="fin"), [], "the answer is picked up")
+        self.assertEqual(self.changing_calls(), [])
+        self.assertIn("tst-a", self.stamp()["sessions"])
+        self.assertIn("inbox: 0 answer(s)", self.wake()[1], "the next wake does not show it again")
+
+    def test_the_first_wake_prints_each_report_whole_and_the_status_and_the_next_watcher(self):
+        out = self.wake()[1]
+        self.assertIn("== tst-a (no heartbeat;", out)
+        self.assertIn("   phase: 3 (build)\n   waiting on: nothing\n   ask: none", out)
+        self.assertIn("report, whole (2026-12-19T10:00:00Z,", out)
+        self.assertIn("Started.\nControl session: PLAN READY abc1234\nthe plan's second line", out)
+        lines = out.rstrip().splitlines()
+        self.assertIn("python3 -m factory watch --plan fin --timeout 60", lines[-3])
+        self.assertIn("then at once: cd ", lines[-2])
+        self.assertIn("python3 -m factory status --plan fin", lines[-2])
+        self.assertTrue(lines[-1].startswith("wake stamp written"))
+
+    def test_a_changed_report_carrying_an_ask_is_printed_whole_with_the_status_ask(self):
+        self.wake()
+        self.status.write_text("session: tst-a\nphase: 3 done\nwaiting on: control\n"
+                               "ask: may phase 4 widen the allowed file?\n")
+        self.write_report(self.wt, REPORT, at="2026-12-19T11:00:00Z")
+        code, out = self.wake()
+        self.assertEqual(code, 0)
+        self.assertIn("since the last wake (", out)
+        self.assertIn("1 session(s) changed", out)
+        self.assertIn("): a new report", out)
+        self.assertIn(REPORT, out, "the whole report, not its first line")
+        self.assertIn("   waiting on: control\n   ask: may phase 4 widen the allowed file?", out)
+        self.assertIn("open ask [", out, "orient's open asks")
+
+    def test_no_change_prints_no_report_and_names_the_session_unchanged(self):
+        self.wake()
+        out = self.wake()[1]
+        self.assertIn("0 session(s) changed", out)
+        self.assertIn("unchanged since the last wake: tst-a", out)
+        self.assertNotIn("the plan's second line", out)
+
+    def test_a_liveness_change_alone_does_not_reprint_the_old_report(self):
+        self.wake()
+        state.write_json(self.cfg.beats_dir / "tst-a.json", {"state": "ended", "end_reason": "exit", "plan": "fin"})
+        out = self.wake()[1]
+        self.assertIn("== tst-a (ended; exit): no heartbeat -> ended, no new report", out)
+        self.assertIn("report: the same as at the last wake (Control session: PLAN READY abc1234); "
+                      "`factory report tst-a` prints it again", out)
+        self.assertNotIn("the plan's second line", out)
+
+    def test_busy_states_are_one_state(self):
+        beat = {"state": "in-tool", "pid": os.getpid(), "pid_started": state._stat(os.getpid())[20], "plan": "fin",
+                "tool": "Bash", "tool_started": 0, "at": 0}
+        state.write_json(self.cfg.beats_dir / "tst-a.json", beat)
+        with mock.patch.object(state.time, "time", return_value=60.0):
+            self.wake()
+        state.write_json(self.cfg.beats_dir / "tst-a.json", {**beat, "state": "working", "at": 1e12})
+        self.assertIn("unchanged since the last wake: tst-a", self.wake()[1])
+
+    def test_a_session_gone_since_the_last_wake_is_named(self):
+        self.wake()
+        self.status.write_text("session: tst-a\nphase: done\n")
+        self.add_tmux("claude-tst-a", self.wt, env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "fin"})
+        st = json.loads((self.root / "tmux.json").read_text())
+        del st["sessions"]["claude-tst-a"]
+        (self.root / "tmux.json").write_text(json.dumps(st))
+        self.assertIn("no longer listed (closed or gone since the last wake): tst-a", self.wake()[1])
+
+    def test_dry_run_writes_no_stamp_and_marks_nothing_seen(self):
+        state.write_answer(self.cfg, {"id": "a1", "session": "tst-a", "question": "Q?", "plan": "fin"}, "yes")
+        before = self.snapshot_files()
+        code, out = self.wake("--dry-run")
+        self.assertEqual(code, 0)
+        self.assertEqual(self.snapshot_files(), before)
+        self.assertIn("[a1] tst-a: yes", out)
+        self.assertTrue(out.rstrip().endswith("dry run: no wake stamp written, no answer marked seen"))
+
+    def test_without_a_plan_several_controlled_lists_them(self):
+        other = self.root / "control-o"
+        for d in ("status", "briefs", "allowed"):
+            (other / d).mkdir(parents=True)
+        (self.root / "plans" / "o.md").write_text(
+            PLAN.format(control=other, handoffs=self.handoffs).replace("short-name: fin", "short-name: oth"))
+        code, out = self.factory("wake")
+        self.assertEqual(code, 2)
+        self.assertIn("2 controlled plans", out)
+        self.assertFalse(self.cfg.wakes_dir.exists())
+
+
+class WatcherWokeTests(Kit):
+    def watch(self, *argv, change=None):
+        """Run the watcher; `change` runs at its first sleep (after it read the state)."""
+        def sleep(_):
+            if change:
+                change()
+        with mock.patch.object(cli.time, "sleep", sleep):
+            return self.factory("watch", *argv, "--interval", "0", "--timeout", "0.002")
+
+    def answer(self, plan="fin"):
+        state.write_answer(self.cfg, {"id": f"a-{plan}", "session": "tst-a", "question": "Q?", "plan": plan}, "yes")
+
+    def test_a_change_writes_the_woke_stamp_and_names_the_wake_last(self):
+        code, out = self.watch("--plan", "fin", change=self.answer)
+        self.assertEqual(code, 0, out)
+        self.assertEqual(out.rstrip().splitlines()[-1], "next: factory wake --plan fin")
+        self.assertIn("answer for tst-a: yes", out)
+        self.assertIsNotNone(state.unread_wake(self.cfg, "fin"))
+
+    def test_no_change_writes_no_stamp(self):
+        code, out = self.watch("--plan", "fin")
+        self.assertEqual(out.strip(), "no change in 0.002 min")
+        self.assertFalse(self.cfg.woke_dir.exists())
+
+    def test_an_unfiltered_watcher_stamps_every_controlled_plan(self):
+        out = self.watch(change=self.answer)[1]
+        self.assertEqual(out.rstrip().splitlines()[-1], "next: factory wake --plan fin")
+        self.assertIsNotNone(state.unread_wake(self.cfg, "fin"))
+
+    def test_a_wake_after_the_woke_stamp_reads_it(self):
+        self.watch("--plan", "fin", change=self.answer)
+        self.factory("wake", "--plan", "fin", "--dry-run")
+        self.assertIsNotNone(state.unread_wake(self.cfg, "fin"), "a dry run reads nothing for the guard")
+        self.factory("wake", "--plan", "fin")
+        self.assertIsNone(state.unread_wake(self.cfg, "fin"))
+
+
+VAULT_TOML = """
+[plans]
+vault = "TV"
+folder = "plans"
+statuses = ["active"]
+"""
+
+FINDING = """---
+type: finding
+status: open
+---
+# Forge's table gives no way to tell two rows apart
+
+## Problem
+A learner sees two rows.
+
+## Log
+- 2026-12-20: created
+- 2026-12-20: reopened (owner)
+"""
+
+
+class FindingTests(Project):
+    extra_toml = VAULT_TOML
+
+    def setUp(self):
+        self._registry_vault()
+        super().setUp()
+
+    def _registry_vault(self):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        base = Path(d.name)
+        self.vault = base / "vault"
+        (self.vault / "meta").mkdir(parents=True)
+        (self.vault / "meta" / "note-areas.md").write_text("---\nrepos:\n  eco: [cross-cutting]\n---\n")
+        (self.vault / "plans").mkdir()
+        (self.vault / "findings").mkdir()
+        (self.vault / "findings" / "forge-table-two-rows.md").write_text(FINDING)
+        (self.vault / "findings" / "forge-table-other.md").write_text("---\ntype: finding\n---\n# Other\n")
+        registry = base / "note.json"
+        registry.write_text(json.dumps({"vaults": {"TV": str(self.vault)}}))
+        p = mock.patch.object(config, "NOTE_REGISTRY", registry)
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.dict(os.environ, {"OBSIDIAN_CLI": str(base / "no-obsidian"), "NOTE_VAULT": "elsewhere"})
+        p.start()
+        self.addCleanup(p.stop)
+
+    def finding(self, slug):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(["finding", slug])
+        return code, out.getvalue(), err.getvalue()
+
+    def test_by_slug_and_by_unique_prefix_whole_with_its_log(self):
+        for slug in ("forge-table-two-rows", "forge-table-tw"):
+            with self.subTest(slug=slug):
+                code, out, err = self.finding(slug)
+                self.assertEqual(code, 0, err)
+                path = self.vault / "findings" / "forge-table-two-rows.md"
+                self.assertEqual(out, f"{path}\n\n{FINDING}")
+
+    def test_an_ambiguous_or_unknown_slug_refuses_naming_why(self):
+        code, out, err = self.finding("forge-table")
+        self.assertEqual((code, out), (1, ""))
+        self.assertIn("ambiguous", err)
+        code, out, err = self.finding("nope")
+        self.assertEqual(code, 1)
+        self.assertIn("No note found matching slug or prefix 'nope'", err)
+
+    def test_a_config_with_no_vault_refuses(self):
+        self.cfg_path.write_text(self.cfg_path.read_text().replace(VAULT_TOML, '\n[plans]\ndir = "plans"\n'))
+        code, out, err = self.finding("forge-table-two-rows")
+        self.assertEqual(code, 2)
+        self.assertIn("names no vault ([plans] vault)", err)

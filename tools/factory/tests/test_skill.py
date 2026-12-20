@@ -50,6 +50,18 @@ class SkillTests(unittest.TestCase):
                       "`run_in_background`, never with `&`), then run `factory status --plan P` at once", flat)
         self.assertIn("Do not start the watcher: print the exact command you would start", flat)
 
+    def test_the_wake_and_the_reading_rules_are_stated(self):
+        flat = " ".join(TEXT.split())
+        wake = flat.split("## On every wake")[1].split("## Standing rules")[0]
+        self.assertTrue(wake.startswith(" 1. `factory wake --plan P`."), "the wake is one command, first")
+        self.assertNotIn("`factory orient", wake, "orient --mark-seen and report are folded into wake")
+        self.assertIn("The Stop hook enforces this", wake)
+        for rule in ("**Read whole, cite it.**", "**The learner test** for findings about data",
+                     "**A second reader** for decisions that are hard to undo"):
+            self.assertIn(rule, flat)
+        self.assertIn("quotes the line it rests on", flat)
+        self.assertIn("Not for standard-tier plans or handoffs", flat)
+
     def test_it_holds_no_fleet_names(self):
         for name in FLEET:
             with self.subTest(name=name):

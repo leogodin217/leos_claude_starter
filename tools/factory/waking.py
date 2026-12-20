@@ -1,0 +1,116 @@
+"""`factory wake [--plan P] [--dry-run]`: one command for control's wake (design control-scripts D11, amended
+2026-12-20).
+
+It prints what `orient --plan P --mark-seen` shows (the plan's inbox answers, now marked picked up, and its open
+asks), then each session of P whose liveness or report changed since the last wake, with its whole latest report
+and its status file's phase, waiting on and ask, then the exact command for the next watcher. It writes the plan's
+wake stamp (`<state_dir>/wakes/<P>.json`), which the watch guard compares with the watcher's woke stamp. Read only
+otherwise; `--dry-run` writes no stamp and marks nothing seen.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from datetime import datetime
+
+from . import orient, plans, records, report, state
+from .config import Config
+
+BUSY = ("working", "in tool", "background")
+"""Liveness a busy session moves between from one tool call to the next: one state for "changed"."""
+
+
+def _kind(liveness: str) -> str:
+    return "busy" if liveness in BUSY else liveness
+
+
+def _report_key(rep: report.Report | None) -> str | None:
+    if rep is None:
+        return None
+    return hashlib.sha1(f"{rep.transcript}\n{rep.at}\n{rep.text}".encode()).hexdigest()[:16]
+
+
+def _hhmm(ts: float) -> str:
+    return datetime.fromtimestamp(ts).strftime("%H:%M")
+
+
+def wake(cfg: Config, plan_name: str | None, dry_run: bool) -> int:
+    found = cfg.controlled_plans()
+    if plan_name is None and len(found) != 1:
+        print("\n".join(orient.listing(found) if found else ["no plan is controlled (a plan note with an active "
+                                                                "status and a control field)"]))
+        return 2
+    try:
+        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
+    except plans.PlanError as exc:
+        print(f"wake: {exc}")
+        return 2
+    print("\n".join(lines(cfg, plan, dry_run)))
+    return 0
+
+
+def lines(cfg: Config, plan: plans.Plan, dry_run: bool, now: float | None = None) -> list[str]:
+    now = time.time() if now is None else now
+    short = plan.short_name
+    stamp_path = cfg.wakes_dir / f"{short}.json"
+    last = state.read_json(stamp_path)
+    out = orient.lines(cfg, plan, mark_seen=not dry_run, now=now)
+
+    running = records.running_workers(cfg)
+    mine = orient.sessions_of(cfg, short, state.sessions(cfg, now, screens=True), running, now)
+    before = (last or {}).get("sessions", {})
+    seen: dict[str, dict] = {}
+    changed, unchanged = [], []
+    for s in mine:
+        v = orient.session_view(cfg, s, running)
+        rep = report.find(cfg, s.name, v["worktree"] or "/nonexistent")
+        now_seen = {"liveness": _kind(s.liveness), "report": _report_key(rep)}
+        seen[s.name] = now_seen
+        old = before.get(s.name)
+        if old == now_seen:
+            unchanged.append(s.name)
+        else:
+            changed.append((s, rep, old, now_seen))
+
+    out.append("=" * 100)
+    if last:
+        out.append(f"since the last wake ({_hhmm(last['at'])}, {orient._ago(now - last['at'])} ago): "
+                   f"{len(changed)} session(s) changed")
+    else:
+        out.append(f"no wake recorded for {short} yet: every session is shown ({len(changed)})")
+    for s, rep, old, new in changed:
+        what = []
+        if (old or {}).get("liveness") != new["liveness"]:
+            what.append(f"{old['liveness'] if old else 'new'} -> {s.liveness}")
+        what.append("a new report" if (old or {}).get("report") != new["report"] else "no new report")
+        out += ["", f"== {s.name} ({s.liveness}; {s.detail[:80]}): {', '.join(what)}"]
+        if s.status:
+            age = orient._ago(now - s.status_mtime) if s.status_mtime else "?"
+            out.append(f"   status ({age} old):")
+            out += [f"   {k}: {s.status.get(k) or '-'}" for k in ("phase", "waiting on", "ask")]
+        else:
+            out.append("   status: no status file")
+        if rep is None:
+            out.append("   report: none yet")
+        elif old and old.get("report") == new["report"]:
+            out.append(f"   report: the same as at the last wake ({report.first_line(rep)[:120]}); "
+                       f"`factory report {s.name}` prints it again")
+        else:
+            out += [f"   report, whole ({rep.at}, {rep.transcript}):", "", rep.text.rstrip(), ""]
+    gone = sorted(set(before) - set(seen))
+    if gone:
+        out += ["", "no longer listed (closed or gone since the last wake): " + ", ".join(gone)]
+    if unchanged:
+        out += ["", "unchanged since the last wake: " + ", ".join(unchanged)]
+
+    out += ["", "next watcher, while a session of the plan runs: start it as a background task "
+                "(the Bash tool's run_in_background, never with &):",
+            f"  {orient.kit_command(f'watch --plan {short} --timeout 60')}",
+            f"  then at once: {orient.kit_command(f'status --plan {short}')}"]
+    if dry_run:
+        out.append("dry run: no wake stamp written, no answer marked seen")
+    else:
+        state.write_json(stamp_path, {"at": now, "sessions": seen})
+        out.append(f"wake stamp written ({_hhmm(now)})")
+    return out
