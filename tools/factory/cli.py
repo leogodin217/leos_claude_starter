@@ -17,6 +17,9 @@ Control's procedures (each takes --dry-run; a session's plan comes from its reco
   record        append a ruling to the plan's DECISIONS.md; set Items rows' status
   report        a session's last "Control session:" text (read only)
   orient        where a plan stands: its files, Status, Items, watchers, inbox, sessions, the other plans' sessions
+  wake          control's wake: orient with the inbox marked seen, each changed session's whole report, the next
+                watcher; writes the plan's wake stamp
+  finding       a vault finding printed whole, Log included (read only)
   launch        start a worker session in tmux: base brief + identity line, the plan recorded
   relaunch      at HANDOFF READY <sha>: push as a backup, stop, close, launch the next session
   check-goldens a session's golden moves judged against the sprint's allowed file (read only)
@@ -33,7 +36,8 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import config, goldens, landing, launching, orient, plans, procedures, records, report, signals, state, timing
+from . import (config, goldens, landing, launching, orient, plans, procedures, records, report, signals, state, timing,
+               waking)
 
 
 class PlanArgError(Exception):
@@ -289,6 +293,11 @@ def _watch(cfg, args, short, deadline, view) -> int:
         changes += [f"answer for {a['session']}: {a['answer']}" for a in new_answers]
         if changes:
             print("\n".join(changes))
+            woke = [short] if short else [p.short_name for p in cfg.controlled_plans()]
+            for plan in woke:
+                state.stamp_woke(cfg, plan)
+            for plan in woke:  # the last line names control's next command (the watch guard holds it to it)
+                print(f"next: factory wake --plan {plan}")
             return 0
         before = now_view
     print(f"no change in {args.timeout:g} min")
@@ -450,6 +459,28 @@ def cmd_report(cfg, args) -> int:
     return 0
 
 
+NOTE_CLI = Path(__file__).resolve().parents[2] / ".claude" / "skills" / "note" / "cli.py"
+"""The note CLI of the kit's own repo (as the note CLI loads the kit beside it, design C1)."""
+
+
+def cmd_finding(cfg, args) -> int:
+    """A vault note printed whole, found by the note CLI's `path` (slug or unique prefix), in the vault the plans
+    are read from."""
+    if not cfg.vault:
+        print(f"finding: {cfg.path} names no vault ([plans] vault): findings are read from the plans' vault",
+              file=sys.stderr)
+        return 2
+    r = subprocess.run([sys.executable, str(NOTE_CLI), "--vault", cfg.vault, "--vault-path", str(cfg.vault_path),
+                        "path", args.slug], capture_output=True, text=True, cwd=NOTE_CLI.parent, timeout=60)
+    if r.returncode != 0:
+        print(f"finding: {(r.stderr or r.stdout).strip()}", file=sys.stderr)
+        return 1
+    path = Path(r.stdout.strip().splitlines()[-1])
+    print(f"{path}\n")
+    print(path.read_text().rstrip())
+    return 0
+
+
 def cmd_check_goldens(cfg, args) -> int:
     try:
         res = records.resolve(cfg, args.name)
@@ -559,6 +590,16 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--plan", help="short name, slug or unique slug prefix (needed when several plans are controlled)")
     p.add_argument("--mark-seen", action="store_true", help="mark the plan's inbox answers as seen")
     p.set_defaults(fn=lambda c, a: orient.orient(c, a.plan, a.mark_seen))
+
+    p = sub.add_parser("wake", help="control's wake: inbox marked seen, each changed session's whole report, the next "
+                                    "watcher; writes the plan's wake stamp")
+    p.add_argument("--plan", help="short name, slug or unique slug prefix (needed when several plans are controlled)")
+    p.add_argument("--dry-run", action="store_true", help="write no wake stamp and mark no answer seen")
+    p.set_defaults(fn=lambda c, a: waking.wake(c, a.plan, a.dry_run))
+
+    p = sub.add_parser("finding", help="a vault finding printed whole, Log included (read only)")
+    p.add_argument("slug", help="the note's slug or a unique prefix of it")
+    p.set_defaults(fn=cmd_finding)
 
     p = sub.add_parser("launch", help="start a worker session for a plan in a worktree")
     p.add_argument("name")

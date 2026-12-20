@@ -134,6 +134,8 @@ class Config:
     nightly: Nightly | None = None
     launch: Launch | None = None
     repos: list[Repo] = field(default_factory=list)
+    vault: str | None = None       # [plans] vault: its name, and its folder from the note registry
+    vault_path: Path | None = None
     _controlled: list | None = field(default=None, init=False, repr=False, compare=False)
 
     def repo(self, name: str) -> Repo | None:
@@ -189,6 +191,16 @@ class Config:
     @property
     def watchers_dir(self) -> Path:
         return self.state_dir / "watchers"
+
+    @property
+    def woke_dir(self) -> Path:
+        """`<plan>.json`: when a watcher of the plan last exited on a change (design D11, amended)."""
+        return self.state_dir / "woke"
+
+    @property
+    def wakes_dir(self) -> Path:
+        """`<plan>.json`: the plan's last `factory wake`: when, and what each session showed then."""
+        return self.state_dir / "wakes"
 
 
 def _path(value: str | None, base: Path) -> Path | None:
@@ -249,8 +261,9 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
 
     name = project.get("name") or path.stem
     plans_dir = _path(plans.get("dir"), base)
-    if plans_dir is None and plans.get("vault"):
-        plans_dir = _vault_path(plans["vault"]) / plans.get("folder", "plans")
+    vault_path = _vault_path(plans["vault"]) if plans.get("vault") else None
+    if plans_dir is None and vault_path is not None:
+        plans_dir = vault_path / plans.get("folder", "plans")
 
     state_dir = _path(paths.get("state_dir"), base) or Path(
         f"~/.local/state/factory/{name}"
@@ -284,6 +297,8 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
         tool_budget_minutes=float(live.get("tool_budget_minutes", 45)),
         screen_patterns=list(live.get("screen_patterns", ["Please run /login"])),
         guard=guard,
+        vault=plans.get("vault"),
+        vault_path=vault_path,
     )
 
 
