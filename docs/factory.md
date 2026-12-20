@@ -61,7 +61,26 @@ memory caps. Those stay in the project's control folder until a second project n
    pattern = '\bgit\s+push\b'
    message = "do not push; control does that"
    roles = ["worker"]        # omit to apply to every factory session
+
+   [[guard.rules]]
+   check = "rm"              # a named check (factory/guards.py) in place of a pattern
+   message = 'rm takes a literal path, or "${VAR:?}" of a variable set in the same command'
    ```
+
+   A rule is a `pattern` (a Python regex on the command) or a `check`: a reading in `factory/guards.py` for what
+   a pattern cannot say. A check's refusal names the case, then the rule's `message`. `factory check` reports a
+   rule with both, neither, or an unknown check name; the hook skips such a rule and records it. The one check
+   today, `rm` (RULES.md § Safety; finding *a-pretooluse-hook-should-enforce-the-rm-rule-the-briefs-could-only-state*),
+   refuses: a command substitution in a target; rm in a for/while/until loop, through xargs or parallel, or as
+   find's -exec; an unguarded variable in a target (`$X`, `${X}`, `${X:-y}`), or `"${X:?}"` of a variable the
+   command does not set earlier (or sets from a command substitution other than `mktemp`); rm after another
+   command and `;`, a newline, `||`, `&` or `|` (`&&`, and a bare assignment before it, pass); `rm -r` of `/`, `~`,
+   `$HOME` or a folder above it, a repo root (a folder holding `.git`, judged from the event's cwd) or a `.*` glob;
+   a brace expansion in a target, or a tilde form other than `~` and `~/` (`~+`, `~user`); a command name computed
+   at run time that may be rm (`"$RM"`, or `$c` after `c=rm`). It reads `bash -c`, `sh -c`, `eval` and a command
+   substitution's body the same way, counts a shell run by find -exec or xargs whose script mentions rm as rm, and
+   skips here-document bodies (inside `$(...)` too), comments and quoted text. What it cannot read it refuses when
+   the command mentions rm. `rm -d` is not judged: it removes only an empty folder.
 
 3. **Machine**: `~/.config/factory.json` points at the project file:
 
@@ -85,7 +104,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `answer [--plan P] <id> "<text>"` | Answer from the command line |
 | `ui [--port 8765]` | The status page on localhost (below): a section per controlled plan, then the fleet's shared parts |
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
-| `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (repo + command) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct`. pytest sessions are not series |
+| `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (below) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct`. pytest sessions are not series |
 | `timings --pytest [--repo R] [--json]` | Per repo and branch: wall time in pytest sessions (gated ones included), in mutant runs among them, in gate runs, and in either; each with overlaps counted once, and the span from first start to last end |
 | `timings --slowest REPO [--window N] [--json]` | The 20 slowest tests over REPO's last N pytest sessions that ended (default 20; a killed one has no durations): each test's median, max and last duration over the sessions whose 20 slowest name it |
 | `nightly run [--scheduled] [--only repo[:check]]` | One night (see below). `--scheduled` (the timer) applies the window and once-a-night rules |
@@ -107,7 +126,7 @@ Exit codes: 0 done, 1 refused or failed, 2 usage or config error, 3 waiting (re-
 | `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
 | `record [--plan P] ["<text>"] [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing |
 | `report <name>` | The session's last `Control session:` text, with its transcript and time (land and relaunch read the latest that gives their verdict) |
-| `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or the commands to start one), inbox and open asks, each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
+| `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or the commands to start one), inbox and open asks, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
 | `wake [--plan P] [--dry-run]` | Control's wake in one command: what `orient --plan P --mark-seen` shows (the inbox answers, now marked picked up, and the open asks), then each session of P whose liveness or report changed since the last wake (the busy states working, in tool and background count as one), each with its status file's phase, waiting on and ask and its whole latest report (a report already printed by the last wake is named, not printed again), the sessions gone and unchanged since, and the exact commands for the next watcher. Writes the plan's wake stamp `<state_dir>/wakes/<P>.json` (when, and what each session showed). Read only otherwise; `--dry-run` writes no stamp and marks nothing seen |
 | `finding <slug>` | A vault note printed whole, its Log included, after its path: the slug or a unique prefix, resolved by the note CLI's `path` (the note CLI of the kit's repo) in the vault `[plans] vault` names. Read only. Exit 1 when the slug is unknown or ambiguous (the note CLI's words), 2 when the config names no vault |
 
@@ -178,7 +197,8 @@ restart; the page writes nothing but the owner's answers.
 - **A section per controlled plan**, at the top: the short name, title and progress (items done), control's liveness
   and the plan's live watchers ("no watcher: an answer waits until control wakes" when none); the plan note's Status
   paragraph; its Items (doing, ready by depends-on, counts, one chip each); the decisions waiting on the owner, each
-  with an answer box; its sessions as `orient` lists them (state, phase, doing, waiting on, branch, the first line of
+  with an answer box; the vault's open `question` notes filed in the plan's `repos` (oldest first: age, title, slug;
+  read only, answered in the vault in one sitting, policy § Findings); its sessions as `orient` lists them (state, phase, doing, waiting on, branch, the first line of
   the last report and its age), and its finished ones of the last two days; its last 20 DECISIONS lines.
 - **Shared below**: problems (red banner), the machine (full use or quiet), the nightly and its signals, timing drift
   (series of the timing log past `nightly.drift_pct` of their median, by at least the nightly's floors), plans without control ("Other plans", shown as
@@ -239,7 +259,13 @@ summed RSS of the command's process tree once a second, keeps the largest single
 (`max_proc_rss_kb`, as `/usr/bin/time -v` reports it), passes the exit code through (`128+N` for a
 signal) and appends one line to `[timing] log` (default `<state_dir>/timing.jsonl`). A run whose wrapper
 is killed outright is folded into the log as `killed` by the next reader, from `<log>.running/`.
-`$GATE_SERIES` names a series when the command line carries paths that change per run; `kind` and
+A run's series is its command and its mode (`slot`, `parallel`, `exclusive`): a target whose meaning changes
+when it gains workers (composite's `make test` under T1) starts a new series rather than reading as a drift of
+the serial one. `$GATE_SERIES` names a series when the command line carries paths that change per run; a
+named series is one series whatever its mode. The key is read, not written: a line whose `series` is its
+`command` is keyed by its mode as well, so every line already in the log reads the same way. `factory timings`
+shows such a series as `<command> [<mode>]`, the page as the command with its mode beside it. A land gate
+(`land_gates`) still names the series alone: a passing run at the commit in any mode counts. `kind` and
 `parent` leave room for other lines (the nightly writes `export` lines, the pytest plugin `pytest` lines).
 The command runs with `FACTORY_GATE_RUN=<id>`; every gate line has `pytest`, the pytest sessions that ran
 inside it (below), `[]` for none.
@@ -319,6 +345,14 @@ would find `PYTEST_PLUGINS` and fail to import the plugin. Composite's `tools/qa
 replace it (2026-12-20); it must append the inherited `PYTHONPATH` (or drop `PYTEST_PLUGINS`) first.
 
 ## Load: full use and quiet
+
+A run is a parallel suite when `--parallel` says so; for a `make` command, when what make would run has
+workers: `make -n <the same arguments>` (sub-makes through `$(MAKE) -C` run under `-n` too) prints a pytest
+command with `-n` or `--numprocesses`, for any target and whatever variable carries the flag. `make test XDIST=`
+prints none and takes a slot, as does `-n 0`. When `make -n` fails (or takes over a minute) the run counts as
+parallel, and the gate says so on stderr. Any other command is parallel when its arguments carry `-n` or
+`--numprocesses`. `make -n` is not free of effects: it still evaluates `$(shell ...)`, runs recipe lines marked `+`
+or naming `$(MAKE)` (with `-n` passed down), and remakes included makefiles; a gated Makefile keeps those harmless.
 
 By default the three slots are the only limit: parallel suites run side by side, at whatever worker count
 they ask for. `factory quiet on` creates one machine-level file (`$FACTORY_QUIET`, default

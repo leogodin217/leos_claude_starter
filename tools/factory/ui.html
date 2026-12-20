@@ -313,7 +313,7 @@ function renderTimings(t) {
   if (!t.drift.length) return `<p class="empty">No series past +${t.drift_pct}% of its median (${t.series} series in the log).</p>`;
   return t.drift.map(r => `<div class="sess">
       <div><span class="badge l-warn">drift</span><div class="kv">${esc(r.repo || "–")}</div></div>
-      <div><div class="name">${esc(r.series || "–")}</div>
+      <div><div class="name">${esc(r.series || "–")}${r.mode ? ` <span class="kv">[${esc(r.mode)}]</span>` : ""}</div>
         <div class="kv">wall ${secs(r.last_wall_s)} vs median ${secs(r.median_wall_s)} <b>${chg(r.wall_change_pct)}</b>
           · peak ${r.last_peak_kb ? (r.last_peak_kb / 1048576).toFixed(2) + " GiB" : "–"} <b>${chg(r.peak_change_pct)}</b>
           · ${r.runs} runs${r.thp ? ` · THP ${esc(r.thp)}` : ""}</div></div></div>`).join("");
@@ -331,6 +331,7 @@ function planSkeleton(p) {
         <h3>Status</h3><div class="ptext" id="${pid(p, "status")}"></div>
         <h3>Items</h3><div id="${pid(p, "items")}"></div>
         <h3>Decisions needed <span class="count" id="${pid(p, "nasks")}"></span></h3><div class="asks" id="${pid(p, "asks")}"></div>
+        <h3>Open questions <span class="count" id="${pid(p, "nq")}"></span></h3><div id="${pid(p, "questions")}"></div>
       </div>
       <div>
         <h3>Sessions <span class="count" id="${pid(p, "nsess")}"></span></h3><div id="${pid(p, "sess")}"></div>
@@ -363,6 +364,12 @@ function planItems(p) {
     <div class="ilist"><span class="lab">all</span> ${p.items.length} (${counts})</div>${itemChips(p.items)}`;
 }
 
+function planQuestions(qs) {
+  if (!qs.length) return `<p class="empty">No open question in the vault for this plan's repos.</p>`;
+  return qs.map(q => `<div class="ilist"><span class="lab">${q.age_days == null ? "?" : `${q.age_days} d`}</span>
+    ${esc(q.title)} <code>${esc(q.slug)}</code></div>`).join("");
+}
+
 function renderControlled(list) {
   const box = $("controlled");
   const keys = list.map(p => p.short_name).join(" ");
@@ -377,6 +384,9 @@ function renderControlled(list) {
     $(pid(p, "nasks")).textContent = open || "";
     const asksEl = $(pid(p, "asks"));
     if (!asksEl.contains(document.activeElement)) asksEl.innerHTML = renderAsks(p.asks, "Nothing waiting on you.");
+    const qs = p.questions || [];
+    $(pid(p, "nq")).textContent = qs.length || "";
+    $(pid(p, "questions")).innerHTML = planQuestions(qs);
     $(pid(p, "nsess")).textContent = p.sessions.length || "";
     const det = document.querySelector(`details.recent[data-key="${p.short_name}"]`);
     const wasOpen = det && det.open;

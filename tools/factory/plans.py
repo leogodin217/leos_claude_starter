@@ -18,6 +18,7 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 DONE = {"done", "complete", "completed", "merged", "accepted", "resolved"}
@@ -92,10 +93,10 @@ def _frontmatter(text: str) -> tuple[dict, str]:
         if m:
             key, val = m.group(1), m.group(2).strip()
             fm[key] = [] if val == "" else val.strip("\"'")
-        elif key and re.match(r"^\s+-\s+", line):
+        elif key and re.match(r"^\s*-\s+", line):
             if not isinstance(fm.get(key), list):
                 fm[key] = []
-            fm[key].append(re.sub(r"^\s+-\s+", "", line).strip().strip("\"'"))
+            fm[key].append(re.sub(r"^\s*-\s+", "", line).strip().strip("\"'"))
     return fm, text[end + 4:]
 
 
@@ -182,6 +183,31 @@ def load(plans_dir: Path | None, statuses: list[str]) -> list[Plan]:
         if not statuses or plan.status in statuses:
             out.append(plan)
     return sorted(out, key=lambda p: p.updated, reverse=True)
+
+
+def open_questions(vault: Path | None, repos: list[str], now: float) -> list[dict]:
+    """The vault's open `question` notes filed in any of `repos`, oldest first: the intent questions the owner
+    answers in one sitting (policy § Findings, 2026-12-20). Each: slug, title, repo, created (as written) and
+    age_days (None when `created` is not a date). Read only; none without a vault."""
+    if vault is None or not repos:
+        return []
+    today = date.fromtimestamp(now)
+    out = []
+    for p in sorted((vault / "questions").glob("*.md")):
+        try:
+            fm, body = _frontmatter(p.read_text())
+        except OSError:
+            continue
+        if fm.get("type") != "question" or fm.get("status") != "open" or fm.get("repo") not in repos:
+            continue
+        created = fm.get("created") if isinstance(fm.get("created"), str) else ""
+        try:
+            age = (today - date.fromisoformat(created)).days
+        except ValueError:
+            age = None
+        title = next((l[2:].strip() for l in body.splitlines() if l.startswith("# ")), p.stem)
+        out.append({"slug": p.stem, "title": title, "repo": fm["repo"], "created": created, "age_days": age})
+    return sorted(out, key=lambda q: (q["created"], q["slug"]))
 
 
 class PlanError(Exception):

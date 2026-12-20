@@ -82,7 +82,7 @@ Filenames: slug only, lowercase, hyphenated (e.g., `state-store-resume-bug.md`).
 
 | Type | Status values | Extra fields |
 |---|---|---|
-| `finding` | `open \| resolved \| deferred` | `severity` (req: `critical \| warning \| trivial` — urgency), `kind` (req: `bug \| nit \| gap \| design` — what it *is*), `discovered-in` (req: controlled context, below), `batch` (free slug), `related-code` (list) |
+| `finding` | `open \| resolved \| deferred` | `severity` (req: `critical \| warning \| trivial` — urgency), `kind` (req: `bug \| nit \| gap \| design` — what it *is*), `discovered-in` (req: controlled context, below), `batch` (free slug), `related-code` (list), `fix-in` (a registered repo: the repo that fixes it; absent means `repo`) |
 | `feature` | `proposed \| scheduled \| implemented \| deferred` | `priority` (`p0 \| p1 \| p2`), `depends-on` (wikilinks), `related-code` |
 | `question` | `open \| answered` | `blocking` (bool), `answered-by` (wikilink or repo path) |
 | `retro` | (no status) | `sprint` (req, repo path), `sprint-end` (req, date) |
@@ -92,7 +92,9 @@ Filenames: slug only, lowercase, hyphenated (e.g., `state-store-resume-bug.md`).
 
 **`discovered-in` + `batch` (findings).** `discovered-in` is a controlled *context* — how the finding surfaced: `qa \| code-review \| arch-design \| arch-review \| planning \| other`. `batch` is a free grouping slug (sprint / round / topic, e.g. `snapshot-resume`, `nhs-perf`). They were one composite `context__instance` field; now split so each half is queryable.
 
-**Provenance vs lifecycle.** `type`, `repo`, `area`, `created`, `discovered-in`/`batch` are immutable provenance (set once). Only `status`/`updated` and terminal fields change over a note's life.
+**Provenance vs lifecycle.** `type`, `repo`, `area`, `created`, `discovered-in`/`batch` are immutable provenance (set once). Only `status`/`updated`, a finding's `fix-in` and terminal fields change over a note's life.
+
+**`fix-in` (findings, policy § Findings, 2026-12-20).** The repo whose change fixes the finding, when that is not where it was filed: a data finding filed in the producer whose fix is the publishing repo's presentation. `repo` stays where it was filed. Absent means the same as `repo`. `set <slug> fix-in <repo>` changes it; `list --fix-in <repo>` finds the findings a repo fixes.
 
 ## Validation Rules
 
@@ -105,9 +107,10 @@ Filenames: slug only, lowercase, hyphenated (e.g., `state-store-resume-bug.md`).
 7. **`tags` are a closed vocabulary — only `planning-<slug>`.** Any other tag is rejected at write and by `lint`. Topic → `area`/`repo`; how it surfaced → `discovered-in`; finding kind → `kind`.
 8. **`priority` is optional at creation for features**, set during triage.
 9. **`control`, `short-name`, `handoffs` (plans run by the factory kit, `docs/factory.md`).** Scalars, only on `plan`, all three or none. `short-name` is lowercase letters, digits and dashes, unique among plans. `control` and `handoffs` are existing folders (`~` allowed); `control` holds the factory layout (`STATE.md`, `DECISIONS.md`, `status/`, `briefs/`, `allowed/`) and is unique among plans. The rules are the factory kit's own (`tools/factory/plans.py`, beside this skill), so `note` and `factory check` judge them alike. `set` validates one field before writing (all three are checked by `lint`); `new plan` takes all three or none.
-9. **`related-code` paths must exist under the checkout at write time** (file portion, ignoring `::symbol`). Reject on missing path at creation / `set`. **Not checked by `lint`**: notes are historical records and the code they point at legitimately moves; in a shared multi-repo vault a path only resolves from its own checkout.
-10. **`related-notes` wikilinks must resolve to existing vault notes** (vault-wide, so cross-repo links are legal). Reject on missing target.
-11. **Filename slugs must be unique within their folder.** Disambiguate with `-2`, `-3` suffix on collision.
+10. **`fix-in` is only on `finding` notes and names a repo the vault registry admits** (a key of `meta/note-areas.md` `repos:`). Checked by `set` before writing and by `lint`.
+11. **`related-code` paths must exist under the checkout at write time** (file portion, ignoring `::symbol`). Reject on missing path at creation / `set`. **Not checked by `lint`**: notes are historical records and the code they point at legitimately moves; in a shared multi-repo vault a path only resolves from its own checkout.
+12. **`related-notes` wikilinks must resolve to existing vault notes** (vault-wide, so cross-repo links are legal). Reject on missing target.
+13. **Filename slugs must be unique within their folder.** Disambiguate with `-2`, `-3` suffix on collision.
 
 ## Status Transition Behavior
 
@@ -180,10 +183,11 @@ python3 ~/.claude/skills/note/cli.py status state-store-resume-bug resolved \
 
 ### `set <slug> <field> <value> [<value> ...]`
 
-Update a single frontmatter field. Validates if the field is controlled (`status`, `area`, `severity`, `kind`, `priority`, `discovered-in`, `batch`, `tags`, and a plan's `control`, `short-name`, `handoffs`: rule 9, checked before anything is written).
+Update a single frontmatter field. Validates if the field is controlled (`status`, `area`, `severity`, `kind`, `priority`, `discovered-in`, `batch`, `tags`, a finding's `fix-in`, and a plan's `control`, `short-name`, `handoffs`: rule 9, checked before anything is written).
 
 ```
 python3 ~/.claude/skills/note/cli.py set state-store-resume-bug priority p0
+python3 ~/.claude/skills/note/cli.py set flat-shift-labels fix-in forge   # filed in composite, fixed in forge
 ```
 
 **Scalar fields** require exactly one value and are written via the Obsidian CLI so the running GUI arbitrates. `area` is validated against the note's *own* repo's area list; rejected outright on `plan` notes (no `area`). `forward` and `blocking` are boolean.
@@ -212,6 +216,7 @@ Options:
 - `--type <type>` — filter by type
 - `--status <status>` — filter by status (must be valid for filtered type). Pass `all` to list every status, including terminal ones.
 - `--repo <name>` — filter by owning repo. Matches when the note's scalar `repo` equals the value **OR** the value appears in a `plan`'s `repos` list (one uniform OR rule; `repos` is empty on non-plan types, so their matching is unchanged).
+- `--fix-in <name>` — findings fixed in that repo: their `fix-in`, or their `repo` when they carry none. Other types never match. The value must be a registered repo.
 - `--area <name>` — filter by area
 - `--forward` — only forward notes
 - `--needs-triage` — notes with empty `area`. `plan` notes have no `area` by design and are excluded from this filter, not swept in as permanently untriaged.
@@ -270,7 +275,7 @@ python3 ~/.claude/skills/note/cli.py tags
 
 Validate every note's frontmatter against the controlled schema. Frontmatter-only — does not scan body prose.
 
-Checks per note: `repo` is set and admitted; `area` is set and in the note's **own repo's** area list; `status` is set and valid for the type; `severity`/`kind`/`discovered-in` set and valid for findings; `tags` are all `planning-*`; `related-notes` wikilinks resolve; a plan's `control`, `short-name`, `handoffs` follow rule 9. `related-code` is intentionally not checked — notes are historical records and the code they point at moves; it only resolves from its own checkout anyway (still validated at write time). `priority` is not checked (features may be untriaged).
+Checks per note: `repo` is set and admitted; `area` is set and in the note's **own repo's** area list; `status` is set and valid for the type; `severity`/`kind`/`discovered-in` set and valid for findings; `tags` are all `planning-*`; `related-notes` wikilinks resolve; a finding's `fix-in` names a registered repo (rule 10); a plan's `control`, `short-name`, `handoffs` follow rule 9. `related-code` is intentionally not checked — notes are historical records and the code they point at moves; it only resolves from its own checkout anyway (still validated at write time). `priority` is not checked (features may be untriaged).
 
 Exits 0 if all notes pass, 1 if any errors. Output is one line per error: `<vault-relpath>: <issue>`.
 

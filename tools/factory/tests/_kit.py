@@ -13,6 +13,7 @@ import io
 import json
 import os
 import shutil
+import tempfile
 import textwrap
 from pathlib import Path
 from unittest import mock
@@ -236,3 +237,33 @@ class Kit(Project):
 
 def dedent(s: str) -> str:
     return textwrap.dedent(s)
+
+
+class VaultKit(Kit):
+    """A Kit whose config names a vault (`[plans] vault = "V"`, found through a temp note registry): the plans stay in
+    `plans/` (`dir` wins), the vault holds `questions/`."""
+
+    extra_toml = Kit.extra_toml.replace('statuses = ["active"]', 'statuses = ["active"]\n        vault = "V"')
+
+    def setUp(self):
+        outside = Path(tempfile.mkdtemp())  # the registry is read by the first config load, in Project.setUp
+        self.addCleanup(shutil.rmtree, outside, True)
+        self.vault = outside / "vault"
+        (self.vault / "questions").mkdir(parents=True)
+        registry = outside / "note.json"
+        registry.write_text(json.dumps({"vaults": {"V": str(self.vault)}}))
+        p = mock.patch.object(config, "NOTE_REGISTRY", registry)
+        p.start()
+        self.addCleanup(p.stop)
+        super().setUp()
+
+    @staticmethod
+    def name_repos(note: Path, *repos: str) -> None:
+        """Give a plan note its `repos` list, unindented as the vault writes it."""
+        note.write_text(note.read_text().replace("type: plan\n", "type: plan\nrepos:\n"
+                                                 + "".join(f"- {r}\n" for r in repos), 1))
+
+    def question(self, slug: str, repo: str, status: str = "open", created: str = "2026-12-01") -> None:
+        (self.vault / "questions" / f"{slug}.md").write_text(
+            f"---\ntype: question\nstatus: {status}\ncreated: {created}\nupdated: {created}\nrepo: {repo}\n"
+            f"area: cross-cutting\n---\n# Question {slug}?\n\n## Context\n")

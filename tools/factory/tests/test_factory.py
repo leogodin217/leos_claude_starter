@@ -34,7 +34,7 @@ message = "control pushes"
 roles = ["worker"]
 
 [[guard.rules]]
-pattern = '\brm\s[^|;&]*(?:\$\(|`)'
+check = "rm"
 message = "literal rm"
 """
 
@@ -402,7 +402,7 @@ class GuardTests(Tmp):
         for cmd in ["kill 1234", "pkill -u me sleep", "git tag -l", "git tag --list 'v*'", "git tag",
                     "git tag -n", "git tag --contains HEAD", "git -C /repo status", "git log --oneline",
                     "git merge main", "gh api repos/o/r/pulls/5", "git tag; echo done",
-                    "git log --oneline", "rm -rf /tmp/x", 'rm -rf "${D:?}"', "gh pr view 12",
+                    "git log --oneline", "rm -rf /tmp/x", 'D=/tmp/x && rm -rf "${D:?}"', "gh pr view 12",
                     "echo pushing; git status"]:
             self.assertIsNone(self.check(self.cfg, self.worker, cmd), cmd)
 

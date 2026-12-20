@@ -756,6 +756,35 @@ def validate_code_paths(config: Config, paths: list[str]) -> None:
             )
 
 
+def validate_fix_in(
+    value: str, note_type: str | None, repos_map: dict[str, tuple[str, ...]]
+) -> None:
+    """Verify a finding's `fix-in`: the repo that fixes it (policy § Findings, 2026-12-20).
+
+    `repo` stays provenance (where the finding was filed); `fix-in` is mutable and
+    names the repo whose change closes it. Absent means the same as `repo`.
+
+    Args:
+        value: The repo key written as `fix-in`.
+        note_type: The note's type; only findings carry `fix-in`.
+        repos_map: Vault registry loaded from meta/note-areas.md.
+
+    Raises:
+        ValidationError: When the note is not a finding, or the value is not a
+            repo the vault registry admits.
+    """
+    if note_type != "finding":
+        raise ValidationError(
+            f"field=fix-in is only valid for type=finding (the repo that fixes it); "
+            f"this note has type={note_type!r}."
+        )
+    if value not in repos_map:
+        raise ValidationError(
+            f"field=fix-in value={value!r} is not a registered repo. "
+            f"Admitted repos (meta/note-areas.md): {', '.join(sorted(repos_map))}."
+        )
+
+
 def validate_repos(repos: list[str], repos_map: dict[str, tuple[str, ...]]) -> None:
     """Verify every entry in a plan's `repos` list is a registered repo.
 
@@ -1461,6 +1490,8 @@ def cmd_set(config: Config, slug: str, field: str, value: list[str]) -> None:
         - `related-notes` validated via validate_wikilinks.
         - `related-code` validated via validate_code_paths.
         - `repos` only settable on plans; validated via validate_repos.
+        - `fix-in` only on findings, a registered repo; validated via
+          validate_fix_in (the repo that fixes it; `repo` stays provenance).
         - `control`, `short-name`, `handoffs` only on plans; validated via
           validate_plan_control before anything is written.
 
@@ -1562,6 +1593,13 @@ def cmd_set(config: Config, slug: str, field: str, value: list[str]) -> None:
     elif field == "batch":
         validate_batch(scalar_value)
 
+    elif field == "fix-in":
+        validate_fix_in(
+            scalar_value,
+            _parse_frontmatter_from_file(abs_path).get("type"),
+            config.repos_map,
+        )
+
     elif field == "severity":
         if scalar_value not in VALID_SEVERITIES:
             raise ValidationError(
@@ -1646,6 +1684,7 @@ class NoteSummary:
         updated: Last-update date.
         tags: Free-form tags (empty list if unset).
         repos: Repo keys a plan coordinates (empty tuple for non-plan types).
+        fix_in: A finding's `fix-in` (the repo that fixes it), None when absent.
     """
 
     slug: str
@@ -1665,6 +1704,12 @@ class NoteSummary:
     updated: date
     tags: tuple[str, ...]
     repos: tuple[str, ...]
+    fix_in: str | None = None
+
+    @property
+    def fixed_in(self) -> str | None:
+        """The repo that fixes a finding: its `fix-in`, else its `repo`."""
+        return self.fix_in or self.repo
 
 
 def _parse_frontmatter(content: str) -> dict:
@@ -1846,6 +1891,9 @@ def _read_note_summary_from_fs(vault_path: Path, file_path: Path) -> NoteSummary
         repos_val = []
     repos_tuple = tuple(str(r) for r in repos_val)
 
+    fix_in_val = fm.get("fix-in")
+    fix_in_val = None if fix_in_val in (None, "") else str(fix_in_val)
+
     return NoteSummary(
         slug=slug,
         path=vault_relpath,
@@ -1864,6 +1912,7 @@ def _read_note_summary_from_fs(vault_path: Path, file_path: Path) -> NoteSummary
         updated=updated_date,
         tags=tags_tuple,
         repos=repos_tuple,
+        fix_in=fix_in_val,
     )
 
 
@@ -1894,6 +1943,7 @@ def cmd_list(
     discovered_in: str | None,
     repo: str | None = None,
     forward: bool = False,
+    fix_in: str | None = None,
 ) -> list[NoteSummary]:
     """List notes by filter using filesystem scanning.
 
@@ -1909,6 +1959,8 @@ def cmd_list(
         - `discovered_in` filters findings by their `discovered-in` slug.
         - `repo` matches a note whose scalar `repo` equals the filter OR
           whose plan `repos` list contains it.
+        - `fix_in` selects findings whose `fix-in` equals it, or whose `repo`
+          does when they carry no `fix-in`; must be a registered repo.
         - Filter combinations are AND.
         - Files with missing or unparseable frontmatter are silently skipped.
 
@@ -1939,6 +1991,11 @@ def cmd_list(
         validate_status(note_type, status)
     if kind is not None:
         validate_kind(kind)
+    if fix_in is not None and fix_in not in config.repos_map:
+        raise ValidationError(
+            f"--fix-in {fix_in!r} is not a registered repo. "
+            f"Admitted repos (meta/note-areas.md): {', '.join(sorted(config.repos_map))}."
+        )
 
     # Determine which folders to scan.
     if note_type is not None:
@@ -2004,6 +2061,12 @@ def cmd_list(
 
             # Apply forward filter.
             if forward and not summary.forward:
+                continue
+
+            # Apply fix-in filter (findings; absent fix-in means the repo).
+            if fix_in is not None and (
+                summary.note_type != "finding" or summary.fixed_in != fix_in
+            ):
                 continue
 
             summaries.append(summary)
@@ -2166,6 +2229,7 @@ def cmd_lint(config: Config) -> int:
         - `tags` are all `planning-<slug>` (closed vocabulary).
         - `related-notes` wikilinks resolve to existing vault notes.
         - `repos` is set and every entry is a registered repo, for plans.
+        - `fix-in`, when set, is on a finding and names a registered repo.
         - `control`, `short-name`, `handoffs`: all three or none, only on
           plans, folders that exist (control holding the factory layout),
           short-name and control unique among plans (validate_plan_control).
@@ -2230,6 +2294,13 @@ def cmd_lint(config: Config) -> int:
                 f"{relpath}: area={area!r} not in repo {note_repo!r} areas "
                 f"{sorted(repo_areas)}"
             )
+
+        fix_in_val = fm.get("fix-in")
+        if fix_in_val is not None:
+            try:
+                validate_fix_in(str(fix_in_val), note_type, config.repos_map)
+            except ValidationError as exc:
+                errors.append(f"{relpath}: {exc}")
 
         if note_type == "plan":
             repos_val = fm.get("repos") or []
@@ -2327,6 +2398,8 @@ def _format_summaries_text(summaries: list[NoteSummary]) -> str:
             parts.append(f"repo={s.repo}")
         if s.repos:
             parts.append(f"repos={','.join(s.repos)}")
+        if s.fix_in:
+            parts.append(f"fix-in={s.fix_in}")
         if s.area:
             parts.append(f"area={s.area}")
         if s.forward:
@@ -2356,6 +2429,7 @@ def _format_summaries_json(summaries: list[NoteSummary]) -> str:
                 "status": s.status,
                 "repo": s.repo,
                 "repos": list(s.repos),
+                "fix-in": s.fix_in,
                 "area": s.area,
                 "title": s.title,
                 "severity": s.severity,
@@ -2513,6 +2587,11 @@ def main(argv: list[str] | None) -> int:
     )
     list_parser.add_argument("--repo", dest="list_repo", help="Filter by repo")
     list_parser.add_argument(
+        "--fix-in",
+        dest="fix_in",
+        help="Findings fixed in this repo (their fix-in, else their repo)",
+    )
+    list_parser.add_argument(
         "--forward", action="store_true", help="Only forward notes"
     )
     list_parser.add_argument("--format", choices=["text", "json"], default="text")
@@ -2627,6 +2706,7 @@ def main(argv: list[str] | None) -> int:
                 discovered_in=args.discovered_in,
                 repo=args.list_repo,
                 forward=args.forward,
+                fix_in=args.fix_in,
             )
             if args.format == "json":
                 print(_format_summaries_json(summaries))

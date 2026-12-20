@@ -134,6 +134,30 @@ class ReportTests(unittest.TestCase):
         self.assertFalse(row["drift"])
         self.assertEqual(row["last_exit"], 2)
 
+    def test_a_command_s_series_is_one_per_mode_and_gate_series_wins(self):
+        def run(wall, mode, start, command="make test", series=None):
+            return {**self.rec(wall, series=series or command, start=start), "command": command, "mode": mode}
+
+        lines = [run(1300, "slot", 1), run(1320, "slot", 2), run(300, "parallel", 3), run(310, "parallel", 4),
+                 run(60, "slot", 5, command="python3 -m unittest a", series="factory kit"),
+                 run(61, "parallel", 6, command="python3 -m unittest b", series="factory kit")]
+        rows = {(r["series"], r["mode"]): r for r in timing.report_rows(lines, window=10, drift_pct=20)}
+        self.assertEqual(set(rows), {("make test", "slot"), ("make test", "parallel"), ("factory kit", None)})
+        slot, par = rows[("make test", "slot")], rows[("make test", "parallel")]
+        self.assertEqual((slot["runs"], slot["median_wall_s"], slot["drift"]), (2, 1300, False))
+        self.assertEqual((par["runs"], par["median_wall_s"], par["drift"]), (2, 300, False),
+                         "the parallel runs are measured against each other, not against the serial ones")
+        self.assertEqual(rows[("factory kit", None)]["runs"], 2, "a named series is one series whatever its mode")
+        report = timing.format_report(list(rows.values()))
+        self.assertIn("make test [slot]", report)
+        self.assertIn("make test [parallel]", report)
+        self.assertNotIn("factory kit [", report)
+
+    def test_a_line_without_a_command_reads_by_its_series_alone(self):
+        lines = [{**self.rec(100, start=1), "kind": "export"}, {**self.rec(101, start=2), "kind": "export"}]
+        (row,) = timing.report_rows(lines, window=10, drift_pct=20)
+        self.assertEqual((row["series"], row["mode"], row["runs"]), ("make test", None, 2))
+
     def test_window_limits_the_median(self):
         lines = [self.rec(1000, start=0)] + [self.rec(100, start=i) for i in range(1, 4)] + [self.rec(100, start=9)]
         (row,) = timing.report_rows(lines, window=3, drift_pct=20)
@@ -192,6 +216,47 @@ class GateTests(GateProject):
         (self.root / "Makefile").write_text("test:\n\tpytest tests\n")
         self.run_gate("make", "-C", str(self.root), "--dry-run", "test")
         self.assertEqual(self.lines()[0]["mode"], "slot")
+
+    def recursive_make(self) -> Path:
+        """composite's shape: the flag sits in a variable ($(XDIST)) of a sub-make reached through $(MAKE) -C, under
+        a target that is neither test nor check. The fake pytest prints its arguments."""
+        top = self.root / "repo"
+        (top / "bin").mkdir(parents=True)
+        (top / "pkg").mkdir()
+        fake = top / "bin" / "pytest"
+        fake.write_text("#!/bin/sh\necho \"pytest $*\"\n")
+        fake.chmod(0o755)
+        (top / "Makefile").write_text("XDIST = -n auto --maxprocesses 6\nsuites:\n\t$(MAKE) -C pkg suite\n")
+        (top / "pkg" / "Makefile").write_text("XDIST = -n auto --maxprocesses 6\nsuite:\n\t../bin/pytest tests $(XDIST)\n")
+        return top
+
+    def test_make_is_parallel_when_what_it_would_run_has_workers(self):
+        top = self.recursive_make()
+        r = self.run_gate("make", "-s", "-C", str(top), "suites")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("pytest tests -n auto --maxprocesses 6", r.stdout, "the command itself ran, as given")
+        r = self.run_gate("make", "-s", "-C", str(top), "suites", "XDIST=")
+        self.assertEqual(r.stdout, "pytest tests\n", "XDIST= reaches the sub-make: no workers")
+        self.assertEqual([l["mode"] for l in self.lines()], ["parallel", "slot"])
+
+    def test_make_with_zero_workers_is_a_slot_run(self):
+        top = self.recursive_make()
+        for xdist in ("XDIST=-n 0", "XDIST=-n0", "XDIST=--numprocesses=0"):
+            self.run_gate("make", "-s", "-C", str(top), "suites", xdist)
+        self.run_gate("make", "-s", "-C", str(top), "suites", "XDIST=--numprocesses=4")
+        self.assertEqual([l["mode"] for l in self.lines()], ["slot", "slot", "slot", "parallel"])
+
+    def test_make_counts_as_parallel_when_make_n_fails(self):
+        top = self.recursive_make()
+        r = self.run_gate("make", "-C", str(top), "no-such-target")
+        self.assertIn("make -n -C", r.stderr)
+        self.assertIn("failed, so this run counts as parallel", r.stderr)
+        self.assertEqual([l["mode"] for l in self.lines()], ["parallel"])
+
+    def test_parallel_forces_a_serial_make_parallel(self):
+        top = self.recursive_make()
+        self.run_gate("--parallel", "make", "-s", "-C", str(top), "suites", "XDIST=")
+        self.assertEqual([l["mode"] for l in self.lines()], ["parallel"])
 
     def nested(self, outer: list[str], inner: list[str]):
         """`gate <outer> gate <inner> python -c ...` under a timeout: a deadlock fails the test, not the suite."""

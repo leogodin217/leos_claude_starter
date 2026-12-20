@@ -28,9 +28,10 @@ class ConfigError(Exception):
 
 @dataclass
 class GuardRule:
-    pattern: str
+    pattern: str      # a Python regex on the Bash command; "" when the rule names a check
     message: str
     roles: list[str]  # "worker", "control"; empty means every factory session
+    check: str = ""   # a named check of factory/guards.py (CHECKS), for what a pattern cannot say
 
 
 READERS = ("pytest", "clean-identity", "real-emit", "peaks")
@@ -271,9 +272,10 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
 
     guard = [
         GuardRule(
-            pattern=r["pattern"],
+            pattern=r.get("pattern", ""),
             message=r.get("message", "blocked by a factory rule"),
             roles=list(r.get("roles", [])),
+            check=r.get("check", ""),
         )
         for r in raw.get("guard", {}).get("rules", [])
     ]
