@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -36,7 +37,9 @@ WATCH = ("import sys; sys.path.insert(0, sys.argv[1]); from factory.pytest_runs 
          " sys.exit(watch())")
 FINISH_WAIT_S = 5.0
 SLOWEST = 20
+MAX_ENDS = 50  # distinct exception names kept; the rest count as "other"
 DIR_KEY = "factory_pytest_dir"
+TIMEOUT = re.compile(r"Timeout \(?>[\d.]+s")  # pytest-timeout's pytest.fail: "Timeout (>300.0s) from pytest-timeout."
 
 _active = None  # the recorder of this process's outer session
 
@@ -60,7 +63,7 @@ def _classify(call, report) -> tuple[str, bool]:
     if exc is None:
         return "XPASS(strict)", True
     if exc.errisinstance(pytest.fail.Exception):
-        if str(exc.value).startswith("Timeout"):
+        if TIMEOUT.match(str(exc.value)):
             return "Timeout", False
         return "Failed", True
     return exc.typename, exc.errisinstance(AssertionError)
@@ -77,7 +80,9 @@ class _Recorder:
         self.errors: list[str] = []
         self.ends: dict[tuple, tuple[str, bool]] = {}  # (nodeid, when) -> (exception, by assertion)
         self.collected = self.deselected = None
-        self.dir: str | None = None  # the folder workers write to
+        # The folder xdist workers write to, named by this process so the watcher can remove it after a kill.
+        self.dir = os.path.join(tempfile.gettempdir(), f"factory-pytest-{os.getpid()}-{self.pid_start}")
+        self.dir_made = False
         self.workers: int | None = None
         self.crashed: set[str] = set()
         self.counts = dict.fromkeys(("passed", "failed", "errors", "skipped", "xfailed", "xpassed"), 0)
@@ -143,7 +148,8 @@ class _Recorder:
             [exe, "-I", "-c", WATCH, str(KIT)], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)
         self._send({"pid": os.getpid(), "pid_start": self.pid_start, "start": self.start,
-                    "cwd": os.getcwd(), "command": shlex.join(["pytest", *self.config.invocation_params.args])})
+                    "cwd": os.getcwd(), "xdist_dir": self.dir,
+                    "command": shlex.join(["pytest", *self.config.invocation_params.args])})
 
     def _send(self, msg: dict) -> None:
         try:
@@ -157,8 +163,9 @@ class _Recorder:
             self.safe(self._sessionstart, session)
 
     def _configure_node(self, node) -> None:
-        if self.dir is None:
-            self.dir = tempfile.mkdtemp(prefix="factory-pytest-")
+        if not self.dir_made:
+            os.mkdir(self.dir, 0o700)
+            self.dir_made = True
         node.workerinput[DIR_KEY] = self.dir
         n = self.config.getoption("numprocesses", None)  # an int by now, -n auto resolved
         self.workers = n if isinstance(n, int) else None
@@ -172,16 +179,23 @@ class _Recorder:
         self.crashed.add(crashitem)
 
     def _collectreport(self, report) -> None:
-        if report.failed and not self.worker_dir:
+        if report.skipped:  # a module that skips itself: pytest's summary counts it as skipped
+            self.counts["skipped"] += 1
+        elif report.failed:
             self.counts["errors"] += 1
             self.failed.append((report.nodeid, "collect"))
             self.ends[(report.nodeid, "collect")] = ("collection error", False)
 
     def pytest_collectreport(self, report):
-        self.safe(self._collectreport, report)
+        if not self.worker_dir:
+            self.safe(self._collectreport, report)
 
     def _logreport(self, r) -> None:
-        self.durations[r.nodeid] = self.durations.get(r.nodeid, 0.0) + (r.duration or 0.0)
+        subtest = type(r).__name__ == "SubtestReport"  # pytest 9: within its test's call, which is timed
+        if not subtest:
+            self.durations[r.nodeid] = self.durations.get(r.nodeid, 0.0) + (r.duration or 0.0)
+        if subtest and not r.failed:
+            return  # pytest's summary counts passed subtests apart; a failed one is a failed test
         xfail = hasattr(r, "wasxfail")
         if r.when not in ("setup", "teardown"):  # "call", or "???" for a test whose xdist worker crashed
             key = ("xfailed" if r.skipped else "xpassed") if xfail and not r.failed else r.outcome
@@ -191,6 +205,8 @@ class _Recorder:
             key = "xfailed" if xfail else "skipped"
         else:
             return
+        if key not in self.counts:
+            return  # another plugin's outcome (pytest-rerunfailures' "rerun"): not in pytest's own counts
         self.counts[key] += 1
         if r.failed:
             self.failed.append((r.nodeid, r.when))
@@ -215,7 +231,7 @@ class _Recorder:
                     self.deselected = max(self.deselected or 0, fact["deselected"])
 
     def _results(self, exitstatus) -> dict:
-        if self.dir:
+        if self.dir_made:
             self.safe(self._read_workers)
         failures = {"assertion": 0, "error": 0}
         ends: dict[str, int] = {}
@@ -223,6 +239,8 @@ class _Recorder:
             end, by_assertion = self.ends.get((nodeid, when)) or (
                 ("worker crashed", False) if nodeid in self.crashed else ("unknown", False))
             failures["assertion" if by_assertion else "error"] += 1
+            if end not in ends and len(ends) >= MAX_ENDS:
+                end = "other"
             ends[end] = ends.get(end, 0) + 1
         slowest = sorted(self.durations.items(), key=lambda kv: -kv[1])[:SLOWEST]
         return {"exit": None if exitstatus is None else int(exitstatus), "end": time.time(),
@@ -247,8 +265,8 @@ class _Recorder:
             pass
         try:
             self.watcher.wait(FINISH_WAIT_S)
-        except subprocess.TimeoutExpired:
-            pass  # it goes on writing on its own
+        except BaseException:  # too slow, or Ctrl-C while waiting: stop waiting, exit as without the plugin
+            self.watcher.returncode = 0  # it goes on on its own: no "still running" ResourceWarning at exit
 
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_sessionfinish(self, session, exitstatus):
@@ -259,7 +277,7 @@ class _Recorder:
     def cleanup(self) -> None:
         if not self.worker_dir:
             self.finish(None)  # a session that never finished (a usage error after start)
-            if self.dir:
+            if self.dir_made:
                 shutil.rmtree(self.dir, ignore_errors=True)
 
 

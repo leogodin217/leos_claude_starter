@@ -47,6 +47,28 @@ FILES = {
         def test_slow(): time.sleep(0.3)
         def test_killed(): os.kill(os.getpid(), signal.SIGKILL)
         """,
+    "tests/test_mix.py": """
+        import pytest
+        @pytest.mark.xfail
+        def test_xfailed(): assert 0
+        @pytest.mark.xfail
+        def test_xpassed(): pass
+        def test_said_timeout(): pytest.fail("Timeout waiting for the queue")
+        """,
+    "tests/test_skipped_module.py": """
+        import pytest
+        pytest.skip("not here", allow_module_level=True)
+        """,
+    "tests/test_subtests.py": """
+        def test_parts(subtests):
+            for i in range(3):
+                with subtests.test(i=i):
+                    assert i != 1
+        """,
+    "tests/test_kill_controller.py": """
+        import os, signal
+        def test_kill_controller(): os.kill(os.getppid(), signal.SIGKILL)
+        """,
     "tests/test_inner.py": """
         def test_inner(pytester):
             pytester.makepyfile(test_x="def test_x(): pass")
@@ -68,8 +90,13 @@ def pytest_python() -> str:
     return r.stdout.strip()
 
 
+def _summary(out: str) -> str:
+    """pytest -q's last line, without the time."""
+    return out.strip().splitlines()[-1].rpartition(" in ")[0]
+
+
 def _timeless(out: str) -> str:
-    return re.sub(r" in [\d.]+s", " in Ns", out)
+    return re.sub(r"0x[0-9a-f]+", "0x", re.sub(r" in [\d.]+s", " in Ns", out))
 
 
 class PluginProject(GateProject):
@@ -79,8 +106,8 @@ class PluginProject(GateProject):
         self.git(self.repo, "checkout", "-q", "-b", "feat")
 
     def plugin_env(self, **env) -> dict:
-        return self.env(PYTEST_PLUGINS="factory_pytest", PYTHONPATH=str(PLUGIN_DIR), FACTORY_PYTHON=sys.executable,
-                        FACTORY_SESSION="s1", **env)
+        return self.env(**{"PYTEST_PLUGINS": "factory_pytest", "PYTHONPATH": str(PLUGIN_DIR),
+                           "FACTORY_PYTHON": sys.executable, "FACTORY_SESSION": "s1", **env})
 
     def pytest(self, *args, plugin=True, **env):
         cmd = [pytest_python(), "-m", "pytest", "-p", "no:cacheprovider", *args]
@@ -144,6 +171,42 @@ class PluginTests(PluginProject):
         self.assertEqual(line["slowest"][0][0], "tests/test_ok.py::test_slow")
         self.assertGreaterEqual(line["slowest"][0][1], 0.25)
         self.assertEqual(self.noted(), [])
+
+    def test_the_counts_are_pytests_own(self):
+        r = self.same_run("-q", "tests/test_mix.py", "tests/test_skipped_module.py", "tests/test_subtests.py")
+        self.assertEqual(_summary(r.stdout), "3 failed, 1 skipped, 1 xfailed, 1 xpassed, 2 subtests passed")
+        line = self.line()
+        self.assertEqual({k: line[k] for k in ("passed", "failed", "skipped", "xfailed", "xpassed", "errors")},
+                         {"passed": 0, "failed": 3, "skipped": 1, "xfailed": 1, "xpassed": 1, "errors": 0})
+        self.assertEqual(line["ends"]["Failed"], 1, "a test's own 'Timeout ...' is not pytest-timeout's")
+
+    def test_a_slow_watcher_is_left_running_on_its_own(self):
+        slow = self.root / "slow-python"
+        slow.write_text("#!/bin/sh\nsleep 7\n")
+        slow.chmod(0o755)
+        # pytest in-process; then any Popen left without a return code, which Python warns about when it is
+        # finalized ("subprocess N is still running", an error under -W error), is counted on stderr.
+        driver = ("import gc, subprocess, sys, pytest; code = pytest.main(sys.argv[1:]); gc.collect();"
+                  " left = [p for p in gc.get_objects() if isinstance(p, subprocess.Popen) and p.returncode is None];"
+                  " print('Popen objects left running:', len(left), file=sys.stderr); sys.exit(code)")
+        env = self.plugin_env(FACTORY_PYTHON=str(slow))
+        runs = []
+        for plugin in ([], ["-p", "no:factory_pytest"]):
+            t = time.time()
+            runs.append(subprocess.run([pytest_python(), "-X", "dev", "-W", "error", "-c", driver, "-p",
+                                        "no:cacheprovider", "tests/test_ok.py", *plugin], cwd=self.repo, env=env,
+                                       capture_output=True, text=True, timeout=120))
+            self.assertLess(time.time() - t, 20, "the plugin waits for the watcher at most FINISH_WAIT_S")
+        (a, b) = runs
+        self.assertEqual((a.returncode, _timeless(a.stdout), a.stderr), (b.returncode, _timeless(b.stdout), b.stderr))
+
+    def test_a_killed_xdist_controller_leaves_no_workers_folder(self):
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        r = self.pytest("-n", "1", "tests/test_kill_controller.py", TMPDIR=str(tmp))
+        self.assertEqual(r.returncode, -9)
+        self.assertTrue(self.line()["killed"])
+        self.assertEqual(list(tmp.glob("factory-pytest-*")), [])
 
     def test_an_inner_session_in_the_same_process_writes_nothing(self):
         r = self.pytest("-p", "pytester", "tests/test_inner.py")

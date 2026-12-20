@@ -87,7 +87,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
 | `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (repo + command) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct`. pytest sessions are not series |
 | `timings --pytest [--repo R] [--json]` | Per repo and branch: wall time in pytest sessions (gated ones included), in mutant runs among them, in gate runs, and in either; each with overlaps counted once, and the span from first start to last end |
-| `timings --slowest REPO [--window N] [--json]` | The 20 slowest tests over REPO's last N pytest sessions (default 20): each test's median, max and last duration over the sessions whose slowest list names it |
+| `timings --slowest REPO [--window N] [--json]` | The 20 slowest tests over REPO's last N pytest sessions that ended (default 20; a killed one has no durations): each test's median, max and last duration over the sessions whose 20 slowest name it |
 | `nightly run [--scheduled] [--only repo[:check]]` | One night (see below). `--scheduled` (the timer) applies the window and once-a-night rules |
 | `nightly plan` | The night as a dry run: every step and command, nothing run |
 | `nightly install-timer [--print]` | Writes `~/.config/systemd/user/factory-nightly.{service,timer}` and enables the timer |
@@ -273,7 +273,9 @@ so the exit status is final) it hands the watcher its results and waits at most 
 killed outright (a signal, `timeout`, `memcap`) never reaches session end: the watcher sees it go and writes
 the session as killed. Under xdist only the controller writes, from the reports it receives; each worker
 classifies its own failures (the exception exists only there) into a folder the controller passes in
-`workerinput`, so a crashed worker's are still read. An inner session in the same process (pytester's inline
+`workerinput` (`$TMPDIR/factory-pytest-<pid>-<start>`, removed at the end, or by the watcher after a kill),
+so a crashed worker's are still read. When the watcher is slower than 5 s the run ends without it and the
+watcher finishes on its own. An inner session in the same process (pytester's inline
 runs) writes nothing.
 
 Fail open: any error in the plugin or the watcher is swallowed and noted in the kit's errors (`factory check`,
@@ -291,9 +293,9 @@ A session outside any gate run is one line:
 | `start`, `end`, `wall_s` | the process's start (to a clock tick) to the session's end |
 | `exit`, `killed` | pytest's exit status; `killed` true (and `exit` null, every count null) when it died before its end |
 | `workers` | xdist's worker count, null without xdist |
-| `collected`, `deselected`, `passed`, `failed`, `errors`, `skipped`, `xfailed`, `xpassed` | as pytest's summary counts them; `collected` before deselection, a collection error an error |
-| `failures` | `{"assertion": n, "error": n}`: each failed or errored phase by assertion (an `AssertionError`, or pytest's `Failed`: `pytest.fail`, a `pytest.raises` that saw nothing, a strict xpass) or by any other exception (pytest-timeout's `Failed: Timeout` counts here) |
-| `ends` | each failed phase's exception name and how many: `TypeError`, `Timeout`, `collection error`, `worker crashed` (xdist), `unknown` |
+| `collected`, `deselected`, `passed`, `failed`, `errors`, `skipped`, `xfailed`, `xpassed` | as pytest's summary counts them: `collected` before deselection, a collection error an error, a module that skips itself skipped, a failed subtest (pytest 9) failed, a passed one not counted (pytest lists those apart), another plugin's outcome (a rerun) not counted |
+| `failures` | `{"assertion": n, "error": n}`: each failed or errored phase by assertion (an `AssertionError`, or pytest's `Failed`: `pytest.fail`, a `pytest.raises` that saw nothing, a strict xpass) or by any other exception (pytest-timeout's `Failed: Timeout (>Ns)` counts here as `Timeout`; a failed subtest takes its test's exception) |
+| `ends` | each failed phase's exception name and how many: `TypeError`, `Timeout`, `collection error`, `worker crashed` (xdist), `unknown`; past 50 names, `other` |
 | `slowest` | the 20 slowest test ids, `[id, seconds]`, setup + call + teardown |
 | `mutant` | null, or `{name, expect, outcome, as_expected}`: outcome `killed` (exit 1, some failure by assertion, none ending in `MemoryError`, `Timeout` or `worker crashed`), `survived` (exit 0), `crashed` (anything else, a killed run included); `as_expected` null without a valid expectation |
 | `parent` | null; a gate run's id when the session ran inside one whose line was already written |

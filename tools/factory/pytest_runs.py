@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import os
 import select
+import shutil
 import statistics
 import sys
 import time
@@ -122,6 +123,8 @@ def watch() -> int:
         identity = {"v": 1, "kind": "pytest", "source": "pytest", "session": timing._session_name(),
                     **timing.repo_info(Path(start["cwd"]), [], cfg)}
         results = _wait(lines, start["pid"], start.get("pid_start"))
+        if results is None and start.get("xdist_dir"):  # killed: the plugin could not remove its workers' folder
+            shutil.rmtree(start["xdist_dir"], ignore_errors=True)
         for error in (results or {}).pop("plugin_errors", []):
             state.record_error("pytest plugin", error)
         rec = session_record(start, results, time.time())
@@ -191,9 +194,10 @@ def branch_rows(lines: list[dict], repo: str | None = None) -> list[dict]:
 
 
 def slowest_rows(lines: list[dict], repo: str, window: int, top: int = 20) -> tuple[list[dict], int]:
-    """The slowest tests over the repo's last `window` sessions: each test id's median, max and last duration
-    over the sessions whose slowest list names it; and how many sessions that was."""
-    recent = [s for s in sessions(lines) if s.get("repo") == repo][-window:]
+    """The slowest tests over the repo's last `window` sessions that ended (a killed one has no durations): each
+    test id's median, max and last duration over the sessions whose slowest list names it (a test below a
+    session's 20 slowest is not counted there); and how many sessions that was."""
+    recent = [s for s in sessions(lines) if s.get("repo") == repo and not s.get("killed")][-window:]
     seen: dict[str, list[float]] = {}
     for s in recent:
         for nodeid, secs in s.get("slowest") or []:
