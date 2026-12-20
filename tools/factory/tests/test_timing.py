@@ -217,6 +217,40 @@ class GateTests(GateProject):
         self.run_gate("make", "-C", str(self.root), "--dry-run", "test")
         self.assertEqual(self.lines()[0]["mode"], "slot")
 
+    def recursive_make(self) -> Path:
+        """composite's shape: the flag sits in a variable ($(XDIST)) of a sub-make reached through $(MAKE) -C, under
+        a target that is neither test nor check. The fake pytest prints its arguments."""
+        top = self.root / "repo"
+        (top / "bin").mkdir(parents=True)
+        (top / "pkg").mkdir()
+        fake = top / "bin" / "pytest"
+        fake.write_text("#!/bin/sh\necho \"pytest $*\"\n")
+        fake.chmod(0o755)
+        (top / "Makefile").write_text("XDIST = -n auto --maxprocesses 6\nsuites:\n\t$(MAKE) -C pkg suite\n")
+        (top / "pkg" / "Makefile").write_text("XDIST = -n auto --maxprocesses 6\nsuite:\n\t../bin/pytest tests $(XDIST)\n")
+        return top
+
+    def test_make_is_parallel_when_what_it_would_run_has_workers(self):
+        top = self.recursive_make()
+        r = self.run_gate("make", "-s", "-C", str(top), "suites")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("pytest tests -n auto --maxprocesses 6", r.stdout, "the command itself ran, as given")
+        r = self.run_gate("make", "-s", "-C", str(top), "suites", "XDIST=")
+        self.assertEqual(r.stdout, "pytest tests\n", "XDIST= reaches the sub-make: no workers")
+        self.assertEqual([l["mode"] for l in self.lines()], ["parallel", "slot"])
+
+    def test_make_counts_as_parallel_when_make_n_fails(self):
+        top = self.recursive_make()
+        r = self.run_gate("make", "-C", str(top), "no-such-target")
+        self.assertIn("make -n -C", r.stderr)
+        self.assertIn("failed, so this run counts as parallel", r.stderr)
+        self.assertEqual([l["mode"] for l in self.lines()], ["parallel"])
+
+    def test_parallel_forces_a_serial_make_parallel(self):
+        top = self.recursive_make()
+        self.run_gate("--parallel", "make", "-s", "-C", str(top), "suites", "XDIST=")
+        self.assertEqual([l["mode"] for l in self.lines()], ["parallel"])
+
     def nested(self, outer: list[str], inner: list[str]):
         """`gate <outer> gate <inner> python -c ...` under a timeout: a deadlock fails the test, not the suite."""
         cmd = [str(self.gate), *outer, str(self.gate), *inner, PY, "-c", "print('inner ran')"]

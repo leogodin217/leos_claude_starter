@@ -71,14 +71,20 @@ if [[ $1 == --exclusive ]]; then
 fi
 PAR=0
 if [[ $1 == --parallel ]]; then shift; PAR=1; fi
-# Detect: an explicit xdist flag, or `make [-C dir] test|check` whose Makefile runs pytest -n.
-for a in "$@"; do [[ $a == -n || $a == -n[0-9]* || $a == --numprocesses* ]] && PAR=1; done
-if [[ $PAR == 0 && $1 == make ]]; then
-  dir=.; tgt=; prev=
-  for a in "${@:2}"; do
-    if [[ $prev == -C ]]; then dir=$a; elif [[ $a == test || $a == check ]]; then tgt=$a; fi; prev=$a
-  done
-  [[ -n $tgt ]] && grep -qE 'pytest .*(-n |--numprocesses)' "$dir/Makefile" 2>/dev/null && PAR=1
+# Detect (2026-12-20): for make, from what make would run: `make -n <the same arguments>` (recursive
+# $(MAKE) -C lines run under -n too) printing a pytest command with -n or --numprocesses, for any
+# target and whatever variable carries the flag (composite's $(XDIST)); `make test XDIST=` prints none
+# and stays a slot. Fail safe: when `make -n` fails or hangs, the run is parallel. For any other
+# command, an xdist flag among its arguments (for make, -n is a dry run).
+if [[ $PAR == 0 && ${1##*/} == make ]]; then
+  if ! dry=$(timeout 60 "$1" -n "${@:2}" </dev/null 2>/dev/null); then
+    PAR=1
+    echo "gate: make -n ${*:2} failed, so this run counts as parallel" >&2
+  elif grep -qE '(^|[^[:alnum:]_.-])pytest[^;&|]*[[:space:]](-n[[:space:]]*[^[:space:]-]|--numprocesses)' <<<"$dry"; then
+    PAR=1
+  fi
+elif [[ $PAR == 0 ]]; then
+  for a in "$@"; do [[ $a == -n || $a == -n[0-9]* || $a == --numprocesses* ]] && PAR=1; done
 fi
 MODE=slot
 [[ $PAR == 1 ]] && MODE=parallel

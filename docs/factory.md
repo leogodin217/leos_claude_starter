@@ -326,6 +326,13 @@ replace it (2026-12-20); it must append the inherited `PYTHONPATH` (or drop `PYT
 
 ## Load: full use and quiet
 
+A run is a parallel suite when `--parallel` says so; for a `make` command, when what make would run has
+workers: `make -n <the same arguments>` (sub-makes through `$(MAKE) -C` run under `-n` too) prints a pytest
+command with `-n` or `--numprocesses`, for any target and whatever variable carries the flag. `make test XDIST=`
+prints none and takes a slot. When `make -n` fails (or takes over a minute) the run counts as parallel, and the
+gate says so on stderr. Any other command is parallel when its arguments carry `-n` or `--numprocesses`.
+A recipe line marked `+` runs under `make -n` too: a gated Makefile keeps those lines harmless.
+
 By default the three slots are the only limit: parallel suites run side by side, at whatever worker count
 they ask for. `factory quiet on` creates one machine-level file (`$FACTORY_QUIET`, default
 `~/.local/state/factory/quiet`); `off` removes it. The gate tests for the file at each admission attempt, so
