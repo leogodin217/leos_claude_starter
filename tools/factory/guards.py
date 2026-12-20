@@ -311,8 +311,6 @@ def _keyword(w: str, ctx: _Context) -> bool:
             ctx.danger = ctx.stack[-1][1]  # the condition's own `;` does not chain the body
         ctx.header = False
         return True
-    if w == "in" and ctx.header:
-        return True
     if w in CLOSERS:
         want = CLOSERS[w]
         while ctx.stack:
@@ -364,7 +362,7 @@ def _command(words: list[Word], ctx: _Context) -> str | None:
         return "rm as find -exec: the paths come from the search, not from the command"
     if name in SHELLS or name == "eval":
         body = " ".join(w.text for w in rest) if name == "eval" else next(
-            (b.text for a, b in zip(rest, rest[1:]) if a.text == "-c" or re.fullmatch(r"-[a-z]*c", a.text)), None)
+            (b.text for a, b in zip(rest, rest[1:]) if re.fullmatch(r"-[a-z]*c", a.text)), None)
         if body is not None:
             inner = _Context(ctx.cwd, dict(ctx.assigned), danger=ctx.danger,
                              stack=[("loop", False)] if ctx.in_loop else [])
