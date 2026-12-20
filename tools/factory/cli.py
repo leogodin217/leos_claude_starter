@@ -9,7 +9,7 @@
   ui        serve the status page on localhost
   snapshot  the whole state as JSON (what the page reads)
   quiet     the owner needs the machine: on, off, status (the gate reads it; running suites finish)
-  timings   each timing-log series (repo + command) against its rolling median
+  timings   each timing-log series (repo + command) against its rolling median; --pytest, --slowest REPO
   nightly   run the nightly heavy checks (run, plan = dry run, install-timer)
   signals   the nightly's signals; triage them (dismiss, watch, promote)
 
@@ -36,8 +36,8 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import (config, goldens, landing, launching, orient, plans, procedures, records, report, signals, state, timing,
-               waking)
+from . import (config, goldens, landing, launching, orient, plans, procedures, pytest_runs, records, report, signals,
+               state, timing, waking)
 
 
 class PlanArgError(Exception):
@@ -347,6 +347,8 @@ def cmd_answer(cfg, args) -> int:
 
 
 def cmd_timings(cfg, args) -> int:
+    if args.pytest or args.slowest:
+        return _pytest_timings(cfg, args)
     n = cfg.nightly
     window = args.window or (n.window if n else 10)
     drift = n.drift_pct if n else 20.0
@@ -358,6 +360,32 @@ def cmd_timings(cfg, args) -> int:
     else:
         print(f"timing log {cfg.timing_log}: last run against the median of up to {window} earlier successful runs")
         print(timing.format_report(rows))
+    return 0
+
+
+def _pytest_timings(cfg, args) -> int:
+    lines = timing.read(cfg.timing_log)
+    if args.slowest:
+        window = args.window or 20
+        rows, n = pytest_runs.slowest_rows(lines, args.slowest, window)
+        if args.json:
+            print(json.dumps(rows, indent=1))
+        elif not rows:
+            print(f"no pytest sessions of {args.slowest} in {cfg.timing_log}")
+        else:
+            print(f"the slowest tests of {args.slowest} over its last {n} pytest sessions (of up to {window}),"
+                  " from the slowest tests each session recorded")
+            print(pytest_runs.format_slowest(rows))
+        return 0
+    rows = pytest_runs.branch_rows(lines, args.repo)
+    if args.json:
+        print(json.dumps(rows, indent=1))
+    elif not rows:
+        print(f"no pytest sessions or gate runs in {cfg.timing_log}")
+    else:
+        print(f"timing log {cfg.timing_log}: wall time per branch, overlaps counted once; pytest includes the"
+              " sessions inside gate runs, either is pytest or gated")
+        print(pytest_runs.format_branches(rows))
     return 0
 
 
@@ -552,9 +580,14 @@ def parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("timings")
     p.add_argument("--window", type=int, help="earlier successful runs in the median (default: nightly.window or 10)")
-    p.add_argument("--kind", choices=["run", "export", "test"])
+    p.add_argument("--kind", choices=["run", "export"])
     p.add_argument("--repo")
     p.add_argument("--json", action="store_true")
+    view = p.add_mutually_exclusive_group()
+    view.add_argument("--pytest", action="store_true",
+                      help="per branch: wall time in pytest sessions beside the gated time")
+    view.add_argument("--slowest", metavar="REPO",
+                      help="the slowest tests over REPO's last --window pytest sessions (default 20)")
     p.set_defaults(fn=cmd_timings)
 
     p = sub.add_parser("nightly")
