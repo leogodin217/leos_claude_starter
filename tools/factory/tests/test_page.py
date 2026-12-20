@@ -6,6 +6,7 @@ and an answer for each controlled plan; control of fin with a watcher; a session
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import shutil
@@ -18,7 +19,7 @@ from http.server import ThreadingHTTPServer
 
 from factory import state, timing
 from factory.server import make_handler
-from factory.tests._kit import PLAN, Kit
+from factory.tests._kit import PLAN, VaultKit
 
 PLAIN = """\
 ---
@@ -57,7 +58,7 @@ setTimeout(() => {
 """
 
 
-class PageTests(Kit):
+class PageTests(VaultKit):
     def setUp(self):
         super().setUp()
         r = self.root
@@ -90,6 +91,14 @@ class PageTests(Kit):
         wt_f = self.worktree("forge", "forge-work")
         self.add_tmux("claude-tst-f", wt_f, env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "oth"})
         (self.other / "status" / "tst-f.md").write_text("session: tst-f\nphase: 1\nask: left or right?\n")
+        # the vault's questions: fin coordinates composite and starter, oth forge
+        self.name_repos(self.note, "composite", "starter")
+        self.name_repos(r / "plans" / "o.md", "forge")
+        self.question("why-flat", "composite", created="2026-12-01")
+        self.question("was-it-meant", "starter", created="2026-12-15")
+        self.question("already-answered", "composite", status="answered")
+        self.question("forge-shape", "forge")
+        self.question("tales-only", "tales")
         # a plain plan, and a session of no plan (the configured status folder, the owner's tmux session)
         (r / "plans" / "plain.md").write_text(PLAIN)
         self.add_tmux("claude-tst-p", r, env={})
@@ -148,6 +157,12 @@ class PageTests(Kit):
         self.assertEqual(len(fin["decisions"]), 20, "the last 20 lines")
         self.assertEqual((fin["decisions"][0]["text"], fin["decisions"][-1]["text"]), ("fin ruling 24", "fin ruling 5"))
         self.assertEqual([d["text"] for d in oth["decisions"]], ["oth ruling"])
+        age = (datetime.date.today() - datetime.date(2026, 12, 1)).days
+        self.assertEqual(fin["questions"][0], {"slug": "why-flat", "title": "Question why-flat?", "repo": "composite",
+                                               "created": "2026-12-01", "age_days": age})
+        self.assertEqual([q["slug"] for q in fin["questions"]], ["why-flat", "was-it-meant"],
+                         "open ones of the plan's repos, oldest first; not the answered one, nor tales' or forge's")
+        self.assertEqual([q["slug"] for q in oth["questions"]], ["forge-shape"])
         # the fleet-wide parts stay shared: every session and ask, every active plan, the timing drift
         self.assertEqual(next(s for s in snap["sessions"] if s["name"] == "tst-p")["plan"], None)
         self.assertIn("shared question?", [q["question"] for q in snap["asks"] if q["plan"] is None])
@@ -218,6 +233,12 @@ class PageTests(Kit):
         self.assertIn("Control session: HANDOFF READY abc1234", html("plan-fin-sess"))
         self.assertIn("waiting on: <b>tests (kit)</b>", html("plan-fin-sess"))
         self.assertIn("Recently finished (1)", html("plan-fin-sess"))
+        self.assertIn("Question why-flat? <code>why-flat</code>", html("plan-fin-questions"))
+        self.assertIn("Question was-it-meant?", html("plan-fin-questions"))
+        self.assertNotIn("already-answered", html("plan-fin-questions"), "an answered question is not listed")
+        self.assertNotIn("forge-shape", html("plan-fin-questions"), "nor another plan's repo's")
+        self.assertEqual(el["plan-fin-nq"]["text"], 2)
+        self.assertIn("forge-shape", html("plan-oth-questions"))
         self.assertIn("fin ruling 24", html("plan-fin-dec"))
         self.assertNotIn("fin ruling 4<", html("plan-fin-dec"), "only the last 20")
         self.assertIn("oth ruling", html("plan-oth-dec"))

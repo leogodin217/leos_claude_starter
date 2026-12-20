@@ -27,6 +27,10 @@ def _ago(seconds: float) -> str:
     return f"{m:.0f} min" if m < 120 else f"{m / 60:.1f} h" if m < 2880 else f"{m / 1440:.0f} d"
 
 
+def _days(age: int | None) -> str:
+    return "?" if age is None else f"{age} d"
+
+
 def _home(p) -> str:
     s, home = str(p), str(Path.home())
     return "~" + s[len(home):] if s == home or s.startswith(home + "/") else s
@@ -100,7 +104,7 @@ def plan_view(cfg: Config, plan: plans.Plan, sess: list[state.Session], running:
               asks: list[dict], rulings: list[dict], now: float) -> dict:
     """One controlled plan as the page shows it: its Status and Items, control and its watchers, its sessions
     (as orient lists them, each with its last report), its finished sessions of the last two days, its open
-    asks and its last 20 DECISIONS lines. `sess` is every session, `asks` and `rulings` every plan's."""
+    asks, the vault's open questions for its repos and its last 20 DECISIONS lines. `sess` is every session, `asks` and `rulings` every plan's."""
     short = plan.short_name
     mine = sessions_of(cfg, short, sess, running, now)
     names = {s.name for s in mine}
@@ -127,6 +131,7 @@ def plan_view(cfg: Config, plan: plans.Plan, sess: list[state.Session], running:
         "finished": [{"name": s.name, "phase": s.status.get("phase", ""), "status_mtime": s.status_mtime}
                      for s in finished],
         "asks": [a for a in asks if a["plan"] == short],
+        "questions": plans.open_questions(cfg.vault_path, plan.repos, now),
         "decisions": [d for d in rulings if d.get("plan") == short and d["source"] != "answer"][:20],
     }
 
@@ -214,6 +219,13 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
             if a["plan"] == short and not a["answered"]]
     out += [f"  open ask [{a['id']}] {a['session']}: {a['question'][:140]}" for a in asks]
     out.append("")
+
+    if cfg.vault_path is not None:
+        questions = plans.open_questions(cfg.vault_path, p.repos, now)
+        out.append(f"open questions for the owner: {len(questions)} in the vault for "
+                   f"{', '.join(p.repos) or '(the plan names no repos)'} (answered in one sitting)")
+        out += [f"  {_days(q['age_days']):>6}  {q['title'][:110]}  ({q['slug']})" for q in questions]
+        out.append("")
 
     running = records.running_workers(cfg)
     mine = sessions_of(cfg, short, state.sessions(cfg, now, screens=False), running, now)
