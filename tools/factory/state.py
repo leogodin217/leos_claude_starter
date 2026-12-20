@@ -445,11 +445,18 @@ def check(cfg: Config) -> list[str]:
         _config.load(cfg.path)
     except _config.ConfigError as exc:
         problems.append(f"config does not load (hooks are allowing everything): {exc}")
+    from .guards import CHECKS
     for i, rule in enumerate(cfg.guard, 1):
-        try:
-            re.compile(rule.pattern)
-        except re.error as exc:
-            problems.append(f"guard rule {i} is not a valid pattern, so it never blocks: {exc}")
+        if bool(rule.pattern) == bool(rule.check):
+            problems.append(f"guard rule {i} needs a pattern or a check (one of them), so it never blocks")
+        elif rule.check and rule.check not in CHECKS:
+            problems.append(f"guard rule {i} names no known check ({rule.check!r}; known: "
+                            f"{', '.join(sorted(CHECKS))}), so it never blocks")
+        elif rule.pattern:
+            try:
+                re.compile(rule.pattern)
+            except re.error as exc:
+                problems.append(f"guard rule {i} is not a valid pattern, so it never blocks: {exc}")
     for d, _ in cfg.status_folders():
         if not d.is_dir():
             problems.append(f"status folder missing: {d}")

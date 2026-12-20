@@ -61,7 +61,23 @@ memory caps. Those stay in the project's control folder until a second project n
    pattern = '\bgit\s+push\b'
    message = "do not push; control does that"
    roles = ["worker"]        # omit to apply to every factory session
+
+   [[guard.rules]]
+   check = "rm"              # a named check (factory/guards.py) in place of a pattern
+   message = 'rm takes a literal path, or "${VAR:?}" of a variable set in the same command'
    ```
+
+   A rule is a `pattern` (a Python regex on the command) or a `check`: a reading in `factory/guards.py` for what
+   a pattern cannot say. A check's refusal names the case, then the rule's `message`. `factory check` reports a
+   rule with both, neither, or an unknown check name; the hook skips such a rule and records it. The one check
+   today, `rm` (RULES.md § Safety; finding *a-pretooluse-hook-should-enforce-the-rm-rule-the-briefs-could-only-state*),
+   refuses: a command substitution in a target; rm in a for/while/until loop, through xargs or parallel, or as
+   find's -exec; an unguarded variable in a target (`$X`, `${X}`, `${X:-y}`), or `"${X:?}"` of a variable the
+   command does not set earlier (or sets from a command substitution other than `mktemp`); rm after another
+   command and `;`, a newline, `||`, `&` or `|` (`&&`, and a bare assignment before it, pass); `rm -r` of `/`, `~`,
+   `$HOME` or a folder above it, or a repo root (a folder holding `.git`, judged from the event's cwd). It reads
+   `bash -c`, `sh -c`, `eval` and a command substitution's body the same way, and skips here-document bodies,
+   comments and quoted text. What it cannot read it refuses when the command mentions rm.
 
 3. **Machine**: `~/.config/factory.json` points at the project file:
 
