@@ -47,7 +47,7 @@ class WakeTests(Kit):
                       "no wake recorded for fin yet: every session is shown (1)"):
             self.assertIn(words, out)
         self.assertEqual(state.inbox(self.cfg, plan="fin"), [], "the answer is picked up")
-        self.assertEqual([c for c in self.changing_calls() if c[1] != "capture-pane"], [], "tmux read only")
+        self.assertEqual(self.changing_calls(), [])
         self.assertIn("tst-a", self.stamp()["sessions"])
         self.assertIn("inbox: 0 answer(s)", self.wake()[1], "the next wake does not show it again")
 

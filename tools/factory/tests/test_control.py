@@ -175,6 +175,11 @@ class WatchGuardTests(Kit):
         (self.control / "status" / "tst-a.md").write_text("session: tst-a\n")
         self.assertIn('"block"', self.stop()[0])
 
+    def blocked(self, **kw) -> str:
+        out, _ = self.stop(**kw)
+        self.assertNotEqual(out, "", "expected a block")
+        return json.loads(out)["reason"]
+
     def woke(self, at):
         state.stamp_woke(self.cfg, "fin", now=at)
 
@@ -185,24 +190,23 @@ class WatchGuardTests(Kit):
         self.watcher("fin")
         self.woken(1000.0)
         self.woke(2000.0)
-        out, errors = self.stop()
-        reason = json.loads(out)["reason"]
+        reason = self.blocked()
         self.assertIn("plan fin's watcher woke at ", reason)
         self.assertIn(", before it: what it woke on is unread", reason)
         self.assertIn("python3 -m factory wake --plan fin and act on what it prints", reason)
         self.assertNotIn("watch --plan", reason, "a watcher runs: only the wake is named")
-        self.assertEqual(errors, {})
+        self.assertEqual(state.read_json(self.errors), None)
         out, errors = self.stop(active=True)
         self.assertEqual(out, "", "once: an active hook allows")
-        (entry,) = errors.values()
-        self.assertIn("control of plan fin ended a turn without factory wake after its watcher woke at", entry["message"])
+        self.assertEqual([e["message"][:79] for e in errors.values()],
+                         ["control of plan fin ended a turn without factory wake after its watcher woke at"])
 
     def test_a_wake_unread_blocks_with_no_wake_ever_and_no_worker_running(self):
         st = json.loads((self.root / "tmux.json").read_text())
         del st["sessions"]["claude-tst-a"]
         (self.root / "tmux.json").write_text(json.dumps(st))
         self.woke(2000.0)
-        reason = json.loads(self.stop()[0])["reason"]
+        reason = self.blocked()
         self.assertIn("woke at ", reason)
         self.assertIn("and no wake has run since", reason)
 
@@ -214,7 +218,7 @@ class WatchGuardTests(Kit):
 
     def test_both_apply_one_block_names_both_commands_in_order(self):
         self.woke(2000.0)
-        reason = json.loads(self.stop()[0])["reason"]
+        reason = self.blocked()
         self.assertIn("what it woke on is unread; and no watcher for plan fin while tst-a runs", reason)
         wake, watch = reason.index("factory wake --plan fin"), reason.index("factory watch --plan fin --timeout 60")
         self.assertLess(wake, watch, "the wake first, then the watcher it names")
