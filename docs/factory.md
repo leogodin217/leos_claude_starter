@@ -444,8 +444,8 @@ promoted signals become findings, with the vault note named.
 [nightly.review]
 on = true                        # the one switch
 repos = ["composite", "forge"]   # [[nightly.repos]] names
-minutes = 90                     # per night, every review and the prune together
-tokens = 30000000                # per night: input, cache and output tokens together
+minutes = 60                     # per night, every review and the prune together
+tokens = 45000000                # per night: input, cache and output tokens together
 end_by = "07:30"                 # nothing of it runs past this time
 memcap = "~/.claude/handoffs/control/memcap"
 # session_mb = 2000, command_mb = 3000, command_min = 5 (defaults)

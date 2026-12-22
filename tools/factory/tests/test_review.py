@@ -300,6 +300,16 @@ class ReviewTests(Project):
         self.assertFalse((scratch / "old").exists())
         self.assertEqual((real / "keep.txt").read_text(), "mine")
 
+    def test_sandbox_commands_left_running_are_stopped(self):
+        scratch = str(self.root / "s")
+        mine = subprocess.Popen(["bash", "-c", "exec -a memcap sleep 60"], env={**os.environ, "REVIEW_SCRATCH": scratch})
+        other = subprocess.Popen(["bash", "-c", "exec -a memcap sleep 60"], env={**os.environ, "REVIEW_SCRATCH": "/x"})
+        self.addCleanup(other.kill)
+        time.sleep(0.3)
+        self.assertEqual(review.stop_strays(scratch), [mine.pid])
+        self.assertEqual(mine.wait(10), -15)
+        self.assertIsNone(other.poll())
+
     def test_outcome_reads_the_short_summary(self):
         head = "=== short test summary info ===\n"
         self.assertEqual(review.outcome(0, "1 passed"), "passes")
