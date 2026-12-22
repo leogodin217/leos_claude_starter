@@ -10,7 +10,7 @@
   snapshot  the whole state as JSON (what the page reads)
   quiet     the owner needs the machine: on, off, status (the gate reads it; running suites finish)
   timings   each timing-log series (repo + command + mode, or GATE_SERIES) against its rolling median; --pytest, --slowest REPO
-  nightly   run the nightly heavy checks (run, plan = dry run, install-timer)
+  nightly   run the nightly heavy checks (run, plan = dry run, install-timer; review = the reviews' log)
   signals   the nightly's signals; triage them (dismiss, watch, promote)
 
 Control's procedures (each takes --dry-run; a session's plan comes from its record):
@@ -403,6 +403,10 @@ def cmd_nightly(cfg, args) -> int:
 
     if not _need_nightly(cfg):
         return 2
+    if args.action == "review":
+        from . import review
+        print(review.show(cfg.nightly.store, nights=args.nights, as_json=args.json))
+        return 0
     if args.action == "install-timer":
         units = nightly.unit_files(cfg)
         if args.print:
@@ -593,11 +597,13 @@ def parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=cmd_timings)
 
     p = sub.add_parser("nightly")
-    p.add_argument("action", choices=["run", "plan", "install-timer"])
+    p.add_argument("action", choices=["run", "plan", "install-timer", "review"])
     p.add_argument("--scheduled", action="store_true", help="the timer's run: window and once-per-night rules apply")
     p.add_argument("--dry-run", action="store_true", help="print what would run; run nothing")
     p.add_argument("--only", help="repo or repo:check")
     p.add_argument("--print", action="store_true", help="install-timer: print the unit files only")
+    p.add_argument("--nights", type=int, default=14, help="review: how many nights back (default 14)")
+    p.add_argument("--json", action="store_true", help="review: the log entries as JSON")
     p.set_defaults(fn=cmd_nightly)
 
     p = sub.add_parser("signals")

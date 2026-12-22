@@ -49,7 +49,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config as _config
-from . import signals, state, timing
+from . import review, signals, state, timing
 from .signals import SEVERE, WARN, Observation, Point
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -76,6 +76,8 @@ def problems(n: _config.Nightly) -> list[str]:
     for r in n.repos:
         if not (r.path / ".git").exists():
             out.append(f"nightly repo {r.name}: {r.path} is not a git checkout")
+    if n.review and n.review.on:
+        out += review.problems(n.review)
     for c in n.checks:
         for text in [c.command, *c.options.values()]:
             for name in _PLACEHOLDER.findall(text):
@@ -644,6 +646,15 @@ class Night:
         rec["end"] = time.time()
         rec["untriaged"] = len(signals.untriaged(self.store))
         self._write(rec)
+        # The correctness review of the day's merges (review.py), after the heavy checks are recorded: it
+        # never delays them past their window or fails the night.
+        if self.n.review and self.n.review.on and not self.only:
+            try:
+                rec["review"] = review.run_night(self.cfg, rec, night_dir, say=self.say)
+            except Exception as exc:
+                rec["review"] = [{"status": "failed", "error": f"{type(exc).__name__}: {exc}"}]
+            rec["untriaged"] = len(signals.untriaged(self.store))
+            self._write(rec)
         self._prune()
         self.say(f"nightly {rec['night']}: {rec['status']}, {len(ran) - len([c for c in ran if c['exit'] != 0])}/"
                  f"{len(rec['checks'])} checks exit 0, {sum(len(v) for v in rec['signals'].values())} signal change(s),"
@@ -664,6 +675,10 @@ class Night:
                 self.say(f"  (pause {self.n.yield_s:g} s for sessions waiting on the gate)")
             self.say(f"[{c.repo}:{c.name}] reader={c.reader} timeout={c.timeout_min:g} min, cwd {self.tree(c.repo)}")
             self.say("    " + " ".join(_q(a) for a in self.gate_argv(c, self.tree(c.repo), out)))
+        r = self.n.review
+        if r and r.on and not self.only:
+            self.say(f"[review] {', '.join(r.repos)}: the merges since the last reviewed commit, by {r.model}; "
+                     f"at most {r.minutes:g} min and {r.tokens / 1e6:g}M tokens, ending by {r.end_by}")
         return rec
 
     def _write(self, rec: dict) -> None:

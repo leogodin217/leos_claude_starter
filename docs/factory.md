@@ -110,6 +110,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `nightly run [--scheduled] [--only repo[:check]]` | One night (see below). `--scheduled` (the timer) applies the window and once-a-night rules |
 | `nightly plan` | The night as a dry run: every step and command, nothing run |
 | `nightly install-timer [--print]` | Writes `~/.config/systemd/user/factory-nightly.{service,timer}` and enables the timer |
+| `nightly review [--nights N] [--json]` | The nightly review's log on one screen: per review, merges read, problems raised and reproduced, doc mismatches confirmed, their triage (real, not real, open), minutes and tokens; then the prune proposals |
 | `signals [--all] [--json]`, `signals show <id>` | Untriaged, watched, promoted and dismissed signals (`--all`: closed too) |
 | `signals dismiss <id> --reason R`, `watch <id>`, `promote <id> --note <slug>` | Triage. `<id>` may be the 8-character hash `signals` prints |
 
@@ -434,6 +435,57 @@ that cannot say what failed reopens every night. When a night failed, `factory s
 each failed check that has no untriaged signal, with what became of its signals. Dismissing keeps the reason, restarts a timing
 series' median, and accepts what the signal carries (a clean-identity record into the baseline). Only
 promoted signals become findings, with the vault note named.
+
+### The nightly review
+
+```toml
+[nightly.review]
+on = true                        # the one switch
+repos = ["composite", "forge"]   # [[nightly.repos]] names
+minutes = 60                     # per night, every review and the prune together
+tokens = 45000000                # per night: input, cache and output tokens together
+end_by = "07:30"                 # nothing of it runs past this time
+memcap = "~/.claude/handoffs/control/memcap"
+# session_mb = 2000, command_mb = 3000, command_min = 5 (defaults)
+[nightly.review.sync]            # optional: how a repo's trees get a whole environment (default: its sync)
+composite = "uv sync --frozen --all-packages"
+[nightly.review.prune]           # optional, its own switch
+on = true
+repo = "composite"
+first = ["packages/dialect-tick/docs/architecture/tick-dialect.md"]
+min_kb = 64
+```
+
+After a night's checks are reconciled and recorded (`review.py`), each repo whose main moved since the last
+reviewed commit gets one `claude -p` session, with the model and effort of `[launch]`, over two trees in
+`<store>/review/<repo>/`: `new/` (a clone fetched by sha from the main checkout: no remote, no tag, nothing
+later) and `old/` (the last reviewed commit), each with its own `.venv`. Lenses: break the merged claims;
+regressions against the previous main; what authors and consumers read; whether the tests would notice; the
+docs that describe the merged code. It writes `report.json`. A code problem counts only when the kit runs
+its test again in fresh trees and it fails on the new main (and, for a regression, passes on the previous);
+a doc mismatch only when both quotes, the doc's and the code's, are in their files at the new main and the
+code file is one the merges changed. Those become signals (check `review`, subject the code at fault,
+fingerprint the subject: found again, a signal keeps its triage); the rest stays in the log,
+`<store>/review/log.jsonl`. A day with no merge starts no session; the first night only seeds.
+
+Containment: `--restricted` (no user, project or local settings, hooks or MCP; file tools inside the
+scratch), `--tools Bash,Read,Grep,Glob,Edit,Write`, `--permission-mode dontAsk`, Bash allowed only as
+`review_sandbox <command>`, edits only in the scratch and never in `.git` or `.venv`, a rebuilt environment
+(Claude's login only), `--no-session-persistence`. `review_sandbox` runs each command in a user, mount,
+network and pid namespace: no network, `/home`, `/mnt`, `/tmp`, `/root` and `/run/user` hidden, only the
+scratch writable, `.git` and `.venv` read-only, under `memcap command_mb` and `timeout command_min`. The
+session itself runs under `memcap session_mb`; the kit stops it at the minutes or tokens left (shared
+among the repos still to review) or at `end_by`. It needs unprivileged user namespaces (`factory check`).
+
+Pruning: after the reviews, within what they left, one session shortens one document (the first of `first`
+not yet proposed, then the largest over `min_kb`; each version of a document once). It commits nothing: the
+patch and `PRUNE.md` (what it removed and why nothing a reader needs is lost) are kept in
+`<store>/review/prune/<night>-<doc>/` when the document shrank, PRUNE.md says why, and the patch applies
+to main; a `prune` signal points control to them.
+
+A review or a prune that fails or is cut off is a log line, never the night's status. Taking it out:
+`review.py`, `review_sandbox`, `tests/test_review.py`, `Review`, `Prune`, `_review`, `_prune` and `_flag` in
+`config.py`, the lines that name `review` in `nightly.py` and `cli.py`, this section, and the table.
 
 The owner is reminded at session start by `hooks/factory_signals.py` (register it on `SessionStart`): two
 lines when untriaged signals exist, nothing otherwise, and nothing in a session started with
