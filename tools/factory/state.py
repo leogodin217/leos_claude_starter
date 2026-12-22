@@ -533,6 +533,7 @@ class Session:
     liveness: str = "unknown"
     detail: str = ""
     plan: str | None = None   # its launch record's plan, else its beat's, else the plan whose folder holds its status
+    background: tuple[str, float] | None = None  # its oldest Bash call still running after its turn: (command, started)
 
 
 _BUSY = re.compile(r"\b(agents?|tests?|gate|make|checks?|suite|runs?|build)\b", re.I)
@@ -623,6 +624,7 @@ def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> lis
         if s.beat and s.beat.get("state") in ("idle", "working") and pid_alive(s.beat.get("pid"), s.beat.get("pid_started")):
             children = _children_map() if children is None else children
             shells = background_shells(s.beat.get("pid"), children)
+        s.background = shells[0] if shells else None
         s.liveness, s.detail = liveness(cfg, s.beat, s.in_tmux, screen, now, shells, s.status, s.status_mtime)
     return sorted(found.values(), key=lambda s: -(s.status_mtime or (s.beat or {}).get("at") or 0))
 

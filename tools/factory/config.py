@@ -227,6 +227,12 @@ class Config:
         return self.state_dir / "woke"
 
     @property
+    def long_background_file(self) -> Path:
+        """Background commands past the tool budget a watcher already woke control for: {"<session> <started> <command>":
+        when}. A watcher wakes once for each, not each time its session goes back to waiting on it."""
+        return self.state_dir / "long-background.json"
+
+    @property
     def wakes_dir(self) -> Path:
         """`<plan>.json`: the plan's last `factory wake`: when, and what each session showed then."""
         return self.state_dir / "wakes"

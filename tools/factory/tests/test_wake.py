@@ -167,6 +167,27 @@ class WatcherWokeTests(Kit):
         self.assertEqual(out.rstrip().splitlines()[-1], "next: factory wake --plan fin")
         self.assertIsNotNone(state.unread_wake(self.cfg, "fin"))
 
+    def test_a_background_command_past_the_budget_wakes_once(self):
+        def session(live, background=None):
+            return state.Session("tst-a", in_tmux=True, beat={"role": "worker"}, plan="fin", liveness=live,
+                                 detail="background make test for 61 min" if background else "", background=background)
+
+        def looks(first, then):
+            seq = [first]
+            return mock.patch.object(state, "sessions", side_effect=lambda *a, **k: [seq.pop() if seq else then])
+
+        make = ("make test", 1000.0)
+        with looks(session("in tool"), session("long tool", make)):
+            self.assertIn("tst-a: in tool -> long tool (background make test for 61 min)", self.watch("--plan", "fin")[1])
+        self.factory("wake", "--plan", "fin")
+        with looks(session("working"), session("long tool", make)):
+            self.assertEqual(self.watch("--plan", "fin")[1].strip(), "no change in 0.002 min",
+                             "back to waiting on the same command")
+        with looks(session("working"), session("long tool", ("make check", 2000.0))):
+            self.assertIn("-> long tool", self.watch("--plan", "fin")[1], "another command wakes once too")
+        with looks(session("long tool", make), session("idle")):
+            self.assertIn("tst-a: long tool -> idle", self.watch("--plan", "fin")[1])
+
     def test_a_wake_after_the_woke_stamp_reads_it(self):
         self.watch("--plan", "fin", change=self.answer)
         self.factory("wake", "--plan", "fin", "--dry-run")
