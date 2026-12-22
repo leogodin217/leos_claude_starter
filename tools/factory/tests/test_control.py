@@ -80,7 +80,7 @@ class IdentityTests(Kit):
 class WatcherTests(Kit):
     def test_watch_registers_while_it_runs_and_removes_itself(self):
         seen = []
-        with mock.patch.object(cli.time, "sleep", lambda _: seen.append(state.live_watchers(self.cfg, "fin"))):
+        with mock.patch.object(cli, "time", mock.Mock(wraps=time, sleep=lambda _: seen.append(state.live_watchers(self.cfg, "fin")))):
             code, out = self.factory("watch", "--plan", "fin", "--interval", "0", "--timeout", "0.005")
         self.assertEqual(code, 0, out)
         self.assertEqual([[(w["pid"], w["plan"]) for w in ws] for ws in seen[:1]], [[(os.getpid(), "fin")]])
