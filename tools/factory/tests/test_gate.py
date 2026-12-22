@@ -25,7 +25,8 @@ class LoadTests(GateProject):
         """A gate run that marks its start, then runs until `release(name)`."""
         code = (f"import os, time; open('{name}.started', 'w').write(os.environ.get('PYTEST_XDIST_AUTO_NUM_WORKERS', 'all'))\n"
                 f"while not os.path.exists('{name}.go'): time.sleep(0.02)")
-        return self.start_gate(*(mode or ["--parallel"]), PY, "-c", code, **env)
+        mode = ["--parallel"] if not mode else [] if mode == ([],) else list(mode)
+        return self.start_gate(*mode, PY, "-c", code, **env)
 
     def started(self, name: str, within: float = 8) -> bool:
         deadline = time.time() + within
@@ -114,6 +115,94 @@ class LoadTests(GateProject):
         self.assertIn("QUIET for 30m", self.factory("status", "--no-screens"))
         self.assertIn("full use", self.factory("quiet", "off"))
         self.assertEqual(self.run_gate("--parallel", PY, "-c", WORKERS).stdout, "None\n")
+
+    def queued(self, n: int, within: float = 8) -> None:
+        """Wait until `n` runs hold a ticket in the line."""
+        deadline = time.time() + within
+        while time.time() < deadline:
+            if len(self.tickets()) == n:
+                return
+            time.sleep(0.02)
+        self.fail(f"{n} tickets expected, found {self.tickets()}")
+
+    def tickets(self) -> list[str]:
+        line = self.locks / "gate.line"
+        return sorted(f.name for f in line.iterdir() if not f.name.startswith(".")) if line.exists() else []
+
+    def test_a_suite_queued_before_an_exclusive_run_goes_first(self):
+        self.suite("x1", "--exclusive")
+        self.assertTrue(self.started("x1"))
+        self.suite("s")
+        self.queued(1)
+        self.suite("x2", "--exclusive")
+        self.queued(2)
+        self.release("x1")
+        self.assertTrue(self.started("s"))
+        self.assertFalse(self.started("x2", within=2), "the second exclusive run waits for the suite")
+        self.release("s")
+        self.assertTrue(self.started("x2"))
+        self.assertEqual(self.tickets(), [])
+
+    def test_a_later_run_does_not_pass_an_earlier_one_that_waits(self):
+        self.suite("a")
+        self.assertTrue(self.started("a"))
+        self.suite("x", "--exclusive")
+        self.queued(1)
+        self.suite("serial", [])
+        self.queued(2)
+        self.assertFalse(self.started("serial", within=2), "two slots are free, but the exclusive run came first")
+        self.release("a")
+        self.assertTrue(self.started("x"))
+        self.assertFalse(self.started("serial", within=1))
+        self.release("x")
+        self.assertTrue(self.started("serial"))
+
+    def test_a_killed_waiter_leaves_nothing_in_the_line(self):
+        self.suite("x", "--exclusive")
+        self.assertTrue(self.started("x"))
+        dead = self.suite("dead", "--exclusive")
+        self.queued(1)
+        os.killpg(dead.pid, signal.SIGKILL)
+        dead.wait()
+        self.suite("s")
+        deadline = time.time() + 8
+        while self.tickets() != ["2.parallel"] and time.time() < deadline:
+            time.sleep(0.02)
+        self.assertEqual(self.tickets(), ["2.parallel"], "the run behind drops the dead ticket")
+        self.release("x")
+        self.assertTrue(self.started("s"))
+        self.assertFalse(self.started("dead", within=0.5))
+        self.assertEqual(self.tickets(), [])
+
+    def test_quiet_suites_go_in_turn_and_serial_runs_pass_them(self):
+        state.set_quiet(True)
+        self.suite("a")
+        self.assertTrue(self.started("a"))
+        self.suite("b")
+        self.queued(1)
+        self.suite("c")
+        self.queued(2)
+        self.suite("serial", [])
+        self.assertTrue(self.started("serial"), "only quiet's one-suite rule holds b and c back")
+        self.release("a")
+        self.assertTrue(self.started("b"))
+        self.assertFalse(self.started("c", within=2))
+        self.release("b")
+        self.assertTrue(self.started("c"))
+
+    def test_a_nested_run_does_not_queue_behind_runs_waiting_for_its_parent(self):
+        inner = f"{self.gate} {PY} -c \"open('inner.started', 'w')\""
+        outer = (f"import subprocess, time; open('outer.started', 'w')\n"
+                 f"while not __import__('os').path.exists('outer.go'): time.sleep(0.02)\n"
+                 f"subprocess.run({inner!r}, shell=True, check=True)")
+        p = self.start_gate("--exclusive", PY, "-c", outer)
+        self.assertTrue(self.started("outer"))
+        self.suite("s")
+        self.queued(1)
+        self.release("outer")
+        self.assertTrue(self.started("inner"))
+        self.assertEqual(p.wait(timeout=20), 0)
+        self.assertTrue(self.started("s"))
 
     def test_each_slot_has_its_own_oom_score(self):
         if int(Path("/proc/self/oom_score_adj").read_text()) > 500:

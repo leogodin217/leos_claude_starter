@@ -20,7 +20,7 @@ Background and evidence: the vault research note *the control session as an acci
 | Guards | The rules a script can decide from the command alone | `hooks/factory_guard.py` with `[[guard.rules]]` from the project config |
 | Policy | Owner judgement no script can check | a file the project names (`paths.policy`); briefs point to it |
 | Observer | Reads the state, shows it, carries the owner's answers back | `factory status`, `factory watch`, `factory ui` |
-| Gate | One machine-wide lock for long and heavy runs: three slots, `--exclusive` takes all three; parallel suites share the slots, or run one at a time when the machine is quiet; a run killed for memory is re-run once | `gate` (source here; the project installs a copy where its sessions call it) |
+| Gate | One machine-wide lock for long and heavy runs: three slots, `--exclusive` takes all three; runs are admitted first come, first served, whatever their kind; parallel suites share the slots, or run one at a time when the machine is quiet; a run killed for memory is re-run once | `gate` (source here; the project installs a copy where its sessions call it) |
 | Timing log | One JSON line per gate run: repo, commit, command, mode, wait, wall, exit, peak RSS of the whole run, THP; and per pytest session outside a gate run (counts, failures, slowest tests) | `timing.py`, `pytest_runs.py`, `pytest_plugin/`, `factory timings` |
 | Nightly | Heavy checks on each fleet repo's main, one at a time under `gate --exclusive`, from a systemd user timer | `nightly.py`, `factory nightly` |
 | Signal | One problem a night found, keyed by repo + check + subject, triaged by the owner | `signals.py`, `factory signals`, `hooks/factory_signals.py` |
@@ -277,7 +277,8 @@ steps, run under an outer `--exclusive`) runs at once, untimed, when the held mo
 exit 2: before this, a nested `--exclusive` waited forever on its parent's lock.
 
 Install the gate by copying `tools/factory/gate` (its locks live beside the copy); test the copy, then
-`mv` it over the old one.
+`mv` it over the old one. `mv`, never a copy onto the old file: bash reads a script as it runs, and the runs
+already waiting keep reading the file they started with.
 
 ## pytest runs
 
@@ -362,6 +363,26 @@ the switch starts no Python and a waiting run follows it. While it exists:
 - every run admitted gets `PYTEST_XDIST_AUTO_NUM_WORKERS=6` (a lower preset is kept), which `-n auto`
   honours. An explicit `-n N` is not changed; the gate says so on stderr;
 - the slots, `--exclusive` and serial suites are as always.
+
+### The line
+
+Runs are admitted in the order they reach the gate, whatever their kind: a suite that comes before an
+`--exclusive` run starts before it, and a run that would fit in a free slot still waits behind an earlier one
+that does not fit yet (an exclusive run waiting for the suites that hold slots). A run joins the line after
+its kind is known (for make, after `make -n`); a nested run (`FACTORY_GATE_HELD`) never joins it.
+
+Each waiting run holds a lock on its own ticket, `gate.line/<n>.<mode>` beside the gate's locks, and tries
+the slots only when no earlier ticket is held; at the head, an exclusive run takes the three slot locks one by
+one as they free. A waiter that is killed releases its lock with its process, and the next waiter that looks
+removes the ticket, so nothing it leaves holds the line. A waiter looks once a second.
+
+One exception keeps serial runs as free of the parallel lock as they were, which keeps quiet as above: a parallel
+suite held back only by `gatep.lock` (in quiet, by another parallel suite running) marks its ticket `aside`, and
+serial runs behind it go past (later parallel suites stay behind it, in turn). When quiet ends, or that suite
+ends, it takes its place again at the next look.
+
+The slot locks and the parallel and quiet locks are the ones a gate without the line uses, taken the same
+way, so while such a copy still runs, the two exclude each other; a run of the older copy only does not queue.
 
 ## A crash is not a failure
 

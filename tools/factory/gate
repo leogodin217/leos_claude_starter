@@ -24,6 +24,14 @@
 # Without the kit the command runs bare, exactly as before. The locks live beside this file:
 # install it by copying, never by a symlink. Source: leos_claude_starter tools/factory/gate.
 #
+# The line (2026-12-22): runs are admitted first come, first served, whatever their kind. Each waiter
+# holds a lock on its own ticket, gate.line/<n>.<mode>, and tries the slots only when no earlier ticket is
+# alive; a ticket whose holder is gone (killed, crashed) is removed by the next waiter that looks. One
+# exception keeps serial runs as free of gatep.lock as they were: a parallel suite held back only by it (in
+# quiet, by another parallel suite running) writes "aside" in its ticket, and serial runs behind it go past. The locks are the same as before
+# the line, taken the same way, so a gate copy without the line still excludes and is excluded; it
+# only does not queue.
+#
 # Nesting (2026-12-14): the command runs with FACTORY_GATE_HELD=<mode>. A gate called inside it
 # (a kit script that gates its own steps) runs its command at once, untimed, when the held mode
 # covers its own (exclusive covers all; parallel covers slot and parallel; slot covers slot);
@@ -62,10 +70,59 @@ admitted() {  # admitted <quiet 0|1> <oom_score_adj>: what the run inherits
   { echo "$2" > /proc/$$/oom_score_adj; } 2>/dev/null
 }
 quiet() { [[ -e $QUIET ]] && echo 1 || echo 0; }
+LINE=$D/gate.line
+join_line() {  # join_line <mode>: take the next ticket, held on fd 4 until admitted (or until this shell dies)
+  mkdir -p "$LINE"
+  exec 3>"$LINE/.lock"; flock 3 4>&-
+  local f n last=0
+  for f in "$LINE"/*; do
+    n=${f##*/}
+    if [[ $n =~ ^([0-9]+)\.(slot|parallel|exclusive)$ ]]; then
+      (( BASH_REMATCH[1] > last )) && last=${BASH_REMATCH[1]}
+    elif [[ $n == *.new ]]; then rm -f "$f"  # half made by a waiter that died holding .lock
+    fi
+  done
+  TICKET=$((last + 1)) ME=$LINE/$((last + 1)).$1 ASIDE=0
+  exec 4>"$ME.new"; flock 4 3>&-; mv "$ME.new" "$ME"  # only a locked ticket is ever seen
+  exec 3>&-
+}
+leave_line() { rm -f "$ME"; exec 4>&-; }
+place() {  # place <mode>: head (may try the locks), aside or wait; drops dead tickets
+  local f n fd c behind_aside=0 head=1
+  for f in "$LINE"/*; do
+    n=${f##*/}
+    [[ $n =~ ^([0-9]+)\.(slot|parallel|exclusive)$ ]] && (( BASH_REMATCH[1] < TICKET )) || continue
+    { exec {fd}<"$f"; } 2>/dev/null || continue  # gone: admitted, or dropped by another waiter
+    if flock -n "$fd" 4>&-; then rm -f "$f"; exec {fd}<&-; continue; fi
+    c=; read -r -u "$fd" c
+    if [[ $c == aside ]]; then
+      behind_aside=1
+      [[ $1 == slot ]] || head=0
+    else
+      head=0
+    fi
+    exec {fd}<&-
+  done
+  if ((head)); then echo head
+  elif [[ $1 == parallel ]] && ((behind_aside)); then echo aside  # held back by the same lock
+  else echo wait
+  fi
+}
+aside() {  # aside <0|1>: say in the ticket whether only gatep.lock holds this parallel suite back
+  [[ $1 == "$ASIDE" ]] && return
+  ASIDE=$1
+  if (($1)); then echo aside >"$ME"; else : >"$ME"; fi
+}
+pause() { sleep 1 4>&-; }
 if [[ $1 == --exclusive ]]; then
   shift
   [[ -n $FACTORY_GATE_HELD ]] && nested exclusive "$@"
-  exec 7>"$D/gate.lock" 8>"$D/gate2.lock" 9>"$D/gate3.lock"; flock 7; flock 8; flock 9
+  join_line exclusive
+  until [[ $(place exclusive) == head ]]; do pause; done
+  # At the head nothing behind may take a slot, so wait for each as it frees, in the order every gate uses.
+  exec 7>"$D/gate.lock" 8>"$D/gate2.lock" 9>"$D/gate3.lock"
+  flock 7 4>&- 8>&- 9>&-; flock 8 4>&- 7>&- 9>&-; flock 9 4>&- 7>&- 8>&-
+  leave_line
   admitted "$(quiet)" 500
   export FACTORY_GATE_HELD=exclusive; run exclusive "$@"; exit $?
 fi
@@ -92,16 +149,25 @@ MODE=slot
 [[ $PAR == 1 ]] && MODE=parallel
 [[ -n $FACTORY_GATE_HELD ]] && nested $MODE "$@"
 export FACTORY_GATE_HELD=$MODE
+join_line $MODE
 while :; do
   Q=$(quiet)
-  if [[ $PAR == 0 ]] || parallel_lock "$Q"; then
-    adj=500
-    for s in gate.lock gate2.lock gate3.lock; do
-      ((++adj))
-      exec 9>"$D/$s"
-      if flock -n 9; then admitted "$Q" $adj; run $MODE "$@"; rc=$?; flock -u 9; exit $rc; fi
-    done
-  fi
-  exec 5>&- 6>&-  # hold nothing while waiting
-  sleep 2
+  case $(place $MODE) in
+    aside) aside 1 ;;
+    wait) aside 0 ;;
+    head)
+      if [[ $PAR == 0 ]] || parallel_lock "$Q"; then
+        aside 0
+        adj=500
+        for s in gate.lock gate2.lock gate3.lock; do
+          ((++adj))
+          exec 9>"$D/$s"
+          if flock -n 9 4>&-; then leave_line; admitted "$Q" $adj; run $MODE "$@"; rc=$?; flock -u 9; exit $rc; fi
+        done
+      else
+        aside 1  # only gatep.lock keeps it out: in quiet, another parallel suite running
+      fi ;;
+  esac
+  exec 5>&- 6>&- 9>&-  # hold nothing but the ticket while waiting
+  pause
 done
