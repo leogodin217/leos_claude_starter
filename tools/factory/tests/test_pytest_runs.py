@@ -106,8 +106,9 @@ class PluginProject(GateProject):
         self.git(self.repo, "checkout", "-q", "-b", "feat")
 
     def plugin_env(self, **env) -> dict:
+        # TMPDIR: the watcher sweeps dead runs' folders beside its own; never the machine's /tmp from a test
         return self.env(**{"PYTEST_PLUGINS": "factory_pytest", "PYTHONPATH": str(PLUGIN_DIR),
-                           "FACTORY_PYTHON": sys.executable, "FACTORY_SESSION": "s1", **env})
+                           "FACTORY_PYTHON": sys.executable, "FACTORY_SESSION": "s1", "TMPDIR": str(self.root), **env})
 
     def pytest(self, *args, plugin=True, **env):
         cmd = [pytest_python(), "-m", "pytest", "-p", "no:cacheprovider", *args]
@@ -207,6 +208,47 @@ class PluginTests(PluginProject):
         self.assertEqual(r.returncode, -9)
         self.assertTrue(self.line()["killed"])
         self.assertEqual(list(tmp.glob("factory-pytest-*")), [])
+
+    def test_a_killed_xdist_controller_leaves_no_folder_without_a_config_either(self):
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        r = self.pytest("-n", "1", "tests/test_kill_controller.py", TMPDIR=str(tmp),
+                        FACTORY_CONFIG=str(self.root / "missing.toml"))
+        self.assertEqual(r.returncode, -9)
+        deadline = time.time() + 10
+        while list(tmp.glob("factory-pytest-*")) and time.time() < deadline:
+            time.sleep(0.1)
+        self.assertEqual(list(tmp.glob("factory-pytest-*")), [])
+
+    def test_the_next_run_removes_the_folders_of_runs_killed_with_their_watcher_and_only_those(self):
+        tmp = self.root / "tmp"
+        tmp.mkdir()
+        (self.repo / "tests" / "test_tree_kill.py").write_text(textwrap.dedent("""
+            import os, signal
+            def test_tree_kill():  # as a tree kill: the controller's other child, the watcher, then the controller
+                ppid = os.getppid()
+                for c in open(f"/proc/{ppid}/task/{ppid}/children").read().split():
+                    if "pytest_runs" in open(f"/proc/{c}/cmdline").read():
+                        os.kill(int(c), signal.SIGKILL)
+                os.kill(ppid, signal.SIGKILL)
+            """))
+        r = self.pytest("-n", "1", "tests/test_tree_kill.py", TMPDIR=str(tmp))
+        self.assertEqual(r.returncode, -9)
+        time.sleep(1.5)
+        (left,) = tmp.glob("factory-pytest-*")
+        self.assertEqual(self.lines(), [], "the watcher died with the run: no line, and the folder stays")
+        ticks = open("/proc/self/stat").read().rpartition(")")[2].split()[19]
+        alive = tmp / f"factory-pytest-{os.getpid()}-{ticks}"
+        reused = tmp / f"factory-pytest-{os.getpid()}-{int(ticks) + 1}"
+        other = tmp / "factory-pytest-notes"
+        for d in (alive, reused, other):
+            d.mkdir()
+        (alive / "1.jsonl").write_text("{}\n")
+        self.assertEqual(self.pytest("tests/test_ok.py", TMPDIR=str(tmp)).returncode, 0)
+        self.line()
+        self.assertEqual(sorted(d.name for d in tmp.glob("factory-pytest-*")), sorted([alive.name, other.name]),
+                         f"{left.name} (killed) and {reused.name} (its pid now another process's) are gone")
+        self.assertEqual((alive / "1.jsonl").read_text(), "{}\n")
 
     def test_an_inner_session_in_the_same_process_writes_nothing(self):
         r = self.pytest("-p", "pytester", "tests/test_inner.py")

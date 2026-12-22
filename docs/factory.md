@@ -308,8 +308,11 @@ so the exit status is final) it hands the watcher its results and waits at most 
 killed outright (a signal, `timeout`, `memcap`) never reaches session end: the watcher sees it go and writes
 the session as killed. Under xdist only the controller writes, from the reports it receives; each worker
 classifies its own failures (the exception exists only there) into a folder the controller passes in
-`workerinput` (`$TMPDIR/factory-pytest-<pid>-<start>`, removed at the end, or by the watcher after a kill),
-so a crashed worker's are still read. When the watcher is slower than 5 s the run ends without it and the
+`workerinput` (`$TMPDIR/factory-pytest-<pid>-<start>`, removed at the end, or by the watcher after a kill,
+with or without a config), so a crashed worker's are still read. A run killed with its watcher (a kill of the
+whole process tree) leaves its folder; every watcher, at its start, removes the folders beside its own whose
+name gives a pid and a start time that no live process has. A live run's folder is never removed; a dead
+run's is, even when another process has taken its pid since. When the watcher is slower than 5 s the run ends without it and the
 watcher finishes on its own. An inner session in the same process (pytester's inline
 runs) writes nothing.
 
