@@ -133,13 +133,13 @@ class WakeTests(Kit):
 
 
 class WatcherWokeTests(Kit):
-    def watch(self, *argv, change=None):
+    def watch(self, *argv, change=None, timeout="0.002"):
         """Run the watcher; `change` runs at its first sleep (after it read the state)."""
         def sleep(_):
             if change:
                 change()
         with mock.patch.object(cli.time, "sleep", sleep):
-            return self.factory("watch", *argv, "--interval", "0", "--timeout", "0.002")
+            return self.factory("watch", *argv, "--interval", "0", "--timeout", timeout)
 
     def answer(self, plan="fin"):
         state.write_answer(self.cfg, {"id": f"a-{plan}", "session": "tst-a", "question": "Q?", "plan": plan}, "yes")
@@ -150,6 +150,10 @@ class WatcherWokeTests(Kit):
         self.assertEqual(out.rstrip().splitlines()[-1], "next: factory wake --plan fin")
         self.assertIn("answer for tst-a: yes", out)
         self.assertIsNotNone(state.unread_wake(self.cfg, "fin"))
+
+    def test_a_timeout_spent_before_the_first_look_still_looks_once(self):
+        code, out = self.watch("--plan", "fin", change=self.answer, timeout="0")
+        self.assertIn("answer for tst-a: yes", out)
 
     def test_no_change_writes_no_stamp(self):
         code, out = self.watch("--plan", "fin")
