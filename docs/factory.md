@@ -14,13 +14,13 @@ Background and evidence: the vault research note *the control session as an acci
 | Plan | Work items with dependencies; the factory's input | `plans.py` reads plan notes: numbered sections with checkboxes, or an `## Items` table |
 | Worker | A session with a role, a brief, a workspace, a status file and a heartbeat | identity from `$FACTORY_SESSION` or the tmux name `claude-<name>` |
 | Status | What the worker says it is doing: `<name>.md` of `key: value` lines | read from `status_dirs` |
-| Heartbeat | What the hooks see, whether or not the model remembers to write | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
+| Heartbeat | What the hooks see, whether or not the model remembers to write; with the pid and start time of the Claude process the latest event came from, so a session resumed in a new process is not shown dead | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
 | Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests | `state.liveness` |
 | Ask → decision | A question for the owner, and the ruling recorded for it | a worker's `ask:` line, or `factory ask` (question, options, recommendation, impact); answers in `<state_dir>/answers/` |
 | Guards | The rules a script can decide from the command alone | `hooks/factory_guard.py` with `[[guard.rules]]` from the project config |
 | Policy | Owner judgement no script can check | a file the project names (`paths.policy`); briefs point to it |
 | Observer | Reads the state, shows it, carries the owner's answers back | `factory status`, `factory watch`, `factory ui` |
-| Gate | One machine-wide lock for long and heavy runs: three slots, `--exclusive` takes all three; parallel suites share the slots, or run one at a time when the machine is quiet; a run killed for memory is re-run once | `gate` (source here; the project installs a copy where its sessions call it) |
+| Gate | One machine-wide lock for long and heavy runs: three slots, `--exclusive` takes all three; runs are admitted first come, first served, whatever their kind; parallel suites share the slots, or run one at a time when the machine is quiet; a run killed for memory is re-run once | `gate` (source here; the project installs a copy where its sessions call it) |
 | Timing log | One JSON line per gate run: repo, commit, command, mode, wait, wall, exit, peak RSS of the whole run, THP; and per pytest session outside a gate run (counts, failures, slowest tests) | `timing.py`, `pytest_runs.py`, `pytest_plugin/`, `factory timings` |
 | Nightly | Heavy checks on each fleet repo's main, one at a time under `gate --exclusive`, from a systemd user timer | `nightly.py`, `factory nightly` |
 | Signal | One problem a night found, keyed by repo + check + subject, triaged by the owner | `signals.py`, `factory signals`, `hooks/factory_signals.py` |
@@ -98,7 +98,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 |---|---|
 | `status [--plan P]` | Problems first, then running sessions (attention first; `[plan]` after a planned session's name), open asks, plan progress. Finished sessions are counted; `--all` lists them. `--json`. `--plan`: only that plan's sessions, asks, rulings and progress |
 | `check` | Validates the config, every guard pattern and the configured paths, and reports hook failures from the last 24 h. Exit 1 on any problem. Run it after editing the project config |
-| `watch --timeout 30 [--plan P]` | Blocks until a session needs attention or goes idle, or the owner answers; prints only that. Run it as a background task in place of screen-scraping watchers. `--plan`: that plan's sessions and answers (factory problems always). Control sessions are never watched. While it runs it is registered in `<state_dir>/watchers/<pid>.json` (the watch guard reads it). When it exits on a change (not on "no change") it writes the plan's woke stamp `<state_dir>/woke/<P>.json` (without `--plan`: every controlled plan's) and its last line is `next: factory wake --plan P` |
+| `watch --timeout 30 [--plan P]` | Blocks until a session needs attention or goes idle, or the owner answers; prints only that. Run it as a background task in place of screen-scraping watchers. `--plan`: that plan's sessions and answers (factory problems always). Control sessions are never watched. While it runs it is registered in `<state_dir>/watchers/<pid>.json` (the watch guard reads it). A Bash call a session runs in the background past `tool_budget_minutes` ("long tool") wakes it once: the command goes into `<state_dir>/long-background.json` (kept 7 days), and the session going back to waiting on it later wakes no watcher; another command wakes once too. When it exits on a change (not on "no change") it writes the plan's woke stamp `<state_dir>/woke/<P>.json` (without `--plan`: every controlled plan's) and its last line is `next: factory wake --plan P` |
 | `inbox [--mark-seen] [--plan P]` | Owner answers control has not picked up; `--plan`: only that plan's (an answer is stamped with its ask's plan; older answers without one show only unfiltered) |
 | `ask --session S --question Q [--option O]... [--recommendation R] [--impact I] [--plan P]` | Raise a structured decision; the same question twice is one ask. Its plan is the session's (`--plan` for a session the kit does not know; another plan than the session's refuses) |
 | `answer [--plan P] <id> "<text>"` | Answer from the command line |
@@ -180,10 +180,18 @@ name = "starter"                # checkout's .git is its worktree's common git d
 path = "~/projects/leos_claude_starter"
 main = "main"
 # system_prompt = ".claude/custom-system-prompt.md"   # optional: absent, sessions run on Claude's default prompt
-ci = "local"                    # "local": land merges on local gates; "required": on ci_check (with ci_wait_min)
+ci = "local"                    # "local": land merges on local gates; "required": on CI (ci_check, ci_wait_min)
 land_gates = ["factory kit"]    # timing-log series with a passing run at exactly the landed commit
 goldens = []                    # [[repos.goldens]] glob + format ("json" | "file"), or none
 ```
+
+On a `ci = "required"` repo, land reads every check of the pull request (`gh pr checks`), whatever workflow it
+belongs to, not only `ci_check`: it waits while any still runs (exit 3 past `ci_wait_min`), and stops at once,
+naming each, when any failed, errored, timed out or was cancelled, even while others still run. A cancelled
+check did not verify the commit, so it stops the landing like a failure; re-run it and re-run land. A skipped
+check (a job whose `if:` left it out, such as an empty Datasets matrix) did not run and stops nothing, except
+`ci_check` itself, which must pass. The DECISIONS line counts what passed and names what was skipped. A
+`ci = "local"` repo does not read CI at all: its landing rests on its local gates, and its CI may not start.
 
 The starter's own land gate is the kit suite, run through the gate with a series name so the timing log records it
 at the commit: `cd tools && GATE_SERIES="factory kit" <gate> python3 -m unittest discover -s factory/tests -t .`
@@ -277,7 +285,8 @@ steps, run under an outer `--exclusive`) runs at once, untimed, when the held mo
 exit 2: before this, a nested `--exclusive` waited forever on its parent's lock.
 
 Install the gate by copying `tools/factory/gate` (its locks live beside the copy); test the copy, then
-`mv` it over the old one.
+`mv` it over the old one. `mv`, never a copy onto the old file: bash reads a script as it runs, and the runs
+already waiting keep reading the file they started with.
 
 ## pytest runs
 
@@ -299,8 +308,11 @@ so the exit status is final) it hands the watcher its results and waits at most 
 killed outright (a signal, `timeout`, `memcap`) never reaches session end: the watcher sees it go and writes
 the session as killed. Under xdist only the controller writes, from the reports it receives; each worker
 classifies its own failures (the exception exists only there) into a folder the controller passes in
-`workerinput` (`$TMPDIR/factory-pytest-<pid>-<start>`, removed at the end, or by the watcher after a kill),
-so a crashed worker's are still read. When the watcher is slower than 5 s the run ends without it and the
+`workerinput` (`$TMPDIR/factory-pytest-<pid>-<start>`, removed at the end, or by the watcher after a kill,
+with or without a config), so a crashed worker's are still read. A run killed with its watcher (a kill of the
+whole process tree) leaves its folder; every watcher, at its start, removes the folders beside its own whose
+name gives a pid and a start time that no live process has. A live run's folder is never removed; a dead
+run's is, even when another process has taken its pid since. When the watcher is slower than 5 s the run ends without it and the
 watcher finishes on its own. An inner session in the same process (pytester's inline
 runs) writes nothing.
 
@@ -362,6 +374,26 @@ the switch starts no Python and a waiting run follows it. While it exists:
 - every run admitted gets `PYTEST_XDIST_AUTO_NUM_WORKERS=6` (a lower preset is kept), which `-n auto`
   honours. An explicit `-n N` is not changed; the gate says so on stderr;
 - the slots, `--exclusive` and serial suites are as always.
+
+### The line
+
+Runs are admitted in the order they reach the gate, whatever their kind: a suite that comes before an
+`--exclusive` run starts before it, and a run that would fit in a free slot still waits behind an earlier one
+that does not fit yet (an exclusive run waiting for the suites that hold slots). A run joins the line after
+its kind is known (for make, after `make -n`); a nested run (`FACTORY_GATE_HELD`) never joins it.
+
+Each waiting run holds a lock on its own ticket, `gate.line/<n>.<mode>` beside the gate's locks, and tries
+the slots only when no earlier ticket is held; at the head, an exclusive run takes the three slot locks one by
+one as they free. A waiter that is killed releases its lock with its process, and the next waiter that looks
+removes the ticket, so nothing it leaves holds the line. A waiter looks once a second.
+
+One exception keeps serial runs as free of the parallel lock as they were, which keeps quiet as above: a parallel
+suite held back only by `gatep.lock` (in quiet, by another parallel suite running) marks its ticket `aside`, and
+serial runs behind it go past (later parallel suites stay behind it, in turn). When quiet ends, or that suite
+ends, it takes its place again at the next look.
+
+The slot locks and the parallel and quiet locks are the ones a gate without the line uses, taken the same
+way, so while such a copy still runs, the two exclude each other; a run of the older copy only does not queue.
 
 ## A crash is not a failure
 

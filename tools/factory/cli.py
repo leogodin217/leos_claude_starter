@@ -261,7 +261,7 @@ def cmd_watch(cfg, args) -> int:
 
     def view():
         sess = state.sessions(cfg, screens=True)
-        return {s.name: (s.liveness, s.detail) for s in sess
+        return {s.name: (s.liveness, s.detail, _long_background(s)) for s in sess
                 if (s.in_tmux or s.beat) and (s.beat or {}).get("role") != "control"
                 and (short is None or s.plan == short)}
 
@@ -272,18 +272,34 @@ def cmd_watch(cfg, args) -> int:
         reg.unlink(missing_ok=True)
 
 
+def _long_background(s) -> str | None:
+    """The key of the background command that makes a session "long tool", None for any other state."""
+    if s.liveness != "long tool" or not s.background:
+        return None
+    cmd, started = s.background
+    return f"{s.name} {started:.0f} {cmd}"
+
+
+LONG_BACKGROUND_KEEP_S = 7 * 86400
+
+
 def _watch(cfg, args, short, deadline, view) -> int:
     before = view()
     seen_answers = {a["id"] for a in state.inbox(cfg, plan=short)}
     problems_before = set(state.check(cfg))
+    woken = state.read_json(cfg.long_background_file) or {}
     while True:  # one look after the first pause, however short the timeout
         time.sleep(args.interval)
         now_view = view()
-        changes = []
-        for name, (live, detail) in now_view.items():
-            old = before.get(name, (None, None))[0]
+        changes, long_keys = [], []
+        for name, (live, detail, key) in now_view.items():
+            old = before.get(name, (None, None, None))[0]
+            if key in woken:
+                continue  # woke once for this background command already
             if live != old and (live in state.ATTENTION or live in ("idle", "ended")):
                 changes.append(f"{name}: {old or 'new'} -> {live} ({detail})")
+                if key:
+                    long_keys.append(key)
         for name in before.keys() - now_view.keys():
             changes.append(f"{name}: gone")
         new_problems = [pr for pr in state.check(cfg) if pr not in problems_before]
@@ -292,6 +308,10 @@ def _watch(cfg, args, short, deadline, view) -> int:
         new_answers = [a for a in state.inbox(cfg, plan=short) if a["id"] not in seen_answers]
         changes += [f"answer for {a['session']}: {a['answer']}" for a in new_answers]
         if changes:
+            if long_keys:
+                now = time.time()
+                woken = {k: t for k, t in woken.items() if now - t < LONG_BACKGROUND_KEEP_S}
+                state.write_json(cfg.long_background_file, {**woken, **{k: now for k in long_keys}})
             print("\n".join(changes))
             woke = [short] if short else [p.short_name for p in cfg.controlled_plans()]
             for plan in woke:

@@ -351,11 +351,14 @@ def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = N
     if name == "Notification" and _is_idle_prompt(event):
         state = "idle"  # "waiting for your input" after a minute idle is not a question
 
-    if beat.get("session_id") != event.get("session_id") or not beat.get("pid"):
-        if ident.role == "control" and beat.get("session_id") and pid_alive(beat.get("pid"), beat.get("pid_started")):
-            # a new control of the plan takes over (D1); orient names the older one so the owner can close it
-            beat["previous"] = {k: beat.get(k) for k in ("session_id", "pid", "pid_started", "cwd", "at")}
-        pid, started = claude_pid()
+    new_session = beat.get("session_id") != event.get("session_id")
+    if new_session and ident.role == "control" and beat.get("session_id") and pid_alive(beat.get("pid"), beat.get("pid_started")):
+        # a new control of the plan takes over (D1); orient names the older one so the owner can close it
+        beat["previous"] = {k: beat.get(k) for k in ("session_id", "pid", "pid_started", "cwd", "at")}
+    # The process is the one this event came from, read at every event: a session resumed in a new process keeps
+    # its session id, and an old pid would show it dead.
+    pid, started = claude_pid()
+    if pid or new_session:
         beat.update(pid=pid, pid_started=started)
 
     beat.update(
@@ -533,6 +536,7 @@ class Session:
     liveness: str = "unknown"
     detail: str = ""
     plan: str | None = None   # its launch record's plan, else its beat's, else the plan whose folder holds its status
+    background: tuple[str, float] | None = None  # its oldest Bash call still running after its turn: (command, started)
 
 
 _BUSY = re.compile(r"\b(agents?|tests?|gate|make|checks?|suite|runs?|build)\b", re.I)
@@ -623,6 +627,7 @@ def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> lis
         if s.beat and s.beat.get("state") in ("idle", "working") and pid_alive(s.beat.get("pid"), s.beat.get("pid_started")):
             children = _children_map() if children is None else children
             shells = background_shells(s.beat.get("pid"), children)
+        s.background = shells[0] if shells else None
         s.liveness, s.detail = liveness(cfg, s.beat, s.in_tmux, screen, now, shells, s.status, s.status_mtime)
     return sorted(found.values(), key=lambda s: -(s.status_mtime or (s.beat or {}).get("at") or 0))
 

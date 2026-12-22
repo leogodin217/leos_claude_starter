@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import select
 import shutil
 import statistics
@@ -86,6 +87,26 @@ def write(log: Path, identity: dict, rec: dict, gate_run: str | None) -> None:
             timing._append_unlocked(log, [{**identity, **rec, "parent": gate_run}])
 
 
+RUN_DIR = re.compile(r"factory-pytest-(\d+)-(\d+)")
+"""A run's workers' folder: the controller's pid and its start-time field (factory_pytest.py)."""
+
+
+def sweep(tmp: Path) -> None:
+    """Remove the workers' folders in `tmp` of every pytest run no longer alive: one killed with its watcher (a
+    tree kill) leaves its folder for the next run's watcher. A folder is removed only when its name gives a pid
+    and a start time and no process with that pid has that start time; a live run's never is."""
+    me = os.getuid()
+    for d in tmp.glob("factory-pytest-*"):
+        m = RUN_DIR.fullmatch(d.name)
+        try:
+            if not m or not d.is_dir() or d.is_symlink() or d.stat().st_uid != me:
+                continue
+        except OSError:
+            continue
+        if state.pid_alive(int(m[1]), m[2]) is False:
+            shutil.rmtree(d, ignore_errors=True)
+
+
 def watch() -> int:
     """The watcher's main (see the module docstring). Every error is noted, never raised."""
     try:
@@ -93,12 +114,20 @@ def watch() -> int:
         _, start = lines.next(60.0)
         if start is None:
             return 0
-        cfg = _config.load()
-        identity = {"v": 1, "kind": "pytest", "source": "pytest", "session": timing._session_name(),
-                    **timing.repo_info(Path(start["cwd"]), [], cfg)}
+        if start.get("xdist_dir"):
+            sweep(Path(start["xdist_dir"]).parent)
+        try:
+            cfg = _config.load()
+            identity = {"v": 1, "kind": "pytest", "source": "pytest", "session": timing._session_name(),
+                        **timing.repo_info(Path(start["cwd"]), [], cfg)}
+        except Exception as exc:  # still wait: a killed run's folder is removed below
+            state.record_error("pytest timing", f"{type(exc).__name__}: {exc}")
+            cfg = None
         results = _wait(lines, start["pid"], start.get("pid_start"))
         if results is None and start.get("xdist_dir"):  # killed: the plugin could not remove its workers' folder
             shutil.rmtree(start["xdist_dir"], ignore_errors=True)
+        if cfg is None:
+            return 0
         for error in (results or {}).pop("plugin_errors", []):
             state.record_error("pytest plugin", error)
         rec = session_record(start, results, time.time())
