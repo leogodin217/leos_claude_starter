@@ -536,6 +536,19 @@ class ReviewTests(Project):
         self.prune_config(on="false")
         self.assertEqual([x.get("kind") for x in self.night("2026-12-21")], [None])
 
+    def test_the_prune_has_a_share_of_the_night_after_the_reviews(self):
+        self.prune_config()
+        self.night("2026-12-20")  # seeds, and prunes big.md (no report: no proposal)
+        self.merge("def f():\n    return 3\n")
+        calls = []
+        with mock.patch.object(review, "review_repo", side_effect=lambda *a, **k: (
+                calls.append(("review", a[6], a[7])) or ({"status": "ok", "minutes": 10, "tokens": 100000}, []))), \
+                mock.patch.object(review, "prune_one", side_effect=lambda *a, **k: (
+                    calls.append(("prune", a[6], a[7])) or ({"kind": "prune", "status": "ok", "minutes": 5, "tokens": 1}, []))):
+            entries = self.night("2026-12-21")
+        self.assertEqual(calls, [("review", 30.0, 500000), ("prune", 50.0, 900000)])
+        self.assertEqual([e.get("kind") for e in entries], [None, "prune"])
+
     def test_prune_config_fails_fast(self):
         with self.assertRaisesRegex(config.ConfigError, "prune.repo must name"):
             self.write_config(f'[nightly.review]\non = true\nrepos = ["alpha"]\nminutes = 60\ntokens = 10\n'
