@@ -180,10 +180,18 @@ name = "starter"                # checkout's .git is its worktree's common git d
 path = "~/projects/leos_claude_starter"
 main = "main"
 # system_prompt = ".claude/custom-system-prompt.md"   # optional: absent, sessions run on Claude's default prompt
-ci = "local"                    # "local": land merges on local gates; "required": on ci_check (with ci_wait_min)
+ci = "local"                    # "local": land merges on local gates; "required": on CI (ci_check, ci_wait_min)
 land_gates = ["factory kit"]    # timing-log series with a passing run at exactly the landed commit
 goldens = []                    # [[repos.goldens]] glob + format ("json" | "file"), or none
 ```
+
+On a `ci = "required"` repo, land reads every check of the pull request (`gh pr checks`), whatever workflow it
+belongs to, not only `ci_check`: it waits while any still runs (exit 3 past `ci_wait_min`), and stops at once,
+naming each, when any failed, errored, timed out or was cancelled, even while others still run. A cancelled
+check did not verify the commit, so it stops the landing like a failure; re-run it and re-run land. A skipped
+check (a job whose `if:` left it out, such as an empty Datasets matrix) did not run and stops nothing, except
+`ci_check` itself, which must pass. The DECISIONS line counts what passed and names what was skipped. A
+`ci = "local"` repo does not read CI at all: its landing rests on its local gates, and its CI may not start.
 
 The starter's own land gate is the kit suite, run through the gate with a series name so the timing log records it
 at the commit: `cd tools && GATE_SERIES="factory kit" <gate> python3 -m unittest discover -s factory/tests -t .`

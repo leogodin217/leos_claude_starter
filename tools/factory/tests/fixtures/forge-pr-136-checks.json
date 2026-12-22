@@ -1,0 +1,68 @@
+[
+ {
+  "bucket": "pass",
+  "name": "lint + typecheck + test",
+  "state": "SUCCESS",
+  "workflow": "CI"
+ },
+ {
+  "bucket": "skipping",
+  "name": "matrix.name",
+  "state": "SKIPPED",
+  "workflow": "Datasets"
+ },
+ {
+  "bucket": "pass",
+  "name": "list manifest entries",
+  "state": "SUCCESS",
+  "workflow": "Datasets"
+ },
+ {
+  "bucket": "pass",
+  "name": "test shard 1",
+  "state": "SUCCESS",
+  "workflow": "CI"
+ },
+ {
+  "bucket": "pass",
+  "name": "test shard 5",
+  "state": "SUCCESS",
+  "workflow": "CI"
+ },
+ {
+  "bucket": "pass",
+  "name": "test shard 6",
+  "state": "SUCCESS",
+  "workflow": "CI"
+ },
+ {
+  "bucket": "pass",
+  "name": "lint + typecheck",
+  "state": "SUCCESS",
+  "workflow": "CI"
+ },
+ {
+  "bucket": "pass",
+  "name": "test shard 2",
+  "state": "SUCCESS",
+  "workflow": "CI"
+ },
+ {
+  "bucket": "pass",
+  "name": "test shard 3",
+  "state": "SUCCESS",
+  "workflow": "CI"
+ },
+ {
+  "bucket": "pass",
+  "name": "test shard 4",
+  "state": "SUCCESS",
+  "workflow": "CI"
+ },
+ {
+  "bucket": "pass",
+  "name": "kafka integration rig",
+  "state": "SUCCESS",
+  "workflow": "CI"
+ }
+]

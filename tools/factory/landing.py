@@ -2,8 +2,8 @@
 
 At READY FOR ACCEPT <sha>: every check first (the tip, the report, the golden check, the main checkout,
 and for a repo with ci = "local" a passing run of each of its land_gates at exactly <sha> in the timing
-log), then push, open or reuse the PR, wait for CI (ci = "required"), merge, pull main, stop the session,
-close its status file, remove the worktree, delete the remote branch, one DECISIONS line. Resumable: a
+log), then push, open or reuse the PR, wait for CI (ci = "required": every check of the PR), merge, pull main,
+stop the session, close its status file, remove the worktree, delete the remote branch, one DECISIONS line. Resumable: a
 re-run continues from the journal. CI still pending after ci_wait_min exits 3; re-run to resume.
 """
 
@@ -22,6 +22,35 @@ from .launching import close_step, old_session_check, push_step, remote_at, repo
 from .steps import Failed, Procedure, Step, Waiting, sh
 
 CI_POLL_S = 30.0
+FAILED_STATES = {"FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"}
+"""Check states that stop a landing, whatever bucket gh puts them in."""
+
+
+def read_checks(checks: list[dict], summary: str) -> tuple[str, str]:
+    """Every check of the PR, as `gh pr checks --json name,state,bucket,workflow` lists them: ("pass", what passed)
+    or ("pending", what still runs). Raises Failed naming each check that failed or was cancelled, at once, even while
+    others still run. A skipped check did not run (a job whose `if:` left it out) and stops nothing; the summary check
+    itself must pass."""
+    def name(c: dict) -> str:
+        return f"{c.get('name', '?')!r}" + (f" ({c['workflow']})" if c.get("workflow") else "")
+
+    failed = [c for c in checks if c.get("bucket") in ("fail", "cancel") or c.get("state") in FAILED_STATES]
+    if failed:
+        raise Failed(f"CI check{'s' if len(failed) > 1 else ''} failed: "
+                     + ", ".join(f"{name(c)}: {c.get('bucket')} ({c.get('state')})" for c in failed))
+    pending = [c for c in checks if c.get("bucket") not in ("pass", "skipping")]
+    if pending:
+        return "pending", ", ".join(f"{c.get('name', '?')} {c.get('bucket')}" for c in pending)
+    mine = [c for c in checks if c.get("name") == summary]
+    if not mine:
+        raise Failed(f"CI check {summary!r} is missing: {', '.join(c.get('name', '?') for c in checks)} "
+                     "finished without it")
+    if mine[0].get("bucket") != "pass":
+        raise Failed(f"CI check {summary!r}: {mine[0].get('bucket')} ({mine[0].get('state')})")
+    skipped = [c for c in checks if c.get("bucket") == "skipping"]
+    passed = len(checks) - len(skipped)
+    return "pass", (f"{summary} and every other check: {passed} pass"
+                    + (f", {len(skipped)} skipped ({', '.join(name(c) for c in skipped)})" if skipped else ""))
 
 
 def passing_run(log: Path | None, series: str, sha: str) -> dict | None:
@@ -148,7 +177,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
 
     def wait_ci():
         deadline = time.time() + repo.ci_wait_min * 60
-        cmd = ["gh", "pr", "checks", str(data["pr"]), "--json", "name,state,bucket"]
+        cmd = ["gh", "pr", "checks", str(data["pr"]), "--json", "name,state,bucket,workflow"]
         while True:
             r = subprocess.run(cmd, cwd=main, capture_output=True, text=True, timeout=120)
             try:
@@ -157,17 +186,15 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
                 raise Failed(f"{shlex.join(cmd)}: {r.stdout.strip()[:200]}") from None
             if not checks and r.returncode != 0 and "no checks reported" not in r.stderr:
                 raise Failed(f"{shlex.join(cmd)} exited {r.returncode}: {r.stderr.strip()[:200]}")
-            mine = [c for c in checks if c.get("name") == repo.ci_check]
-            if mine and mine[0].get("bucket") == "pass":
-                return f"{repo.ci_check}: pass"
-            if mine and mine[0].get("bucket") != "pending":
-                raise Failed(f"CI check {repo.ci_check!r}: {mine[0].get('bucket')} ({mine[0].get('state')})")
-            if not mine and checks and all(c.get("bucket") != "pending" for c in checks):
-                raise Failed(f"CI check {repo.ci_check!r} is missing: {', '.join(c.get('name', '?') for c in checks)} "
-                             "finished without it")
+            if checks:
+                verdict, text = read_checks(checks, repo.ci_check)
+                if verdict == "pass":
+                    data["ci"] = text
+                    return text
+            else:
+                text = "no checks reported yet"
             if time.time() >= deadline:
-                seen = ", ".join(f"{c.get('name')} {c.get('bucket')}" for c in checks) or "no checks reported yet"
-                raise Waiting(f"CI still pending after {repo.ci_wait_min:g} min ({seen})")
+                raise Waiting(f"CI still pending after {repo.ci_wait_min:g} min ({text})")
             time.sleep(CI_POLL_S)
 
     def merged():
@@ -209,7 +236,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
         sh(delete_cmd)
 
     def line() -> str:
-        how = (f"green CI ({repo.ci_check})" if repo.ci == "required"
+        how = (f"green CI ({data.get('ci') or repo.ci_check})" if repo.ci == "required"
                else f"local gates ({'; '.join(data.get('gates') or []) or 'none configured'})")
         text = (f"{repo.name.upper()} PR #{data.get('pr', '<n>')} ({branch}, session {name}) MERGED on {how}; "
                 f"main {(data.get('main') or '<sha>')[:9]}")
@@ -226,8 +253,10 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
              f"{shlex.join(create)}  < the report's text", open_pr, find_pr),
     ]
     if repo.ci == "required":
-        steps.append(Step("ci", f"wait up to {repo.ci_wait_min:g} min for {repo.ci_check!r} (exit 3 while pending)",
-                          lambda d: f"gh pr checks {d.get('pr', '<n>')} --json name,state,bucket  (every {CI_POLL_S:g} s)",
+        steps.append(Step("ci", f"wait up to {repo.ci_wait_min:g} min for every check of the PR, {repo.ci_check!r} among "
+                          "them (exit 3 while one runs; stops on one that failed or was cancelled)",
+                          lambda d: f"gh pr checks {d.get('pr', '<n>')} --json name,state,bucket,workflow  "
+                          f"(every {CI_POLL_S:g} s)",
                           wait_ci))
     steps += [
         Step("merge", "merge" + (" on the local gates" if repo.ci == "local" else ""),

@@ -7,6 +7,7 @@ import json
 import os
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from factory import landing, records
@@ -15,6 +16,16 @@ from factory.tests.test_goldens import golden
 
 PASS = [{"name": "lint + typecheck + test", "state": "SUCCESS", "bucket": "pass"}]
 PENDING = [{"name": "lint + typecheck + test", "state": "IN_PROGRESS", "bucket": "pending"}]
+FIXTURES = Path(__file__).parent / "fixtures"
+RIG_RED = json.loads((FIXTURES / "forge-pr-132-checks.json").read_text())
+"""Recorded from forge PR #132 (`gh pr checks 132 --json name,state,bucket,workflow`): the summary passed, the job
+"kafka integration rig" failed, and the Datasets matrix was skipped. It landed."""
+GREEN = json.loads((FIXTURES / "forge-pr-136-checks.json").read_text())
+"""Recorded from forge PR #136: every check passed but the skipped Datasets matrix."""
+
+
+def changed(checks: list[dict], name: str, state: str, bucket: str) -> list[dict]:
+    return [{**c, "state": state, "bucket": bucket} if c["name"] == name else c for c in checks]
 
 
 class Landing(Kit):
@@ -355,7 +366,8 @@ class RequiredCITests(Landing):
         code, out = self.land()
         self.assert_landed(code, out)
         self.assertEqual(len([c for c in self.calls("gh") if c[2] == "checks"]), 4)
-        self.assertIn("FORGE PR #1 (fsprint, session tst-f) MERGED on green CI (lint + typecheck + test); main ",
+        self.assertIn("FORGE PR #1 (fsprint, session tst-f) MERGED on green CI (lint + typecheck + test and every other "
+                      "check: 1 pass); main ",
                       self.decisions()[-1])
         self.assertNotIn("local gate", out, "a CI-required repo needs no timing-log run")
 
@@ -374,8 +386,45 @@ class RequiredCITests(Landing):
         self.set_gh(checks=[[{"name": "lint + typecheck + test", "state": "FAILURE", "bucket": "fail"}]])
         code, out = self.land()
         self.assertEqual(code, 1, out)
-        self.assertIn("CI check 'lint + typecheck + test': fail", out)
+        self.assertIn("CI check failed: 'lint + typecheck + test': fail (FAILURE)", out)
         self.assertFalse([c for c in self.calls("gh") if c[2] == "merge"])
+
+    def test_a_failed_job_outside_the_summary_stops_the_landing(self):
+        self.set_gh(checks=[RIG_RED])
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn("CI check failed: 'kafka integration rig' (CI): fail (FAILURE)", out)
+        self.assertFalse([c for c in self.calls("gh") if c[2] == "merge"])
+        self.assertTrue(self.wt.exists())
+
+    def test_a_check_still_running_is_waited_for_even_when_the_summary_passed(self):
+        running = changed(GREEN, "kafka integration rig", "IN_PROGRESS", "pending")
+        self.set_gh(checks=[running])
+        code, out = self.land()
+        self.assertEqual(code, 3, out)
+        self.assertIn("CI still pending after 0.002 min (kafka integration rig pending)", out)
+        self.assertFalse([c for c in self.calls("gh") if c[2] == "merge"])
+        self.set_gh(checks=[changed(running, "list manifest entries", "CANCELLED", "cancel")])
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn("CI check failed: 'list manifest entries' (Datasets): cancel (CANCELLED)", out,
+                      "a cancelled check is not a pass, and stops at once though another still runs")
+        self.set_gh(checks=[GREEN])
+        code, out = self.land()
+        self.assertEqual(code, 0, out)
+
+    def test_every_check_green_but_a_skipped_one_lands_and_the_line_says_so(self):
+        self.set_gh(checks=[GREEN])
+        code, out = self.land()
+        self.assert_landed(code, out)
+        self.assertIn("MERGED on green CI (lint + typecheck + test and every other check: 10 pass, 1 skipped "
+                      "('matrix.name' (Datasets))); main ", self.decisions()[-1])
+
+    def test_a_skipped_summary_is_not_a_pass(self):
+        self.set_gh(checks=[changed(GREEN, "lint + typecheck + test", "SKIPPED", "skipping")])
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn("CI check 'lint + typecheck + test': skipping (SKIPPED)", out)
 
     def test_a_missing_summary_check_exits_1(self):
         self.set_gh(checks=[[{"name": "docs", "state": "SUCCESS", "bucket": "pass"}]])
