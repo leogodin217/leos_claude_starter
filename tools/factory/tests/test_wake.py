@@ -8,6 +8,7 @@ import io
 import json
 import os
 import tempfile
+import time
 from pathlib import Path
 from unittest import mock
 
@@ -134,11 +135,12 @@ class WakeTests(Kit):
 
 class WatcherWokeTests(Kit):
     def watch(self, *argv, change=None, timeout="0.002"):
-        """Run the watcher; `change` runs at its first sleep (after it read the state)."""
+        """Run the watcher; `change` runs at its first sleep (after it read the state). Only the watch's own
+        sleep is patched: a global one would also run inside a subprocess's wait, before the watch read the state."""
         def sleep(_):
             if change:
                 change()
-        with mock.patch.object(cli.time, "sleep", sleep):
+        with mock.patch.object(cli, "time", mock.Mock(wraps=time, sleep=sleep)):
             return self.factory("watch", *argv, "--interval", "0", "--timeout", timeout)
 
     def answer(self, plan="fin"):
