@@ -168,6 +168,21 @@ class BeatTests(Tmp):
         on_disk = json.loads((self.cfg.beats_dir / "w1.json").read_text())
         self.assertEqual(on_disk["at"], 1300)
 
+    def test_a_session_resumed_in_a_new_process_takes_its_pid(self):
+        ident = state.Identity("w1", "worker")
+        gone = subprocess.Popen([sys.executable, "-c", "pass"])
+        gone.wait()
+        with mock.patch.object(state, "claude_pid", return_value=(gone.pid, "1")):
+            state.record_beat(self.cfg, ident, self.ev("Stop"), now=1000)
+        me = (os.getpid(), state._stat(os.getpid())[20])
+        with mock.patch.object(state, "claude_pid", return_value=me):
+            b = state.record_beat(self.cfg, ident, self.ev("SessionStart", source="resume"), now=1100)
+        self.assertEqual((b["session_id"], b["pid"], b["pid_started"]), ("sid", *me), "same session id, new process")
+        self.assertNotEqual(self.classify(b, 1100), "dead")
+        with mock.patch.object(state, "claude_pid", return_value=(None, None)):
+            b = state.record_beat(self.cfg, ident, self.ev("Stop"), now=1200)
+        self.assertEqual((b["pid"], b["pid_started"]), me, "no Claude process found: the one known is kept")
+
     def classify(self, beat, now, in_tmux=True, screen=""):
         return state.liveness(self.cfg, beat, in_tmux, screen, now)[0]
 

@@ -351,11 +351,14 @@ def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = N
     if name == "Notification" and _is_idle_prompt(event):
         state = "idle"  # "waiting for your input" after a minute idle is not a question
 
-    if beat.get("session_id") != event.get("session_id") or not beat.get("pid"):
-        if ident.role == "control" and beat.get("session_id") and pid_alive(beat.get("pid"), beat.get("pid_started")):
-            # a new control of the plan takes over (D1); orient names the older one so the owner can close it
-            beat["previous"] = {k: beat.get(k) for k in ("session_id", "pid", "pid_started", "cwd", "at")}
-        pid, started = claude_pid()
+    new_session = beat.get("session_id") != event.get("session_id")
+    if new_session and ident.role == "control" and beat.get("session_id") and pid_alive(beat.get("pid"), beat.get("pid_started")):
+        # a new control of the plan takes over (D1); orient names the older one so the owner can close it
+        beat["previous"] = {k: beat.get(k) for k in ("session_id", "pid", "pid_started", "cwd", "at")}
+    # The process is the one this event came from, read at every event: a session resumed in a new process keeps
+    # its session id, and an old pid would show it dead.
+    pid, started = claude_pid()
+    if pid or new_session:
         beat.update(pid=pid, pid_started=started)
 
     beat.update(
