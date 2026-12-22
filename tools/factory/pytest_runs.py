@@ -9,10 +9,6 @@ results, or is found gone: the watcher then writes the session as killed, at the
 Inside a gate run (FACTORY_GATE_RUN, while the gate's running record exists) the session's record goes to the
 gate run (`timing.take_pytest`); otherwise it is a line of kind "pytest", with `parent` the gate run's id when
 the gate's line was already written.
-
-A mutant run (FACTORY_MUTANT=<name>, optionally FACTORY_MUTANT_EXPECT=killed|survives) gets an outcome:
-killed (exit 1 and some failure by assertion, none by MemoryError, a timeout or a crashed worker), survived
-(exit 0) or crashed (anything else: killed outright, an error without an assertion, a collection error).
 """
 
 from __future__ import annotations
@@ -33,10 +29,8 @@ from . import state, timing
 POLL_S = 1.0
 COUNTS = ("collected", "passed", "failed", "errors", "skipped", "xfailed", "xpassed", "deselected")
 SESSION_FIELDS = ("id", "command", "cwd", "start", "end", "wall_s", "exit", "killed", "workers", *COUNTS,
-                  "failures", "ends", "slowest", "mutant")
+                  "failures", "ends", "slowest")
 """A session's own fields: all of a gate run's `pytest` entry; a pytest line adds the run's identity."""
-CRASH_ENDS = {"MemoryError", "Timeout", "worker crashed"}
-EXPECT = {"killed": "killed", "survives": "survived"}
 
 
 # ---------------------------------------------------------------- the watcher
@@ -71,25 +65,6 @@ def _wait(lines: _Lines, pid: int, pid_start: str | None) -> dict | None:
             return None
 
 
-def mutant(results: dict | None, exit_code: int | None) -> dict | None:
-    name = os.environ.get("FACTORY_MUTANT")
-    if not name:
-        return None
-    expect = os.environ.get("FACTORY_MUTANT_EXPECT") or None
-    failures = (results or {}).get("failures") or {}
-    ends = set((results or {}).get("ends") or {})
-    if exit_code == 0:
-        outcome = "survived"
-    elif exit_code == 1 and failures.get("assertion") and not ends & CRASH_ENDS:
-        outcome = "killed"
-    else:
-        outcome = "crashed"
-    if expect and expect not in EXPECT:
-        state.record_error("pytest timing", f"FACTORY_MUTANT_EXPECT={expect!r} is neither killed nor survives")
-    return {"name": name, "expect": expect, "outcome": outcome,
-            "as_expected": EXPECT[expect] == outcome if expect in EXPECT else None}
-
-
 def session_record(start: dict, results: dict | None, now: float) -> dict:
     """The session's own fields (SESSION_FIELDS), from the plugin's start message and its results (None: it
     was killed before its end, at `now`)."""
@@ -99,8 +74,7 @@ def session_record(start: dict, results: dict | None, now: float) -> dict:
     return {"id": uuid.uuid4().hex[:16], "command": start.get("command"), "cwd": start.get("cwd"),
            "start": start["start"], "end": end, "wall_s": round(end - start["start"], 3), "exit": exit_code,
            "killed": results is None, "workers": r.get("workers"), **{k: r.get(k) for k in COUNTS},
-           "failures": r.get("failures"), "ends": r.get("ends"), "slowest": r.get("slowest") or [],
-           "mutant": mutant(results, exit_code)}
+           "failures": r.get("failures"), "ends": r.get("ends"), "slowest": r.get("slowest") or []}
 
 
 def write(log: Path, identity: dict, rec: dict, gate_run: str | None) -> None:
@@ -167,18 +141,16 @@ def _span(r: dict) -> tuple[float, float] | None:
 
 
 def branch_rows(lines: list[dict], repo: str | None = None) -> list[dict]:
-    """Per (repo, branch): wall time in pytest sessions, in mutant runs among them, in gate runs, and in either
-    (pytest or gated), each with overlaps counted once; the first start and last end."""
+    """Per (repo, branch): wall time in pytest sessions, in gate runs, and in either (pytest or gated), each with
+    overlaps counted once; the first start and last end."""
     groups: dict[tuple, dict] = {}
 
     def group(r):
-        return groups.setdefault((r.get("repo"), r.get("branch")), {"pytest": [], "mutant": [], "gated": []})
+        return groups.setdefault((r.get("repo"), r.get("branch")), {"pytest": [], "gated": []})
 
     for s in sessions(lines):
         if (span := _span(s)) and (not repo or s.get("repo") == repo):
             group(s)["pytest"].append(span)
-            if s.get("mutant"):
-                group(s)["mutant"].append(span)
     for r in lines:
         if r.get("kind") == "run" and r.get("source") == "gate" and (span := _span(r)) \
                 and (not repo or r.get("repo") == repo):
@@ -187,7 +159,6 @@ def branch_rows(lines: list[dict], repo: str | None = None) -> list[dict]:
     for (rp, br), g in groups.items():
         every = g["pytest"] + g["gated"]
         rows.append({"repo": rp, "branch": br, "sessions": len(g["pytest"]), "pytest_s": union_s(g["pytest"]),
-                     "mutants": len(g["mutant"]), "mutant_s": union_s(g["mutant"]),
                      "gated_runs": len(g["gated"]), "gated_s": union_s(g["gated"]), "either_s": union_s(every),
                      "first": min(a for a, _ in every), "last": max(b for _, b in every)})
     return sorted(rows, key=lambda r: -r["last"])
@@ -212,12 +183,12 @@ def _when(t: float) -> str:
 
 
 def format_branches(rows: list[dict]) -> str:
-    out = [f"{'repo':<16} {'branch':<32} {'pytest':>7} {'n':>4} {'mutants':>7} {'n':>4} {'gated':>7} {'n':>4}"
+    out = [f"{'repo':<16} {'branch':<32} {'pytest':>7} {'n':>4} {'gated':>7} {'n':>4}"
            f" {'either':>7}  span"]
     for r in rows:
         f = timing._fmt_s
         out.append(f"{(r['repo'] or '-')[:16]:<16} {(r['branch'] or '-')[:32]:<32} {f(r['pytest_s']):>7}"
-                   f" {r['sessions']:>4} {f(r['mutant_s']):>7} {r['mutants']:>4} {f(r['gated_s']):>7}"
+                   f" {r['sessions']:>4} {f(r['gated_s']):>7}"
                    f" {r['gated_runs']:>4} {f(r['either_s']):>7}  {_when(r['first'])} to {_when(r['last'])}")
     return "\n".join(out)
 
