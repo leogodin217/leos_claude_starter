@@ -297,6 +297,10 @@ class ReviewTests(Project):
         self.assertIn("exited 3", e["error"])
         self.assertIsNone(self.ran())
         self.assertEqual(state.read_json(self.store / "review" / "state.json"), {"alpha": base})
+        with mock.patch.object(review, "prepare", side_effect=RuntimeError("boom")):
+            [e] = self.night("2026-12-22")
+        self.assertEqual((e["status"], e["error"]), ("failed", "RuntimeError: boom"))
+        self.assertEqual(state.read_json(self.store / "review" / "state.json"), {"alpha": base})
 
     def test_the_session_stops_at_its_tokens_and_its_minutes_and_its_report_stands(self):
         self.night("2026-12-20")

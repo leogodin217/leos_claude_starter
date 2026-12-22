@@ -23,8 +23,8 @@ After the heavy checks of a night are recorded (so it never delays or fails them
    not real: dismissed).
 
 A day with no merge starts no session. The first night seeds the last reviewed commit and reviews
-nothing. A review that fails or is cut off is logged; the last reviewed commit moves on all the same,
-unless its trees could not be prepared.
+nothing. A review that fails or is cut off is logged; the last reviewed commit moves on all the same once a
+session has run, and stays when none did (trees not prepared, no budget left, a crash before the session).
 
 Taking it out: this file, `review_sandbox`, `tests/test_review.py`, `Review` and `_review` in config.py,
 the `review` lines in nightly.py and cli.py, and [nightly.review] in factory.toml.
@@ -727,7 +727,7 @@ def run_night(cfg: Config, rec: dict, night_dir: Path, say=print, now=datetime.n
         entry["night"] = rec["night"]
         spent_min += entry.get("minutes", 0)
         spent_tok += entry.get("tokens", 0)
-        if entry["status"] != "prepare-failed":
+        if "exit" in entry:  # a session ran: its range is done, whatever came of it (no range is retried forever)
             marks[name] = head
         if obs:
             entry["signals"] = signals.reconcile(store, rec["night"], obs, [], set(), signals.Params())

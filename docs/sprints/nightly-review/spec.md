@@ -47,11 +47,26 @@ lists the review's earlier signals so it does not look for them again. Review si
 seen again" (the review is not a check that re-runs everything). The reproduction is kept in
 `<store>/review/repros/<signal id>/`.
 
+## Docs (owner, 2026-12-22, added to the brief: doc work blocks no sprint)
+
+- **(a) Do the docs still match the merged code?** The same session's fifth lens. A mismatch counts only with
+  both quotes, the doc's and the code's; the kit confirms each is in its file at the new main (spaces aside,
+  at least 20 characters), the doc is a document (`.md`, `.rst`, `.txt`, CLAUDE.md) and the code file is one
+  the merges changed. Confirmed: a signal (class `docs`, subject `doc <path>: <code>::<function>`).
+- **(b) Prune one oversized doc a night.** `[nightly.review.prune]`, its own switch, after the reviews and
+  within what they left of the night's limits. First the listed docs (composite's `tick-dialect.md`, 269 KB),
+  then the largest `.md` over `min_kb`; each version of a doc once. A separate session edits the doc in its
+  clone and writes `PRUNE.md`: each removed part, and why nothing a reader needs is lost (where it still
+  lives, or why it no longer holds); kept on purpose; statements that look wrong, left alone. The kit keeps
+  `doc.patch` + `PRUNE.md` in `<store>/review/prune/<night>-<doc>/` only when the doc shrank, PRUNE.md says
+  why, and the patch applies to main; a `prune` signal points control to it. Nothing is committed: control
+  reads and lands it.
+
 ## Failure
 
 Any failure (prepare, session, report, verification) is a log line, never a signal and never the night's status.
-The last reviewed commit moves on after any attempt that ran, so one bad range is not retried forever; it stays
-when the trees could not be prepared, or the night had no budget left.
+The last reviewed commit moves on once a session has run, so one bad range is not retried forever; it stays
+when no session ran: the trees could not be prepared, the night had no budget left, or the kit crashed first.
 
 ## Off and out
 
