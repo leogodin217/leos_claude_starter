@@ -60,6 +60,23 @@ class NightlyCheck:
 
 
 @dataclass
+class Review:
+    """[nightly.review]: the nightly correctness review by `claude -p` (factory/review.py)."""
+    on: bool
+    repos: list[str]        # [[nightly.repos]] names whose merges it reads
+    minutes: float          # per night, every review together
+    tokens: int             # per night, every review together: input, cache and output tokens
+    end_by: str             # "HH:MM": no review runs past this clock time
+    memcap: Path            # the memcap script: the session and each command it runs are capped
+    session_mb: int         # the claude process
+    command_mb: int         # each command the review runs
+    command_min: float
+    model: str              # [launch]'s --model
+    effort: str | None      # [launch]'s --effort
+    sync: dict[str, str] = field(default_factory=dict)  # per repo: how its trees get a whole environment
+
+
+@dataclass
 class Nightly:
     store: Path
     worktrees: Path
@@ -78,6 +95,7 @@ class Nightly:
     yield_s: float          # pause between checks, so a session waiting on the gate goes first
     repos: list[NightlyRepo]
     checks: list[NightlyCheck]
+    review: Review | None = None
 
     def repo(self, name: str) -> NightlyRepo:
         return next(r for r in self.repos if r.name == name)
@@ -284,7 +302,7 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
         launch=_launch(raw.get("launch"), path),
         repos=_repos(raw.get("repos", []), base, path),
         timing_log=_path(raw.get("timing", {}).get("log"), base) or state_dir / "timing.jsonl",
-        nightly=_nightly(raw.get("nightly"), base, path),
+        nightly=_nightly(raw.get("nightly"), base, path, raw.get("launch")),
         name=name,
         path=path,
         state_dir=state_dir,
@@ -372,7 +390,49 @@ def _hhmm(value: str, what: str, path: Path) -> str:
     return f"{h:02d}:{m:02d}"
 
 
-def _nightly(raw: dict | None, base: Path, path: Path) -> Nightly | None:
+def _flag(command: list, name: str) -> str | None:
+    """The value after `name` in a command line, or None."""
+    return command[command.index(name) + 1] if name in command[:-1] else None
+
+
+REVIEW_KEYS = {"on", "repos", "minutes", "tokens", "end_by", "memcap", "session_mb", "command_mb", "command_min", "sync"}
+
+
+def _review(raw: dict | None, repos: set[str], base: Path, path: Path, launch: dict | None) -> Review | None:
+    if raw is None:
+        return None
+    where = f"{path}: nightly.review"
+    unknown = set(raw) - REVIEW_KEYS
+    if unknown:
+        raise ConfigError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
+    try:
+        on, names, memcap = raw["on"], raw["repos"], raw["memcap"]
+        minutes, tokens = float(raw["minutes"]), int(raw["tokens"])
+    except KeyError as exc:
+        raise ConfigError(f"{where} lacks {exc.args[0]!r}") from None
+    if not isinstance(on, bool):
+        raise ConfigError(f"{where}.on must be true or false")
+    if not isinstance(names, list) or not names or not set(names) <= repos:
+        raise ConfigError(f"{where}.repos must name [[nightly.repos]] entries")
+    if minutes <= 0 or tokens <= 0:
+        raise ConfigError(f"{where}: minutes and tokens must be above 0")
+    sync = raw.get("sync", {})
+    if not isinstance(sync, dict) or not set(sync) <= set(names) or not all(isinstance(v, str) and v for v in sync.values()):
+        raise ConfigError(f"{where}.sync maps a reviewed repo to its sync command")
+    command = (launch or {}).get("command") or []
+    model = _flag(command, "--model")
+    if not model:
+        raise ConfigError(f"{where}: [launch] command names no --model (the review runs the model named there)")
+    return Review(
+        on=on, repos=list(names), minutes=minutes, tokens=tokens,
+        end_by=_hhmm(raw.get("end_by", "07:30"), "review.end_by", path),
+        memcap=_path(memcap, base), session_mb=int(raw.get("session_mb", 2000)),
+        command_mb=int(raw.get("command_mb", 3000)), command_min=float(raw.get("command_min", 5)),
+        model=model, effort=_flag(command, "--effort"), sync=dict(sync),
+    )
+
+
+def _nightly(raw: dict | None, base: Path, path: Path, launch: dict | None = None) -> Nightly | None:
     if not raw:
         return None
     repos = [
@@ -419,4 +479,5 @@ def _nightly(raw: dict | None, base: Path, path: Path) -> Nightly | None:
         coverage_drop_pt=float(raw.get("coverage_drop_pt", 0.5)),
         yield_s=float(raw.get("yield_s", 30)),
         repos=repos, checks=checks,
+        review=_review(raw.get("review"), names, base, path, launch),
     )
