@@ -30,6 +30,8 @@ for rel, text in plan.get("files", {}).items():
     p = scratch / "new" / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text)
+for rel, text in plan.get("scratch_files", {}).items():
+    (scratch / rel).write_text(text)
 if "report" in plan:
     (scratch / "report.json").write_text(plan["report"] if isinstance(plan["report"], str) else json.dumps(plan["report"]))
 for i, n in enumerate(plan.get("usage", [1000])):
@@ -52,6 +54,9 @@ echo "1 passed"
 '''
 
 
+BIG = "# Big\n\n## Rules\n\nf returns two.\n\n## History\n\n" + "Phase notes from a sprint long gone.\n" * 120
+
+
 def problem(n: int, kind="bug", where=None, **kw) -> dict:
     return {"title": f"problem {n}", "kind": kind, "lens": "claims", "where": where or f"src/m.py::f{n}",
             "test": f"tests/test_review_{n}.py", "cwd": ".", "claim": "f should return 2 (docstring)",
@@ -61,7 +66,9 @@ def problem(n: int, kind="bug", where=None, **kw) -> dict:
 class ReviewTests(Project):
     def setUp(self):
         super().setUp()
-        seed = self.make_repo(self.root / "seed", {"src/m.py": "def f():\n    return 2\n", "tests/test_m.py": "pass\n"})
+        seed = self.make_repo(self.root / "seed", {"src/m.py": "def f():\n    return 2\n", "tests/test_m.py": "pass\n",
+                                                   "docs/m.md": "# m\n\nf returns two, for every caller, always.\n",
+                                                   "docs/big.md": BIG})
         self.origin = self.root / "origin.git"
         self.git(self.root, "clone", "-q", "--bare", str(seed), str(self.origin))
         self.main = self.root / "alpha"
@@ -352,11 +359,100 @@ class ReviewTests(Project):
         with redirect_stdout(buf):
             self.assertEqual(cli.main(["--config", str(self.cfg_path), "nightly", "review"]), 0)
         rows = buf.getvalue().splitlines()
-        self.assertEqual(rows[0].split(), ["night", "repo", "status", "merges", "raised", "repro", "real", "not",
-                                           "open", "min", "Mtok"])
-        self.assertEqual(rows[1].split(), ["2026-12-20", "alpha", "seeded", "0", "0", "0", "0", "0", "0", "0", "0.0"])
+        self.assertEqual(rows[0].split(), ["night", "repo", "status", "merges", "raised", "repro", "docs", "real",
+                                           "not", "open", "min", "Mtok"])
+        self.assertEqual(rows[1].split(), ["2026-12-20", "alpha", "seeded", "0", "0", "0", "0", "0", "0", "0", "0",
+                                           "0.0"])
         r = rows[2].split()
-        self.assertEqual(r[:9], ["2026-12-21", "alpha", "ok", "1", "3", "2", "1", "0", "1"])
-        self.assertEqual(r[10], "2.5")
+        self.assertEqual(r[:10], ["2026-12-21", "alpha", "ok", "1", "3", "2", "0", "1", "0", "1"])
+        self.assertEqual(r[11], "2.5")
         data = json.loads(review.show(self.store, as_json=True))
         self.assertEqual(data[1]["triage"], {"real": 1, "not real": 0, "watched": 0, "untriaged": 1})
+
+    # ------------------------------------------------------------------ docs
+
+    def test_a_doc_mismatch_counts_only_with_both_quotes_found(self):
+        self.night("2026-12-20")
+        self.merge("def f():\n    return 3  # three since the change, for every caller\n")
+        good = {"title": "docs/m.md still says two", "doc": "docs/m.md", "doc_quote": "f returns two,  for every\ncaller",
+                "code": "src/m.py", "code_quote": "return 3  # three since the change", "where": "src/m.py::f",
+                "why": "the doc says two, f returns three"}
+        self.plan({"report": {"problems": [], "docs": [
+            good,
+            {**good, "title": "misquoted", "doc_quote": "f returns four, for every caller"},
+            {**good, "title": "unchanged code", "code": "tests/test_m.py", "code_quote": "pass and some more words"},
+            {**good, "title": "too short", "code_quote": "return 3"},
+            {**good, "title": "not a doc", "doc": "src/m.py", "doc_quote": "return 3  # three since the change"},
+            {**good, "title": "no why", "why": ""}]}})
+        [e] = self.night("2026-12-21")
+        got = {d["title"]: (d["confirmed"], d["why"]) for d in e["docs"]}
+        self.assertEqual(got, {
+            "docs/m.md still says two": (True, "both quotes found"),
+            "misquoted": (False, "doc_quote is not in new/docs/m.md"),
+            "unchanged code": (False, "tests/test_m.py is not a file the merges changed"),
+            "too short": (False, "code_quote is shorter than 20 characters"),
+            "not a doc": (False, "src/m.py is not a document (.md, .rst, .txt)"),
+            "no why": (False, "no why")})
+        self.assertEqual((e["docs_raised"], e["docs_confirmed"], e["raised"]), (6, 1, 0))
+        [s] = signals.load_all(self.store)
+        self.assertEqual((s["key"]["subject"], s["cls"], s["title"]),
+                         ("doc docs/m.md: src/m.py::f", "docs", "review docs: docs/m.md still says two"))
+        self.assertIn('docs/m.md: "f returns two,  for every', s["detail"])
+
+    # ------------------------------------------------------------------ pruning
+
+    def prune_config(self, on="true", min_kb=1):
+        self.write_config(f"""
+            [nightly.review]
+            on = true
+            repos = ["alpha"]
+            minutes = 60
+            tokens = 1000000
+            end_by = "23:59"
+            memcap = "{self.fakes}/memcap"
+            [nightly.review.prune]
+            on = {on}
+            repo = "alpha"
+            first = ["docs/big.md", "docs/gone.md"]
+            min_kb = {min_kb}
+            """)
+
+    def test_one_document_a_night_is_left_as_a_patch_with_its_reasons(self):
+        self.prune_config()
+        short = "# Big\n\n## Rules\n\nf returns two.\n"
+        notes = "## Removed\n- History (120 lines): sprint phase notes; nothing in them is still a rule.\n" * 4
+        self.plan({"files": {"docs/big.md": short, "src/m.py": "def f():\n    return 9\n"},
+                   "scratch_files": {"PRUNE.md": notes}})
+        seeded, e = self.night("2026-12-20")
+        self.assertEqual((seeded["status"], e["kind"], e["status"], e["doc"]), ("seeded", "prune", "ok", "docs/big.md"))
+        self.assertGreater(e["kb_before"], e["kb_after"])
+        self.assertEqual(e["other_files"], [" M src/m.py"])  # changed, and left out of the patch
+        kept = Path(e["patch"]).parent
+        patch = (kept / "doc.patch").read_text()
+        self.assertIn("-Phase notes from a sprint long gone.", patch)
+        self.assertNotIn("src/m.py", patch)
+        self.assertEqual((kept / "PRUNE.md").read_text(), notes)
+        self.git(self.main, "apply", "--check", str(kept / "doc.patch"))  # it applies to main as it stands
+        self.assertIn("one oversized document", self.ran()["argv"][-1])
+        [s] = signals.load_all(self.store)
+        self.assertEqual((s["key"]["check"], s["key"]["subject"], s["cls"]), ("prune", "docs/big.md", "docs"))
+        self.assertIn("History (120 lines)", s["detail"])
+        self.assertEqual(self.git(self.main, "status", "--porcelain").strip(), "")  # nothing committed or written
+        # proposed once: the next night takes the next document, here none is large enough
+        self.prune_config(min_kb=100)
+        [e] = self.night("2026-12-21")[1:]
+        self.assertEqual(e["status"], "nothing-to-prune")
+
+    def test_a_prune_that_says_nothing_or_cuts_nothing_proposes_nothing(self):
+        self.prune_config()
+        self.plan({"files": {"docs/big.md": "# Big\n"}, "scratch_files": {"PRUNE.md": "cut"}})
+        e = self.night("2026-12-20")[1]
+        self.assertEqual((e["status"], e["why"]), ("no-proposal", "no PRUNE.md saying what was removed"))
+        self.assertEqual(signals.load_all(self.store), [])
+        self.prune_config(on="false")
+        self.assertEqual([x.get("kind") for x in self.night("2026-12-21")], [None])
+
+    def test_prune_config_fails_fast(self):
+        with self.assertRaisesRegex(config.ConfigError, "prune.repo must name"):
+            self.write_config(f'[nightly.review]\non = true\nrepos = ["alpha"]\nminutes = 60\ntokens = 10\n'
+                              f'memcap = "{self.fakes}/memcap"\n[nightly.review.prune]\non = true\nrepo = "beta"\n')

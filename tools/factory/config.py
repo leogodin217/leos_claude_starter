@@ -60,6 +60,15 @@ class NightlyCheck:
 
 
 @dataclass
+class Prune:
+    """[nightly.review.prune]: one oversized document a night, left as a patch for control."""
+    on: bool
+    repo: str               # a [[nightly.repos]] name
+    first: list[str]        # documents to take first, in order; then the largest over min_kb
+    min_kb: float
+
+
+@dataclass
 class Review:
     """[nightly.review]: the nightly correctness review by `claude -p` (factory/review.py)."""
     on: bool
@@ -74,6 +83,7 @@ class Review:
     model: str              # [launch]'s --model
     effort: str | None      # [launch]'s --effort
     sync: dict[str, str] = field(default_factory=dict)  # per repo: how its trees get a whole environment
+    prune: Prune | None = None
 
 
 @dataclass
@@ -395,7 +405,24 @@ def _flag(command: list, name: str) -> str | None:
     return command[command.index(name) + 1] if name in command[:-1] else None
 
 
-REVIEW_KEYS = {"on", "repos", "minutes", "tokens", "end_by", "memcap", "session_mb", "command_mb", "command_min", "sync"}
+REVIEW_KEYS = {"on", "repos", "minutes", "tokens", "end_by", "memcap", "session_mb", "command_mb", "command_min", "sync",
+               "prune"}
+
+
+def _prune(raw: dict | None, repos: set[str], where: str) -> Prune | None:
+    if raw is None:
+        return None
+    unknown = set(raw) - {"on", "repo", "first", "min_kb"}
+    if unknown:
+        raise ConfigError(f"{where}.prune: unknown keys {', '.join(sorted(unknown))}")
+    on, repo, first = raw.get("on"), raw.get("repo"), raw.get("first", [])
+    if not isinstance(on, bool):
+        raise ConfigError(f"{where}.prune.on must be true or false")
+    if repo not in repos:
+        raise ConfigError(f"{where}.prune.repo must name a [[nightly.repos]] entry")
+    if not isinstance(first, list) or not all(isinstance(x, str) and x for x in first):
+        raise ConfigError(f"{where}.prune.first must be a list of document paths")
+    return Prune(on=on, repo=repo, first=list(first), min_kb=float(raw.get("min_kb", 64)))
 
 
 def _review(raw: dict | None, repos: set[str], base: Path, path: Path, launch: dict | None) -> Review | None:
@@ -429,6 +456,7 @@ def _review(raw: dict | None, repos: set[str], base: Path, path: Path, launch: d
         memcap=_path(memcap, base), session_mb=int(raw.get("session_mb", 2000)),
         command_mb=int(raw.get("command_mb", 3000)), command_min=float(raw.get("command_min", 5)),
         model=model, effort=_flag(command, "--effort"), sync=dict(sync),
+        prune=_prune(raw.get("prune"), repos, where),
     )
 
 
