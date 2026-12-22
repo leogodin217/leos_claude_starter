@@ -30,14 +30,19 @@ for rel, text in plan.get("files", {}).items():
     p = scratch / "new" / rel
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(text)
-for rel, text in plan.get("scratch_files", {}).items():
-    (scratch / rel).write_text(text)
+for rel, text in plan.get("out_files", {}).items():
+    (scratch / "out" / rel).write_text(text)
 if "report" in plan:
-    (scratch / "report.json").write_text(plan["report"] if isinstance(plan["report"], str) else json.dumps(plan["report"]))
+    (scratch / "out" / "report.json").write_text(plan["report"] if isinstance(plan["report"], str) else json.dumps(plan["report"]))
+for link, target in plan.get("links", {}).items():
+    (scratch / link).symlink_to(target)
 for i, n in enumerate(plan.get("usage", [1000])):
     print(json.dumps({"type": "assistant", "message": {"id": f"m{i}", "usage": {"input_tokens": n}}}), flush=True)
     time.sleep(plan.get("pace", 0))
 time.sleep(plan.get("sleep", 0))
+if plan.get("no_login"):
+    print(json.dumps({"type": "result", "is_error": True, "result": "Please run /login"}), flush=True)
+    sys.exit(1)
 total = sum(plan.get("usage", [1000]))
 print(json.dumps({"type": "result", "is_error": False, "num_turns": 3, "total_cost_usd": 0.5,
                   "usage": {"input_tokens": total, "output_tokens": 0}}), flush=True)
@@ -48,8 +53,11 @@ print(json.dumps({"type": "result", "is_error": False, "num_turns": 3, "total_co
 FAKE_PYTHON = r'''#!/bin/bash
 test="${@: -1}"
 tree=${PWD#"$REVIEW_SCRATCH"/}; tree=${tree%%/*}
-if grep -q "FAIL_IN=.*\b$tree\b" "$test"; then echo "FAILED $test::test_it - AssertionError: wrong"; exit 1; fi
-if grep -q "ERROR_IN=.*\b$tree\b" "$test"; then echo "ERROR $test - ImportError"; exit 1; fi
+summary="=========================== short test summary info ============================"
+if grep -q "FAIL_IN=.*\b$tree\b" "$test"; then
+  why=$(sed -n 's/^# WHY=//p' "$test"); echo "ERROR    a.module:a.py:3 a captured log line"
+  echo "$summary"; echo "FAILED $test::test_it - ${why:-AssertionError: wrong}"; exit 1; fi
+if grep -q "ERROR_IN=.*\b$tree\b" "$test"; then echo "$summary"; echo "ERROR $test - ImportError"; exit 1; fi
 echo "1 passed"
 '''
 
@@ -181,12 +189,15 @@ class ReviewTests(Project):
             "tests/test_review_2.py": "# FAIL_IN=new old\n",      # a "regression" that fails before too
             "tests/test_review_3.py": "# FAIL_IN=new\n",          # a regression: fails on new, passes on old
             "tests/test_review_5.py": "# ERROR_IN=new\n",         # errors: written wrong
-            "tests/test_review_6.py": "# nothing fails\n"},
+            "tests/test_review_6.py": "# nothing fails\n",
+            "tests/test_review_8.py": "# FAIL_IN=new\n# WHY=NameError: name 'x' is not defined\n"},  # written wrong
+            "links": {"new/tests/test_review_9.py": "/etc/hostname"},  # never followed
             "report": {"problems": [problem(1), problem(2, "regression"), problem(3, "regression"),
-                                    problem(4), problem(5), problem(6), problem(7, kind="taste")]}})
+                                    problem(4), problem(5), problem(6), problem(7, kind="taste"), problem(8),
+                                    problem(9)]}})
         [e] = self.night("2026-12-21")
         self.assertEqual((e["status"], e["merges"], e["raised"], e["reproduced"], e["base"], e["head"]),
-                         ("ok", 1, 7, 2, base, head))
+                         ("ok", 1, 9, 2, base, head))
         self.assertEqual(e["tokens"], 900000)
         why = {p["title"]: (p["reproduced"], p["why"]) for p in e["problems"]}
         self.assertEqual(why["problem 1"], (True, "fails on the new main"))
@@ -196,6 +207,8 @@ class ReviewTests(Project):
         self.assertEqual(why["problem 5"], (False, "on the new main the test errors"))
         self.assertEqual(why["problem 6"], (False, "on the new main the test passes"))
         self.assertEqual(why["problem 7"], (False, "kind 'taste' is not one of bug, regression"))
+        self.assertEqual(why["problem 8"], (False, "on the new main the test errors"))
+        self.assertEqual(why["problem 9"], (False, "no test file at new/tests/test_review_9.py"))
         sigs = [s for s in signals.load_all(self.store)]
         self.assertEqual(sorted(s["key"]["subject"] for s in sigs), ["src/m.py::f1", "src/m.py::f3"])
         s = self.sig("src/m.py::f1")
@@ -222,8 +235,10 @@ class ReviewTests(Project):
         self.assertEqual(argv[argv.index("--permission-mode") + 1], "dontAsk")
         self.assertEqual((argv[argv.index("--model") + 1], argv[argv.index("--effort") + 1]), ("m-1", "high"))
         allowed = argv[argv.index("--allowedTools") + 1:argv.index("--disallowedTools")]
-        self.assertEqual(allowed, [f"Bash({review.SANDBOX}:*)", f"Edit(/{scratch}/**)", f"Write(/{scratch}/**)"])
-        self.assertIn(f"Edit(/{scratch}/*/.venv/**)", argv)
+        self.assertEqual(allowed, [f"Bash({review.SANDBOX}:*)"] + [f"{tool}(/{scratch}/{d}/**)" for tool in ("Edit", "Write")
+                                                                   for d in ("new", "old", "out")])
+        for rule in (f"Edit(/{scratch}/*/.venv/**)", f"Write(/{scratch}/*/.git)", f"Edit(/{scratch}/*/.git/**)"):
+            self.assertIn(rule, argv)
         self.assertNotIn("--dangerously-skip-permissions", argv)
         self.assertEqual(set(env) - {"PWD", "SHLVL", "_"}, {"HOME", "PATH", "LANG", "USER", "DISABLE_AUTOUPDATER",
                                                              "REVIEW_SCRATCH", "REVIEW_MEMCAP", "REVIEW_COMMAND_MB",
@@ -244,20 +259,64 @@ class ReviewTests(Project):
         outside.write_text("secret")
         env = review.environment(self.cfg.nightly.review, scratch)
         # /tmp inside is the scratch's tmp/, /home an empty tmpfs: a write lands in neither the real file nor
-        # the real folder
-        script = (f"cat {outside} 2>/dev/null || echo hidden; echo x > {outside} 2>/dev/null; "
-                  f"echo x > {Path.home()}/review-test-escape 2>/dev/null; "
-                  "echo y > new/.git/y 2>/dev/null || echo git-ro; echo z > new/.venv/z 2>/dev/null || echo venv-ro; "
-                  "echo w > new/w && echo wrote; ls /home | wc -l; ps -e | wc -l")
+        # the real folder; and nothing the command does can undo a mount
+        script = "; ".join([
+            f"cat {outside} 2>/dev/null || echo hidden", f"echo x > {outside} 2>/dev/null",
+            f"echo x > {Path.home()}/review-test-escape 2>/dev/null",
+            "echo y > new/.git/y 2>/dev/null || echo git-ro", "echo z > new/.venv/z 2>/dev/null || echo venv-ro",
+            "echo p > old/.git 2>/dev/null || echo pointer-ro", "echo w > new/w && echo wrote",
+            "echo o > out/o && echo out-ok", "touch top 2>/dev/null || echo top-ro",
+            "mv new moved 2>/dev/null || echo no-rename", "ln -s / link 2>/dev/null || echo no-link",
+            "umount -l /home 2>/dev/null || echo no-umount", "umount -l /tmp 2>/dev/null || echo no-umount",
+            "unshare -rm true 2>/dev/null || echo no-unshare", "ls /run | wc -l", "ls /home | wc -l", "ps -e | wc -l"])
         p = subprocess.run([str(review.SANDBOX), "bash", "-c", script], cwd=scratch, env=env,
                            capture_output=True, text=True)
         out = p.stdout.split()
-        self.assertEqual(out[:4], ["hidden", "git-ro", "venv-ro", "wrote"], p.stderr)
-        self.assertLessEqual(int(out[4]), 1)  # nothing of /home but what holds the scratch
-        self.assertLess(int(out[5]), 6)       # its own processes only
+        self.assertEqual(out[:12], ["hidden", "git-ro", "venv-ro", "pointer-ro", "wrote", "out-ok", "top-ro",
+                                    "no-rename", "no-link", "no-umount", "no-umount", "no-unshare"], p.stderr)
+        self.assertLessEqual(int(out[12]), 1)  # /run: an empty tmpfs (mount's own folder at most)
+        self.assertLessEqual(int(out[13]), 1)  # nothing of /home but what holds the scratch
+        self.assertLess(int(out[14]), 6)       # its own processes only
         self.assertEqual(outside.read_text(), "secret")
         self.assertFalse((Path.home() / "review-test-escape").exists())
         self.assertEqual((scratch / "new" / "w").read_text(), "w\n")
+
+    def test_the_kit_never_follows_a_link_or_a_swapped_tree(self):
+        self.night("2026-12-20")
+        self.merge("def f():\n    return 3\n")
+        secret = self.root / "secret.txt"
+        secret.write_text("{\"problems\": []}")
+        self.plan({"links": {"out/report.json": str(secret)}})
+        [e] = self.night("2026-12-21")
+        self.assertEqual((e["status"], e["error"]), ("failed", "out/report.json is a link"))
+        # a tree replaced by a link (the sandbox forbids it; the kit does not count on that) is removed, not used
+        scratch = review.root(self.store) / "alpha"
+        real = self.root / "real-checkout"
+        real.mkdir()
+        (real / "keep.txt").write_text("mine")
+        review.shutil.rmtree(scratch / "old")
+        (scratch / "old").symlink_to(real)
+        review.guard_trees(scratch)
+        self.assertFalse((scratch / "old").exists())
+        self.assertEqual((real / "keep.txt").read_text(), "mine")
+
+    def test_outcome_reads_the_short_summary(self):
+        head = "=== short test summary info ===\n"
+        self.assertEqual(review.outcome(0, "1 passed"), "passes")
+        self.assertEqual(review.outcome(1, "ERROR    log:x.py:1 boom\n" + head + "FAILED t.py::t - assert 1 == 2"), "fails")
+        self.assertEqual(review.outcome(1, head + "FAILED t.py::t - assert 1\nERROR t.py::u - fixture"), "errors")
+        self.assertEqual(review.outcome(1, head + "FAILED t.py::t - ModuleNotFoundError: No module named 'x'"), "errors")
+        self.assertEqual(review.outcome(1, "FAILED t.py::t - assert 1"), "errors")  # no summary: cannot tell
+        self.assertEqual(review.outcome(137, head + "FAILED t.py::t - assert 1"), "errors")
+
+    def test_a_session_that_did_no_work_keeps_the_range(self):
+        self.night("2026-12-20")
+        base = self.git(self.main, "rev-parse", "origin/main").strip()
+        self.merge("def f():\n    return 3\n")
+        self.plan({"no_login": True, "usage": []})
+        [e] = self.night("2026-12-21")
+        self.assertEqual((e["status"], e["tokens"]), ("failed", 0))
+        self.assertEqual(state.read_json(self.store / "review" / "state.json"), {"alpha": base})
 
     def test_the_same_problem_keeps_its_signal_and_its_triage(self):
         self.night("2026-12-20")
@@ -299,7 +358,7 @@ class ReviewTests(Project):
         self.assertEqual(state.read_json(self.store / "review" / "state.json"), {"alpha": base})
         with mock.patch.object(review, "prepare", side_effect=RuntimeError("boom")):
             [e] = self.night("2026-12-22")
-        self.assertEqual((e["status"], e["error"]), ("failed", "RuntimeError: boom"))
+        self.assertEqual((e["status"], e["error"], e["tokens"]), ("failed", "RuntimeError: boom", 0))
         self.assertEqual(state.read_json(self.store / "review" / "state.json"), {"alpha": base})
 
     def test_the_session_stops_at_its_tokens_and_its_minutes_and_its_report_stands(self):
@@ -315,21 +374,42 @@ class ReviewTests(Project):
         self.assertLess(time.time() - t0, 30)
         self.plan({"files": files, "report": {"problems": [problem(1)]}, "sleep": 60})
         t0 = time.time()
-        e, obs = review.review_repo(self.store, s, repo, base, head, self.root / "o2", 0.05, 10**9, say=lambda x: None)
+        e, obs = review.review_repo(self.store, s, repo, base, head, self.root / "o2", 0.3, 10**9, say=lambda x: None)
         self.assertEqual((e["status"], e["reproduced"]), ("cut-minutes", 1))
         self.assertLess(time.time() - t0, 30)
 
     def test_the_night_shares_its_budget_and_stops_at_end_by(self):
-        self.night("2026-12-20")
-        self.merge("def f():\n    return 3\n")
-        with mock.patch.object(review, "review_repo", return_value=({"status": "ok", "minutes": 1, "tokens": 5},
-                                                                     [])) as rr:
-            self.night("2026-12-21")
-        self.assertEqual(rr.call_args.args[6:8], (60.0, 1000000))
+        text = self.cfg_path.read_text().replace('repos = ["alpha"]', 'repos = ["alpha", "beta"]').replace(
+            "[[nightly.checks]]", f'[[nightly.repos]]\nname = "beta"\npath = "{self.main}"\n\n[[nightly.checks]]', 1)
+        self.cfg_path.write_text(text)
+        self.cfg = config.load(self.cfg_path)
+        calls = []
+
+        def fake(store, s, repo, base, head, out, minutes, tokens, say=None):
+            calls.append((repo.name, minutes, tokens))
+            return {"repo": repo.name, "status": "ok", "minutes": 20, "tokens": 400000}, []
+
+        def both(name):
+            head = self.git(self.main, "rev-parse", "origin/main").strip()
+            rec = {"night": name, "repos": {"alpha": {"commit": head}, "beta": {"commit": head}}}
+            return review.run_night(self.cfg, rec, self.root / name, say=lambda s: None,
+                                    now=lambda: datetime(2026, 12, 22, 4, 0))
+
+        with mock.patch.object(review, "review_repo", side_effect=fake):
+            both("2026-12-20")
+            self.merge("def f():\n    return 3\n")
+            both("2026-12-21")
+        # 60 minutes and 1M tokens: half each for the first, what is left for the second
+        self.assertEqual(calls, [("alpha", 30.0, 500000), ("beta", 40.0, 600000)])
+        # the night started at 02:00 and it is 07:40: past end_by 07:30, nothing more runs
         self.write_config(f'[nightly.review]\non = true\nrepos = ["alpha"]\nminutes = 60\ntokens = 10\n'
-                          f'end_by = "04:03"\nmemcap = "{self.fakes}/memcap"\n')
+                          f'end_by = "07:30"\nmemcap = "{self.fakes}/memcap"\n')
         self.merge("def f():\n    return 4\n")
-        [e] = self.night("2026-12-22")  # 04:00: three minutes left
+        head = self.git(self.main, "rev-parse", "origin/main").strip()
+        rec = {"night": "2026-12-22", "start": datetime(2026, 12, 22, 2, 0).timestamp(),
+               "repos": {"alpha": {"commit": head}}}
+        [e] = review.run_night(self.cfg, rec, self.root / "n", say=lambda s: None,
+                               now=lambda: datetime(2026, 12, 22, 7, 40))
         self.assertEqual(e["status"], "no-budget")
         self.assertIsNone(self.ran())
 
@@ -426,7 +506,7 @@ class ReviewTests(Project):
         short = "# Big\n\n## Rules\n\nf returns two.\n"
         notes = "## Removed\n- History (120 lines): sprint phase notes; nothing in them is still a rule.\n" * 4
         self.plan({"files": {"docs/big.md": short, "src/m.py": "def f():\n    return 9\n"},
-                   "scratch_files": {"PRUNE.md": notes}})
+                   "out_files": {"PRUNE.md": notes}})
         seeded, e = self.night("2026-12-20")
         self.assertEqual((seeded["status"], e["kind"], e["status"], e["doc"]), ("seeded", "prune", "ok", "docs/big.md"))
         self.assertGreater(e["kb_before"], e["kb_after"])
@@ -449,7 +529,7 @@ class ReviewTests(Project):
 
     def test_a_prune_that_says_nothing_or_cuts_nothing_proposes_nothing(self):
         self.prune_config()
-        self.plan({"files": {"docs/big.md": "# Big\n"}, "scratch_files": {"PRUNE.md": "cut"}})
+        self.plan({"files": {"docs/big.md": "# Big\n"}, "out_files": {"PRUNE.md": "cut"}})
         e = self.night("2026-12-20")[1]
         self.assertEqual((e["status"], e["why"]), ("no-proposal", "no PRUNE.md saying what was removed"))
         self.assertEqual(signals.load_all(self.store), [])

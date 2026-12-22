@@ -2,11 +2,12 @@
 # review_sandbox <command...>: the one command the nightly review's session may run (factory/review.py).
 #
 # It runs <command> in the current folder with no network, its own process tree and /proc, and none of the
-# machine's home folders, /mnt or /tmp: only the review's scratch ($REVIEW_SCRATCH, writable), its trees'
-# .git and .venv (read-only) and the Python those venvs were built on (read-only). /tmp is the scratch's
-# tmp/. The whole command runs under memcap $REVIEW_COMMAND_MB and timeout $REVIEW_COMMAND_S.
-# The kit sets the REVIEW_* variables in the session's environment; the session cannot change them (its
-# allowed command line starts with this script's path, so it cannot prefix an assignment).
+# machine's home folders, /mnt, /tmp, /run or /var/tmp: only the review's scratch ($REVIEW_SCRATCH), whose top
+# is read-only and whose new/ old/ tmp/ home/ out/ are writable, its trees' .git and .venv read-only, and the
+# Python those venvs were built on, read-only. /tmp is the scratch's tmp/. The command runs with no
+# capabilities and no_new_privs, so it cannot undo a mount; under memcap $REVIEW_COMMAND_MB and timeout
+# $REVIEW_COMMAND_S. The kit sets the REVIEW_* variables in the session's environment; the session cannot
+# change them (its allowed command line starts with this script's path: it cannot prefix an assignment).
 set -euo pipefail
 S=${REVIEW_SCRATCH:?REVIEW_SCRATCH is not set}
 [ -f "$S/.review-scratch" ] || { echo "review_sandbox: $S is not a review scratch" >&2; exit 2; }
@@ -29,23 +30,27 @@ for cfg in "$S"/*/.venv/pyvenv.cfg; do
   n=$((n + 1)); py[$n]=$(dirname "$home")
   mkdir -p "/mnt/keep/py$n" && mount --bind "${py[$n]}" "/mnt/keep/py$n"
 done
-for d in /home /tmp /root /run/user /var/tmp /dev/shm /media /srv; do
+for d in /home /tmp /root /run /var/tmp /var/crash /dev/shm /media /srv; do
   if [ -d "$d" ]; then mount -t tmpfs -o size=16m,mode=1777 none "$d"; fi
 done
-mkdir -p /mnt/keep/scratch/tmp && mount --bind /mnt/keep/scratch/tmp /tmp
-mkdir -p "$S" && mount --bind /mnt/keep/scratch "$S"  # (a scratch under /tmp lands inside its own tmp/: harmless)
+K=/mnt/keep/scratch
+mkdir -p "$K/tmp" && mount --bind "$K/tmp" /tmp
+mkdir -p "$S" && ro "$K" "$S"  # (a scratch under /tmp lands inside its own tmp/: harmless)
+for d in new old tmp home out; do
+  if [ -d "$K/$d" ] && [ ! -L "$K/$d" ]; then mount --bind "$K/$d" "$S/$d"; fi
+done
 for i in $(seq 1 $n); do mkdir -p "${py[$i]}" && ro "/mnt/keep/py$i" "${py[$i]}"; done
-for t in "$S"/*/; do
-  if [ -d "$t.venv" ]; then ro "$t.venv" "$t.venv"; fi
-  if [ -d "$t.git" ]; then ro "$t.git" "$t.git"; fi
+for t in "$S/new" "$S/old"; do
+  if [ -d "$t/.venv" ]; then ro "$t/.venv" "$t/.venv"; fi
+  if [ -e "$t/.git" ]; then ro "$t/.git" "$t/.git"; fi
 done
 for k in /mnt/keep/*; do umount -l "$k"; done
-mkdir -p "$S/home"
 cd "$PWD_OUTSIDE"
 export HOME="$S/home" TMPDIR=/tmp PYTHONDONTWRITEBYTECODE=1 UV_OFFLINE=1 UV_NO_SYNC=1
-exec "$@"
+exec setpriv --no-new-privs --inh-caps=-all --ambient-caps=-all --bounding-set=-all -- "$@"
 EOF
 
 # A fresh environment: nothing of the caller's but these.
-exec env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 TERM=dumb REVIEW_SCRATCH="$S" PWD_OUTSIDE="$PWD" "$MEMCAP" "${REVIEW_COMMAND_MB:-3000}" timeout -k 30 "${REVIEW_COMMAND_S:-300}" \
+exec env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 TERM=dumb REVIEW_SCRATCH="$S" PWD_OUTSIDE="$PWD" "$MEMCAP" \
+  "${REVIEW_COMMAND_MB:-3000}" timeout -k 30 "${REVIEW_COMMAND_S:-300}" \
   unshare --user --map-root-user --mount --net --pid --fork --mount-proc -- bash -c "$INSIDE" review_sandbox "$@"

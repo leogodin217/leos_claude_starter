@@ -649,7 +649,10 @@ class Night:
         # The correctness review of the day's merges (review.py), after the heavy checks are recorded: it
         # never delays them past their window or fails the night.
         if self.n.review and self.n.review.on and not self.only:
-            rec["review"] = review.run_night(self.cfg, rec, night_dir, say=self.say)
+            try:
+                rec["review"] = review.run_night(self.cfg, rec, night_dir, say=self.say)
+            except Exception as exc:
+                rec["review"] = [{"status": "failed", "error": f"{type(exc).__name__}: {exc}"}]
             rec["untriaged"] = len(signals.untriaged(self.store))
             self._write(rec)
         self._prune()
