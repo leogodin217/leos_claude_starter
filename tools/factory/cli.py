@@ -276,7 +276,7 @@ def _watch(cfg, args, short, deadline, view) -> int:
     before = view()
     seen_answers = {a["id"] for a in state.inbox(cfg, plan=short)}
     problems_before = set(state.check(cfg))
-    while time.time() < deadline:
+    while True:  # one look after the first pause, however short the timeout
         time.sleep(args.interval)
         now_view = view()
         changes = []
@@ -300,6 +300,8 @@ def _watch(cfg, args, short, deadline, view) -> int:
                 print(f"next: factory wake --plan {plan}")
             return 0
         before = now_view
+        if time.time() >= deadline:
+            break
     print(f"no change in {args.timeout:g} min")
     return 0
 

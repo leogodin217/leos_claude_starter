@@ -318,7 +318,7 @@ QUALITY RULES (mandatory):
 - Remove stale comments (sprint changelog comments, "# Future:", scaffolding markers)
 - No code duplication — if you copy-paste and modify, extract a shared function instead
 - Place tests in the module directory matching the code under test (e.g., tests/journeys/ for journey code). Never create sprint-named test files or a tests/sprints/ directory.
-- If the repo's CLAUDE.md names a development-loop test target, develop behaviour changes against it. If it names a tool that shows a check can fail (mutants), run it for every check you add or change. Do not run a target CLAUDE.md reserves for the end of a sprint or for a merge gate.
+- If the repo's CLAUDE.md names a development-loop test target, develop behaviour changes against it. Do not run a target CLAUDE.md reserves for the end of a sprint or for a merge gate.
 
 CODE NAVIGATION (mandatory — cclsp-first for any named symbol; never Grep/Read whole files for one. Backend: basedpyright; all tools work):
 - find_definition / find_references: where defined / all usages

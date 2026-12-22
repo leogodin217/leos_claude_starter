@@ -146,7 +146,7 @@ class PluginTests(PluginProject):
         self.assertEqual({k: line[k] for k in pytest_runs.COUNTS},
                          {"collected": 4, "passed": 2, "failed": 0, "errors": 0, "skipped": 1, "xfailed": 0,
                           "xpassed": 0, "deselected": 1})
-        self.assertEqual((line["exit"], line["killed"], line["workers"], line["mutant"]), (0, False, None, None))
+        self.assertEqual((line["exit"], line["killed"], line["workers"]), (0, False, None))
         self.assertEqual((line["failures"], line["ends"]), ({"assertion": 0, "error": 0}, {}))
         self.assertGreater(line["wall_s"], 0.25)
         self.assertEqual(line["slowest"][0][0], "tests/test_ok.py::test_slow")
@@ -248,31 +248,6 @@ class GatedTests(PluginProject):
         self.assertEqual((r.returncode, self.line()["pytest"]), (0, []))
 
 
-class MutantTests(PluginProject):
-    def mutant(self, *args, expect="killed") -> dict:
-        self.pytest(*args, FACTORY_MUTANT="m", FACTORY_MUTANT_EXPECT=expect)
-        return self.line()["mutant"]
-
-    def test_an_assertion_kills(self):
-        self.assertEqual(self.mutant("tests/test_bad.py", "-k", "assert or fail"),
-                         {"name": "m", "expect": "killed", "outcome": "killed", "as_expected": True})
-
-    def test_a_passing_run_survives(self):
-        self.assertEqual(self.mutant("tests/test_ok.py", expect="survives"),
-                         {"name": "m", "expect": "survives", "outcome": "survived", "as_expected": True})
-
-    def test_an_error_without_an_assertion_is_a_crash(self):
-        self.assertEqual(self.mutant("tests/test_bad.py", "-k", "type or setup")["outcome"], "crashed")
-
-    def test_a_run_killed_outright_is_a_crash(self):
-        self.assertEqual(self.mutant("tests/test_kill.py")["outcome"], "crashed")
-
-    def test_no_expectation_records_none(self):
-        self.pytest("tests/test_ok.py", FACTORY_MUTANT="m")
-        self.assertEqual(self.line()["mutant"],
-                         {"name": "m", "expect": None, "outcome": "survived", "as_expected": None})
-
-
 class FailOpenTests(PluginProject):
     extra_toml = """
         [timing]
@@ -293,20 +268,20 @@ class FailOpenTests(PluginProject):
 # ---------------------------------------------------------------- the views
 
 
-def _pytest_line(start, end, branch="b", repo="r", slowest=(), mutant=None):
+def _pytest_line(start, end, branch="b", repo="r", slowest=()):
     return {"kind": "pytest", "repo": repo, "branch": branch, "start": start, "end": end,
-            "slowest": [list(s) for s in slowest], "mutant": mutant}
+            "slowest": [list(s) for s in slowest]}
 
 
 def _gate_line(start, end, branch="b", repo="r", sessions=()):
     return {"kind": "run", "source": "gate", "repo": repo, "branch": branch, "start": start, "end": end,
-            "pytest": [{"start": a, "end": b, "slowest": [], "mutant": None} for a, b in sessions]}
+            "pytest": [{"start": a, "end": b, "slowest": []} for a, b in sessions]}
 
 
 class ViewTests(unittest.TestCase):
     LINES = [
         _pytest_line(100, 110), _pytest_line(105, 115),  # overlapping: 15 s, not 20
-        _pytest_line(200, 230, mutant={"name": "m"}),
+        {**_pytest_line(200, 230), "dropped": {"name": "m"}},  # a field the kit no longer writes: still read
         _gate_line(300, 340, sessions=[(301, 339)]),  # gated 40 s, of which 38 in pytest
         _gate_line(320, 350),  # overlaps the first gate run: gated 50 s in all
         _pytest_line(100, 200, branch="other"),
@@ -316,7 +291,7 @@ class ViewTests(unittest.TestCase):
     def test_branch_time_counts_overlaps_once_and_gated_sessions_as_pytest(self):
         rows = {r["branch"]: r for r in pytest_runs.branch_rows(self.LINES)}
         b = rows["b"]
-        self.assertEqual((b["sessions"], b["pytest_s"], b["mutants"], b["mutant_s"]), (4, 15 + 30 + 38, 1, 30))
+        self.assertEqual((b["sessions"], b["pytest_s"]), (4, 15 + 30 + 38))
         self.assertEqual((b["gated_runs"], b["gated_s"], b["either_s"]), (2, 50, 15 + 30 + 50))
         self.assertEqual((b["first"], b["last"]), (100, 350))
         self.assertEqual(rows["other"]["pytest_s"], 100)

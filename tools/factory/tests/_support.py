@@ -23,8 +23,7 @@ from factory import config, state, timing  # noqa: E402
 GATE_SRC = TOOLS / "factory" / "gate"
 
 SESSION_VARS = ("FACTORY_ROLE", "FACTORY_SESSION", "FACTORY_GATE_HELD", "FACTORY_GATE_RUN", "FACTORY_TIMING_ID",
-                "GATE_SERIES", "FACTORY_MUTANT", "FACTORY_MUTANT_EXPECT", "PYTEST_PLUGINS",
-                "PYTEST_XDIST_AUTO_NUM_WORKERS", "TMUX", "TMUX_PANE")
+                "GATE_SERIES", "PYTEST_PLUGINS", "PYTEST_XDIST_AUTO_NUM_WORKERS", "TMUX", "TMUX_PANE")
 """What the session or gate that runs the kit suite sets for itself; no test may see it."""
 
 

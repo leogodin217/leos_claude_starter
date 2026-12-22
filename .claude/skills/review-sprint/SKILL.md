@@ -225,13 +225,17 @@ fixture's known state.
 
 **The repo's own test standard.** If the repo's `CLAUDE.md` points at an
 assertion standard or at a registry of mechanisms and the tests that decide
-them, read new and changed tests against it as well. If the repo has a
-committed tool that shows a check can fail (mutants), a phase that adds or
-changes a check is reviewed with it: each mutant killed or surviving as its
-entry says.
+them, read new and changed tests against it as well.
+
+**Deciding tests.** For each check the sprint adds or changes, read the test
+that decides it and name, in the review, the wrong result it would catch:
+the broken behaviour or output under which that test fails.
 
 **Flag:** A new or changed mechanism with no registry entry, in a repo that
 keeps such a registry.
+
+**Flag:** A new or changed check whose deciding test catches no wrong result
+you can name, or that has no deciding test.
 
 **Flag:** Any test group of ≥3 with identical bodies modulo literals.
 

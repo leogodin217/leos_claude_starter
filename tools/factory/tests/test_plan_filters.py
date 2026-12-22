@@ -141,14 +141,14 @@ class WatchTests(TwoPlans):
             self.add_tmux(f"claude-{n}", self.root)
 
     def watch(self, change, *argv):
-        """Run watch; `change` runs at its first pause."""
+        """Run watch; `change` runs at its first pause (the watch's own sleep only, as in test_wake)."""
         done = []
 
         def pause(_):
             if not done:
                 done.append(change())
 
-        with mock.patch.object(cli.time, "sleep", pause):
+        with mock.patch.object(cli, "time", mock.Mock(wraps=time, sleep=pause)):
             return self.factory("watch", "--interval", "0", "--timeout", "0.005", *argv)
 
     def gone(self, name):
