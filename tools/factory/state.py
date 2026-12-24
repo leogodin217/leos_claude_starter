@@ -709,17 +709,41 @@ def asks_trust(screen: str) -> bool:
 _BUSY = re.compile(r"\b(agents?|tests?|gate|make|checks?|suite|runs?|build)\b", re.I)
 
 
+def _ends_with_message(screen: str, words: str) -> bool:
+    """The last thing in the conversation on this screen is a message of Claude Code's own that says `words`: behind its
+    mark, first or after a " · ", as in "∷ Please run /login · API Error: 401 …" or "  ⎿  Not logged in · Please run
+    /login" (2.1.358). While a session works its spinner line stands last, and a prompt or a message comes after."""
+    lines = screen.splitlines()
+    box = [i for i, line in enumerate(lines) if line.startswith("─" * 10)][-2:]  # around the input box
+    talk = lines[:box[0]] if len(box) == 2 else lines
+    last = max((i for i, line in enumerate(talk) if line[:1].strip()), default=0)  # what belongs to it is indented
+    own = re.compile(r"(?:[^\w\s❯]|  ⎿)\s+(?:.* · )?" + re.escape(words))
+    return any(own.match(line) for line in talk[last:])
+
+
 def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: float,
              shells: list[tuple[str, float]] | None = None,
              status: dict | None = None, status_mtime: float | None = None) -> tuple[str, str]:
-    """Classify a session: ok states first, then the ones control must look at.
+    """Classify a session: what its heartbeat, its processes and its status say, then its screen.
 
-    A session whose turn has ended can still be busy: a Bash call running in the background
-    (seen as a child shell of its process), or a background agent (only its status says so).
-    """
-    for pat in cfg.screen_patterns:
-        if pat and pat in screen:
-            return "blocked", f"screen shows {pat!r}"
+    The words of `screen_patterns` count when Claude Code itself says them at the end of a turn that never ended properly,
+    and otherwise only when the session gives no sign of life: it may just be reading or writing them."""
+    live, detail = _liveness(cfg, beat, in_tmux, screen, now, shells, status, status_mtime)
+    shown = next((p for p in cfg.screen_patterns if p and p in screen), None)
+    if shown is None:
+        return live, detail
+    if live in ("stale", "no heartbeat"):
+        return "blocked", f"screen shows {shown!r}; {detail}"
+    turn_ended = beat is not None and beat.get("turn_started", now) is None
+    if live not in ("ended", "dead", "not running", "needs input") and not turn_ended and _ends_with_message(screen, shown):
+        return "blocked", f"screen shows {shown!r}"
+    return live, detail
+
+
+def _liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: float,
+              shells: list[tuple[str, float]] | None, status: dict | None, status_mtime: float | None) -> tuple[str, str]:
+    """A session whose turn has ended can still be busy: a Bash call running in the background (seen as a child shell of
+    its process), or a background agent (only its status says so)."""
     # asked before the first hook runs: what a heartbeat says is then of an earlier session of the name
     if in_tmux and asks_trust(screen) and (beat is None or beat.get("state") == "ended" or not
                                            pid_alive(beat.get("pid"), beat.get("pid_started"))):

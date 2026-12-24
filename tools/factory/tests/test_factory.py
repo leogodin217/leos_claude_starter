@@ -231,7 +231,44 @@ class BeatTests(Tmp):
         self.assertEqual(self.classify(tool, 1000 + 31 * 60), "long tool")
         self.assertEqual(self.classify({**base, "state": "needs-input"}, 1000), "needs input")
         self.assertEqual(self.classify({**base, "state": "ended"}, 1000), "ended")
-        self.assertEqual(self.classify({**base, "state": "idle"}, 1000, screen="x Please run /login x"), "blocked")
+
+    BOX = "─" * 80 + "\n❯ Once fixed, send a message\n" + "─" * 80 + "\n  ⏵⏵ auto mode on (shift+tab to cycle)\n"
+
+    def test_claude_codes_own_login_message_blocks_at_once(self):
+        base = {"pid": os.getpid(), "pid_started": None, "at": 1000}
+        # as Claude Code 2.1.358 draws them, tried with a refused token and without any
+        for said in ("∷ Please run /login · API Error: 401 OAuth token has\n  expired\n\n",
+                     "  ⎿  Not logged in · Please run /login\n\n" + " " * 52 + "Not logged in · run /login\n",
+                     "∷ Login reached its time limit · Please run /login\n"):
+            screen = "❯ write the words Please run /login\n\n" + said + self.BOX
+            with self.subTest(said):
+                self.assertEqual(self.classify({**base, "state": "working", "turn_started": 990}, 1001, screen=screen), "blocked")
+                self.assertEqual(self.classify({**base, "state": "idle", "turn_started": 990}, 1090, screen=screen), "blocked",
+                                 "a minute later Claude Code tells that it waits for input")
+                self.assertEqual(self.classify({**base, "state": "working"}, 1001, screen=screen), "blocked",
+                                 "a heartbeat from before turns were recorded")
+                self.assertEqual(self.classify({**base, "state": "ended"}, 1001, screen=screen), "ended")
+                self.assertEqual(self.classify({**base, "state": "idle", "turn_started": None}, 1090, screen=screen), "idle",
+                                 "its turn ended as it should: the words are its own")
+        fixed = "∷ Please run /login · API Error: 401\n\n❯ /login\n  ⎿  Login successful\n\n"
+        self.assertEqual(self.classify({**base, "state": "idle", "turn_started": 990}, 1090, screen=fixed + self.BOX), "idle")
+
+    def test_a_session_that_only_reads_or_writes_the_words_is_not_blocked(self):
+        base = {"pid": os.getpid(), "pid_started": None, "at": 1000, "turn_started": 990}
+        spinner = "✻ Moonwalking… (46s · ↓ 3.5k tokens)\n\n"
+        for screen in ("❯ look for Please run /login\n\n" + spinner,
+                       "● Bash(cat screen.txt)\n  ⎿  Please run /login\n\n" + spinner,
+                       "● Bash(cat screen.txt)\n  ⎿  a\n     ∷ Please run /login · API Error: 401\n\n" + spinner,
+                       "● Please run /login is what it looks for.\n\n" + spinner,
+                       "● The pattern was\n  Please run /login, anywhere.\n\n"):
+            with self.subTest(screen):
+                working = {**base, "state": "working"}
+                self.assertEqual(self.classify(working, 1001, screen=screen + self.BOX), "working")
+                self.assertEqual(self.classify({**base, "state": "in-tool", "tool_started": 1000}, 1001,
+                                               screen=screen + self.BOX), "in tool")
+                self.assertEqual(state.liveness(self.cfg, working, True, screen + self.BOX, 1000 + 11 * 60),
+                                 ("blocked", "screen shows 'Please run /login'; no event for 11 min"))
+        self.assertEqual(self.classify(None, 1000, screen="Please run /login"), "blocked", "nothing says that it lives")
 
     def test_dead_process(self):
         p = subprocess.Popen([sys.executable, "-c", "pass"]); p.wait()

@@ -15,7 +15,7 @@ Background and evidence: the vault research note *the control session as an acci
 | Worker | A session with a role, a brief, a workspace, a status file and a heartbeat | identity from `$FACTORY_SESSION` or the tmux name `claude-<name>` |
 | Status | What the worker says it is doing: `<name>.md` of `key: value` lines | read from `status_dirs` |
 | Heartbeat | What the hooks see, whether or not the model remembers to write; with the pid and start time of the Claude process the latest event came from, so a session resumed in a new process is not shown dead; and when its turn began | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
-| Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests | `state.liveness` |
+| Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests. *Blocked*: `screen_patterns` (below) | `state.liveness` |
 | Ask → decision | A question for the owner, its answer, and the ruling recorded for it (§ Questions for the owner) | `factory ask`, or a worker's `ask:` line; `<state_dir>/asks/`, `answers/`, `rulings/`; `questions.py` says what one holds |
 | Entry | One plain-word note when something lands, breaks or is promised, written by control straight after reading the report | `entries.py`, `factory entry`; `<state_dir>/entries/` |
 | Statement | What work on data says beforehand will change, in a form a script can hold against the result: the `data` field of a promise entry | `statements.py`; `factory entry check` |
@@ -59,7 +59,8 @@ memory caps. Those stay in the project's control folder until a second project n
    [liveness]
    stale_minutes = 15        # working, but no event for this long
    tool_budget_minutes = 45  # one tool call running longer than this
-   screen_patterns = ["Please run /login"]
+   screen_patterns = ["Please run /login"]   # blocked: Claude Code itself says this at the end of its conversation, or
+                             # it stands anywhere on the screen of a session that is stale or sends no heartbeat
 
    [[guard.rules]]
    pattern = '\bgit\s+push\b'
