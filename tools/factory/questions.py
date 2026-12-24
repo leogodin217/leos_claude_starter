@@ -80,7 +80,8 @@ def problems(q, own_words: Iterable[str] = ()) -> list[str]:
     elif _is_text(q.get("recommended")) and not _ID.fullmatch(q["recommended"]):
         bad.append("recommended: without options it is the id of the accepted answer, such as yes; the answer itself"
                    " goes in say")
-    return bad + words.faults({k: v for k, v in q.items() if k in FIELDS}, own_words)
+    texts = {k: v for k, v in q.items() if k in FIELDS}
+    return bad + words.faults(texts, own_words) + words.clock_faults(texts)
 
 
 def _is_road(value, ends: tuple[str, ...]) -> bool:
@@ -115,11 +116,14 @@ def _option_problems(q: dict) -> list[str]:
     best = next((o.get("label") for o in options if o.get("id") == q.get("recommended")), None)
     if q.get("weight") == "small" and _is_text(best) and _is_text(q.get("say")) and q["say"] != best:
         bad.append(f"say: accepting it stores the recommended option's label, {best!r}: give both the same words")
-    if _is_text(q.get("letter")):
-        named = _CHOICE.findall(q["letter"])
-        bad += [f"letter: does not offer option {i}" for i in ids if i not in named]
-        bad += [f"letter: offers {i!r}, which is no option" for i in named if i not in ids]
-    return bad
+    return bad + (letter_faults(q["letter"], ids) if _is_text(q.get("letter")) else [])
+
+
+def letter_faults(letter: str, ids: list[str]) -> list[str]:
+    """`letter` holds each option as `{id|words}`, and nothing else in that form."""
+    named = _CHOICE.findall(letter)
+    return ([f"letter: does not offer option {i}" for i in ids if i not in named]
+            + [f"letter: offers {i!r}, which is no option" for i in named if i not in ids])
 
 
 # ---------------------------------------------------------------- one question, as everything reads it

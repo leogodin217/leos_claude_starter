@@ -34,7 +34,6 @@ SOURCES = {
 }
 SOURCE_FORMS = ("pr:<repo>#<n>, landing:<session>, ruling:<YYYY-MM-DD HH:MM>, finding:<slug>, report:<session> or "
                 "file:<path>")
-CLOCK = re.compile(r"\b(?:this (?:morning|afternoon|evening)|last night|tonight|yesterday|tomorrow)\b", re.I)
 
 
 class EntryError(Exception):
@@ -211,8 +210,7 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | 
     texts = {k: v for k, v in e.items() if k in FIELDS[kind]}
     bad += [f"{k} is still '...'" for k, v in texts.items() if v == "..."]
     bad += words.faults(texts, cfg.brief_words)
-    bad += [f"{label} says {m.group()!r}: name the day, it is read on another one"
-            for label, text in words.shown(texts) if (m := CLOCK.search(text))]
+    bad += words.clock_faults(texts)
     if "ask" in e:
         bad += briefs.text_faults(e, "ask")
     elif e.get("state") == "needs_you":
@@ -432,27 +430,43 @@ def _is(cfg: Config, source: str, landing: records.Record) -> bool:
 def settle(cfg: Config, landing: records.Record, pr: str, merged_at: float) -> list[str]:
     """The landing happened: `pr` takes the place of `landing:<session>`, waiting changes are applied, and what no
     longer waits is true as of the merge. The ids of the entries that named it."""
+    with _lock(cfg):
+        named = naming(cfg, landing)
+        for e in named:
+            _settle_one(cfg, e, landing, pr, merged_at)
+            _save(cfg, e)
+        state.write_json(cfg.entries_dir / LANDED, {**_landed(cfg), _work(landing): {"pr": pr, "at": time.time()}})
+    return [e["id"] for e in named]
+
+
+def _settle_one(cfg: Config, e: dict, landing: records.Record, pr: str, merged_at: float) -> None:
     at = _iso(merged_at)
 
     def swap(sources: list[str]) -> list[str]:
         return list(dict.fromkeys(pr if _is(cfg, s, landing) else s for s in sources))
 
-    with _lock(cfg):
-        named = naming(cfg, landing)
-        for e in named:
-            waiting = e.get("on_landing")
-            if waiting:
-                waiting["sources"] = swap(waiting["sources"])
-                if not _landings(waiting["sources"]):
-                    del e["on_landing"]
-                    _apply(e, {**waiting, "sources": _after(e, waiting)["sources"]}, at)
-            if _landings(e["sources"]):
-                e["sources"] = swap(e["sources"])
-                if not _landings(e["sources"]):
-                    e["at"] = at
-            _save(cfg, e)
-        state.write_json(cfg.entries_dir / LANDED, {**_landed(cfg), _work(landing): {"pr": pr, "at": time.time()}})
-    return [e["id"] for e in named]
+    waiting = e.get("on_landing")
+    if waiting:
+        waiting["sources"] = swap(waiting["sources"])
+        if not _landings(waiting["sources"]):
+            del e["on_landing"]
+            _apply(e, {**waiting, "sources": _after(e, waiting)["sources"]}, at)
+    if _landings(e["sources"]):
+        e["sources"] = swap(e["sources"])
+        if not _landings(e["sources"]):
+            e["at"] = at
+
+
+def _as_landed(cfg: Config, found: list[dict], merged: dict[str, dict]) -> None:
+    """Give the entries of a landing that is on main but not in its entries yet (`land` is between two steps, or runs after a
+    merge by hand) the form they will get: their date will be the merge's, so a later brief would not look at them. `merged`:
+    briefs.landings. A merge from before the session started was other work on a branch of the same name."""
+    names = {s[len(LANDING):] for e in found for s in e["sources"] + e.get("on_landing", {}).get("sources", []) if s.startswith(LANDING)}
+    for landing in filter(None, (records.load(cfg, n) for n in sorted(names))):
+        for pr, m in merged.items():
+            if pr.split("#")[0] == landing.repo and m["branch"] == landing.branch and m["at"] >= landing.started:
+                for e in found:
+                    _settle_one(cfg, e, landing, f"pr:{pr}", m["at"])
 
 
 LANDED = ".landed"
@@ -515,16 +529,22 @@ def is_open(e: dict) -> bool:
 
 
 def select(cfg: Config, since: datetime | None = None, open_too: bool = False, kind: str | None = None,
-           plan: str | None = None) -> dict[str, list[dict]]:
+           plan: str | None = None, until: datetime | None = None, merged: dict[str, dict] | None = None) -> dict[str, list[dict]]:
     """`entries`, newest first, and apart from them `waiting`: those whose landing has not happened. `since` keeps what
-    became true or changed from then on; `open_too` keeps, or adds to that, what is open whatever its age."""
-    found = [{**e, "open": is_open(e), **({"stated": stated(e)} if "data" in e else {})} for e in load_all(cfg)
+    became true or changed from then on; `open_too` keeps, or adds to that, what is open whatever its age. `until` leaves
+    out what was settled after it. `merged`: see `_as_landed`."""
+    stored = load_all(cfg)
+    if merged:
+        _as_landed(cfg, stored, merged)
+    found = [{**e, "open": is_open(e), **({"stated": stated(e)} if "data" in e else {})} for e in stored
              if (kind is None or e["kind"] == kind) and (plan is None or e["plan"] == plan)]
     asked = state.registered(cfg)
     for e in found:  # a replaced question's entry follows; its file keeps the id it was written with
         if "ask" in e and (now := questions.current(asked, e["ask"])) != e["ask"]:
             e.update(ask=now, ask_was=e["ask"])
     found.sort(key=lambda e: (briefs.when(e["at"]), e["id"]), reverse=True)
+    if until is not None:
+        found = [e for e in found if e["open"] or briefs.when(e["at"]) <= until]
     keep = lambda e: (since is None and not open_too) or (since is not None and briefs.when(e["at"]) >= since) \
         or (open_too and e["open"])
     return {"entries": [e for e in found if not _landings(e["sources"]) and keep(e)],

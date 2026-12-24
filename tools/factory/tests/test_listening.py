@@ -171,7 +171,8 @@ class ProcessTests(Answers):
         old = self.start_control("s-old")
         self.until(lambda: self.view()["listening"])
         new = self.start_control("s-new")
-        self.assertEqual(old.listener_ends(within=5)["code"], 0, "the older one's listener ends")
+        # Taken over before its first look saw that it held the plan, it waits out the time it gives the heartbeat (BEAT_S).
+        self.assertEqual(old.listener_ends(within=listening.BEAT_S + 10)["code"], 0, "the older one's listener ends")
         old.happens("UserPromptSubmit", prompt="are you there?")
         self.answer()
         self.assertEqual(new.listener_ends()["code"], 2)

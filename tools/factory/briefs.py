@@ -7,8 +7,10 @@ same functions, so an entry that was accepted fits a brief.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -89,10 +91,15 @@ def promise_faults(x: dict) -> list[str]:
 
 def _decision_faults(d: dict) -> list[str]:
     bad = text_faults(d, "id", "question", "recommended", "because") + _choice(d, "weight", ("large", "small"))
-    if d.get("weight") != "large":
-        return bad + text_faults(d, "say")
-    bad += text_faults(d, "why_now", "waiting_costs", "discuss")
     options, evidence = d.get("options"), d.get("evidence")
+    if d.get("weight") != "large":
+        bad += text_faults(d, "say")
+        if options and not (isinstance(options, list) and all(isinstance(o, dict) and not text_faults(o, "id", "label") for o in options)):
+            bad.append("options is not a list of {id, label, result}")
+        if evidence and not (isinstance(evidence, list) and all(isinstance(e, str) for e in evidence)):
+            bad.append("evidence is not a list of facts")
+        return bad
+    bad += text_faults(d, "why_now", "waiting_costs", "discuss")
     if not isinstance(options, list) or not options or not all(isinstance(o, dict) for o in options):
         return bad + ["no options"]
     bad += [f"an option has {f}" for o in options for f in text_faults(o, "id", "label", "result")]
@@ -109,12 +116,14 @@ FAULTS = {
     "working_now": lambda x: text_faults(x, "session", "what"),
 }
 NAMES = {"decisions": "decision", "problems": "problem", "promises": "promise"}
+TELLS = {"problems": "problem", "done": "done", "also_landed": "done", "promises": "promise"}
+"""Which kind of entry each part tells (its `entry`)."""
 
 
 # ---------------------------------------------------------------- the whole brief
 
 
-def _shape(b) -> list[str]:
+def shape(b) -> list[str]:
     """What must hold before anything else can be read."""
     if not isinstance(b, dict):
         return ["a brief is a JSON object"]
@@ -130,19 +139,25 @@ def _shape(b) -> list[str]:
     for part in PARTS:
         if not isinstance(b.get(part), list) or not all(isinstance(x, dict) for x in b[part]):
             bad.append(f"{part} is not a list of entries")
+    missing = b.get("missing", [])
+    if not isinstance(missing, list) or not all(isinstance(m, str) and m.strip() for m in missing):
+        bad.append("missing is not a list of sentences")
     return bad + words.halves(b)
 
 
-def landings(cfg: Config, b: dict) -> tuple[set[str], list[str]]:
-    """What landed in the brief's period, `<repo>#<n>` for each merge on each told repo's main, and what went wrong."""
-    found, bad = set(), []
+def landings(cfg: Config, b: dict) -> tuple[dict[str, dict], list[str]]:
+    """What landed in the brief's period, `<repo>#<n>` for each merge on each told repo's main with its title, time and
+    branch, and what went wrong."""
+    found, bad = {}, []
     for r in cfg.told_repos():
-        log = records.git(r.path, "log", f"origin/{r.main}", "--first-parent", "--merges", "--format=%s",
+        log = records.git(r.path, "log", f"origin/{r.main}", "--first-parent", "--merges", "--format=%ct %s%n%b%x00",
                           f"--since={when(b['covers']['from']).isoformat()}",
                           f"--until={when(b['covers']['to']).isoformat()}")
         if log.returncode:
             bad.append(f"{r.name}: cannot read what landed in {r.path}: {log.stderr.strip()[:200]}")
-        found |= {f"{r.name}#{n}" for n in re.findall(r"^Merge pull request #(\d+)", log.stdout, re.M)}
+        for one in log.stdout.split("\0"):
+            if m := re.match(r"(\d+) Merge pull request #(\d+)(?: from [^/\s]+/(\S+))?[^\n]*\n(.*)", one.strip() + "\n", re.S):
+                found[f"{r.name}#{m[2]}"] = {"title": m[4].strip().split("\n")[0], "at": float(m[1]), "branch": m[3]}
     return found, bad
 
 
@@ -152,19 +167,22 @@ def _told(parts) -> set[str]:
 
 def faults(cfg: Config, b) -> list[str]:
     """Every fault of a brief that shows without asking what landed."""
-    bad = _shape(b)
+    bad = shape(b)
     if bad:
         return bad
+    asks, copied = state.registered(cfg), set()
     for part in PARTS:
         for x in b[part]:
-            name = f"{NAMES.get(part, part)} {x.get('id') or str(x.get('what', ''))[:30]}"
-            found = FAULTS[part](x) + words.faults(x, cfg.brief_words)
+            name = named(part, x)
+            own = _record_texts(cfg, asks, x)
+            copied |= own
+            found = FAULTS[part](x) + words.faults(x, cfg.brief_words, own)
             sources = x.get("sources")
             if part in SOURCED and not (isinstance(sources, list) and sources
                                         and all(isinstance(s, str) for s in sources)):
                 found.append("no source")
             bad += [f"{name}: {f}" for f in found]
-    bad += [f"headline: {f}" for f in words.faults(b["headline"], cfg.brief_words)]
+    bad += [f"{k}: {f}" for k in ("headline", "missing") for f in words.faults(b.get(k), cfg.brief_words)]
     asked = [d.get("id") for d in b["decisions"]]
     if len({str(i) for i in asked}) != len(asked):
         bad.append("two decisions share an id")
@@ -172,9 +190,35 @@ def faults(cfg: Config, b) -> list[str]:
             if p.get("state") == "needs_you" and p.get("decision") not in asked]
     known = {r.name for r in cfg.told_repos()}
     bad += [f"source pr:{x}: no repo of that name in the configuration" for x in sorted(_told(b))
-            if x.split("#")[0] not in known]
+            if x.split("#")[0] not in known and f"pr:{x}" not in copied]
     waiting = set(re.findall(r'"(landing:[^"]*)"', json.dumps(b)))
     return bad + [f"source {x}: it has not landed" for x in sorted(waiting)]
+
+
+def named(part: str, x: dict) -> str:
+    """An item of a brief, for a fault."""
+    return f"{NAMES.get(part, part)} {x.get('id') or str(x.get('what', ''))[:30]}"
+
+
+def _record_texts(cfg: Config, asks: dict[str, dict], x: dict) -> set[str]:
+    """The texts of the question or entries an item names: they were judged when they were written, and what is copied from
+    them stays right when a word or a repo leaves the configuration later."""
+    ask = x.get("ask")
+    found = [asks.get(ask) if isinstance(ask, str) else None, *(_entry(cfg, i) for i in told_entries(x))]
+    return set(_texts([r for r in found if r]))
+
+
+def _texts(x) -> list[str]:
+    return [x] if isinstance(x, str) else [t for v in (x.values() if isinstance(x, dict) else x if isinstance(x, list) else [])
+                                           for t in _texts(v)]
+
+
+def _entry(cfg: Config, ident) -> dict:
+    """A stored entry that was not withdrawn, or {}."""
+    if not isinstance(ident, str) or not re.fullmatch(r"[a-z0-9-]+", ident):
+        return {}
+    e = state.read_json(cfg.entries_dir / f"{ident}.json") or {}
+    return {} if e.get("withdrawn") else e
 
 
 def _ask_faults(d: dict, asked: dict[str, dict]) -> list[str]:
@@ -218,7 +262,7 @@ def warnings(cfg: Config, b: dict) -> list[str]:
 
 def _gap(cfg: Config, b: dict) -> list[str]:
     """The time between the end of what the briefs written before this one cover, and its start."""
-    before = [load(cfg, n)["covers"]["to"] for n in names(cfg) if n < _name(b)]
+    before = [load(cfg, n)["covers"]["to"] for n in names(cfg) if n < name_of(b)]
     end, start = max(before, key=when, default=None), b["covers"]["from"]
     if end is None or when(start) <= when(end):
         return []
@@ -226,16 +270,23 @@ def _gap(cfg: Config, b: dict) -> list[str]:
             f"(factory entry list --since {end})"]
 
 
-def _is_promise(cfg: Config, ident) -> bool:
-    if not isinstance(ident, str) or not re.fullmatch(r"[a-z0-9-]+", ident):
-        return False
-    e = state.read_json(cfg.entries_dir / f"{ident}.json") or {}
-    return e.get("kind") == "promise" and not e.get("withdrawn")
+def told_entries(x: dict) -> list:
+    """The ids of the entries this part of a brief tells: its `entry` is one, or a list when it tells several."""
+    named = x.get("entry", [])
+    return named if isinstance(named, list) else [named]
+
+
+def _entry_faults(cfg: Config, part: str, x: dict) -> list[str]:
+    if "entry" not in x:
+        return []
+    if part == "promises" and not isinstance(x["entry"], str):  # its state and rows are one entry's
+        return ["entry is not one entry's id"]
+    return [f"no {TELLS[part]} has the entry {i!r}" for i in told_entries(x) if _entry(cfg, i).get("kind") != TELLS[part]]
 
 
 def check(cfg: Config, b) -> tuple[list[str], int]:
     """Every fault of a brief, and how many landings its period had."""
-    if bad := _shape(b):
+    if bad := shape(b):
         return bad, 0
     bad = faults(cfg, b)
     asked = state.registered(cfg)
@@ -243,11 +294,12 @@ def check(cfg: Config, b) -> tuple[list[str], int]:
     # Everything that landed in the period is somewhere in the brief (rule 2).
     landed, unread = landings(cfg, b)
     # The entry it names is what lets go of the old copy (entries.kept_copies).
-    bad += [f"promise {p.get('id')}: no promise has the entry {p['entry']!r}" for p in b["promises"]
-            if "entry" in p and not _is_promise(cfg, p["entry"])]
-    bad += unread + [f"landed but not told: {x}" for x in sorted(landed - _told(b))]
-    # Finished work belongs to this period. A promise may be proven later than its work landed.
-    bad += [f"told but not landed in the period: {x}" for x in sorted(_told([b["done"], b["also_landed"]]) - landed)]
+    bad += [f"{named(part, x)}: {f}" for part in TELLS for x in b[part] for f in _entry_faults(cfg, part, x)]
+    bad += unread + [f"landed but not told: {x}" for x in sorted(set(landed) - _told(b))]
+    # Finished work belongs to this period, unless its entry was written or corrected after the one it landed in. A promise may
+    # be proven later than its work landed.
+    bad += [f"told but not landed in the period: {pr}" for pr in sorted(
+        {pr for x in b["done"] + b["also_landed"] for pr in _told(x) - _told([_entry(cfg, i) for i in told_entries(x)])} - set(landed))]
     return bad, len(landed)
 
 
@@ -256,6 +308,13 @@ def check(cfg: Config, b) -> tuple[list[str], int]:
 
 def _low(s: str) -> str:
     return s[0].lower() + s[1:]
+
+
+def _more(d: dict) -> str:
+    """What else a small decision has: nobody accepts an answer without seeing how large it is and what the others are."""
+    others = [o["label"] for o in d.get("options") or [] if o.get("id") != d["recommended"] and o.get("label")]
+    return ("".join(f" {e}" for e in d.get("evidence") or []) + (f" *Or: {'; '.join(others)}.*" if others else "")
+            + (f" *Recommended by {d['recommended_by']}.*" if d.get("recommended_by") else ""))
 
 
 def text(b: dict) -> str:
@@ -271,12 +330,12 @@ def text(b: dict) -> str:
     small = [d for d in b["decisions"] if d["weight"] == "small"]
     if small:
         out += ["**Small ones, each with an answer you can accept:**", ""]
-        out += [f"- {d['question']} *{d['say']}* {d['because']}" for d in small] + [""]
+        out += [f"- {d['question']} *{d['say']}* {d['because']}{_more(d)}" for d in small] + [""]
     out += ["## What went wrong", ""]
     for st, head in PROBLEM_STATES.items():
         out += [f"- **{head}.** {p['what']} *Cost:* {p['cost']} *Again?* {p['again']}"
                 for p in b["problems"] if p["state"] == st]
-    out += ["", "## What got done", ""] + [f"- **{x['title']}.** {x['detail']}" for x in b["done"]]
+    out += ["", "## What got done", ""] + [f"- **{x['title'].rstrip('.')}.** {x['detail']}" for x in b["done"]]
     if b["also_landed"]:
         out += [f"- Also: {'; '.join(_low(x['what']) for x in b['also_landed'])}."]
     out += ["", "## Did it do what it promised?", ""]
@@ -294,13 +353,15 @@ def text(b: dict) -> str:
     out += [f"{n}. {r['what']}{' (now)' if r['state'] == 'now' else ''}" for n, r in enumerate(b["road"], 1)]
     if b["working_now"]:
         out += ["", "Working now: " + "; ".join(f"{w['session']} ({_low(w['what'])})" for w in b["working_now"]) + "."]
+    if b.get("missing"):
+        out += ["", "## Not in the records", "", *(f"- {m}" for m in b["missing"])]
     return "\n".join(out) + "\n"
 
 
 # ---------------------------------------------------------------- stored
 
 
-def _name(b: dict) -> str:
+def name_of(b: dict) -> str:
     return f"{when(b['written_at']):%Y-%m-%dT%H%M}"
 
 
@@ -321,7 +382,7 @@ def load(cfg: Config, name: str) -> dict:
 
 def add(cfg: Config, b: dict) -> str:
     """Store a brief that passed its check; its name, the time it was written."""
-    name = _name(b)
+    name = name_of(b)
     if name in names(cfg):
         if load(cfg, name) != b:
             raise BriefError(f"brief {name} is there already, and it differs: a brief is not edited; write a new one")
@@ -330,6 +391,46 @@ def add(cfg: Config, b: dict) -> str:
     return name
 
 
-def summary(name: str, b: dict) -> dict:
-    return {"name": name, **{k: b[k] for k in ("written_at", "written_by", "covers", "headline")},
+def summary(cfg: Config, name: str, b: dict) -> dict:
+    return {"name": name, "read_at": read_at(cfg, name), **{k: b[k] for k in ("written_at", "written_by", "covers", "headline")},
             "counts": {k: len(b[k]) for k in ("decisions", "problems", "done", "promises")}}
+
+
+# ---------------------------------------------------------------- read
+
+
+def _reads(cfg: Config, name: str) -> list[dict]:
+    """Every click, oldest first: `{"at", "read"}`."""
+    return (state.read_json(cfg.reads_dir / f"{name}.json") or {}).get("clicks", [])
+
+
+def read_at(cfg: Config, name: str) -> str | None:
+    """When the owner said that they had read this brief; None when they have not, or took it back."""
+    last = next(iter(_reads(cfg, name)[-1:]), {})
+    return last["at"] if last.get("read") else None
+
+
+def mark(cfg: Config, name: str, read: bool) -> str | None:
+    """Record that the owner read a brief, or takes that back; when it was read. The same click again changes nothing."""
+    load(cfg, name)
+    cfg.reads_dir.mkdir(parents=True, exist_ok=True)
+    with open(cfg.reads_dir / ".lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        if bool(read_at(cfg, name)) != read:
+            now = datetime.fromtimestamp(time.time()).astimezone().isoformat(timespec="seconds")
+            state.write_json(cfg.reads_dir / f"{name}.json",
+                             {"brief": name, "clicks": [*_reads(cfg, name), {"at": now, "read": read}]})
+        return read_at(cfg, name)
+
+
+def unread_from(cfg: Config) -> datetime | None:
+    """The point up to which the owner has read everything: from the beginning of the first brief to the end of each read
+    one that reaches back to where the ones before it end. So what a brief left unread tells is told again, and so is what
+    happened between two briefs. None when no brief is stored."""
+    spans = sorted((when(b["covers"]["from"]), when(b["covers"]["to"]), read_at(cfg, n) is not None)
+                   for n in names(cfg) for b in [load(cfg, n)])
+    point = spans[0][0] if spans else None
+    for start, end, read in spans:
+        if read and start <= point:
+            point = max(point, end)
+    return point

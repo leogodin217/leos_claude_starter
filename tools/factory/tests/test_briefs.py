@@ -49,17 +49,6 @@ class Briefs(Kit):
         state.write_json(self.cfg.asks_dir / f"{ask}.json",
                          {"id": ask, **question, "session": "control-fin", "plan": "fin", "created": 1.0})
 
-    def merge(self, repo: str, number: int, at: str) -> None:
-        """A pull request merged on origin's main at a local time."""
-        main = self.repos[repo]
-        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": at, "GIT_AUTHOR_DATE": at}):
-            tree = self.git(main, "rev-parse", "HEAD^{tree}")
-            side = self.git(main, "commit-tree", tree, "-p", "HEAD", "-m", "work")
-            merge = self.git(main, "commit-tree", tree, "-p", "HEAD", "-p", side, "-m",
-                             f"Merge pull request #{number} from o/b")
-        self.git(main, "reset", "-q", "--hard", merge)
-        self.git(main, "push", "-q", "origin", "main")
-
     def brief(self, action: str, *argv: str, given=None) -> tuple[int, str]:
         with mock.patch("sys.stdin", io.StringIO(json.dumps(self.b if given is None else given))):
             return self.factory("brief", action, *argv)
@@ -80,6 +69,7 @@ class TextTests(Briefs):
     def test_a_part_with_nothing_in_it_leaves_no_empty_sentence(self):
         self.b.update(also_landed=[], working_now=[])
         self.b["promises"][2]["rows"] = []
+        self.b["done"][0]["title"] += "."  # and one that ends itself, no second full stop
         code, out = self.brief("show", "-")
         whole = (FIXTURES / "brief-bakery.md").read_text()
         for line, instead in (("- Also: the price list is sorted.\n", ""), ("\nWorking now: oven-b (the cold oven).\n", ""),
@@ -87,6 +77,16 @@ class TextTests(Briefs):
             self.assertEqual(whole.count(line), 1)
             whole = whole.replace(line, instead)
         self.assertEqual((code, out), (0, whole))
+
+    def test_a_small_decision_shows_its_size_the_other_answers_and_whose_advice_it_is(self):
+        small = next(d for d in self.b["decisions"] if d["weight"] == "small")
+        small.update(options=[{"id": small["recommended"], "label": small["say"], "result": "x"}, {"id": "no", "label": "Leave them", "result": "y"}],
+                     evidence=["There are 28 of them."], recommended_by="the reader")
+        self.assertIn(f"*{small['say']}* {small['because']} There are 28 of them. *Or: Leave them.* *Recommended by the reader.*\n",
+                      self.brief("show", "-")[1])
+        small.update(options="none", evidence="28")
+        self.assertEqual(self.brief("show", "-")[0], 1)
+        self.assertEqual([f.split(": ", 1)[1] for f in self.faults()], ["options is not a list of {id, label, result}", "evidence is not a list of facts"])
 
     def test_a_file_the_text_cannot_be_made_from_is_refused_by_name(self):
         del self.b["problems"][0]["cost"]
@@ -289,12 +289,12 @@ class StoreTests(Briefs):
         code, out = self.brief("list", "--json")
         found = json.loads(out)
         self.assertEqual([b["name"] for b in found], ["2030-01-03T0905", "2030-01-03T0730"], "newest first")
-        self.assertEqual(found[1], {"name": "2030-01-03T0730", **{k: BAKERY[k] for k in (
+        self.assertEqual(found[1], {"name": "2030-01-03T0730", "read_at": None, **{k: BAKERY[k] for k in (
             "written_at", "written_by", "covers", "headline")},
             "counts": {"decisions": 2, "problems": 4, "done": 1, "promises": 3}})
         self.assertEqual(json.loads(self.brief("show", "2030-01-03T0730", "--json")[1]), BAKERY)
         self.assertIn("\nLater.\n", self.brief("show")[1], "the newest, when none is named")
-        self.assertIn("2030-01-03T0905  Later.", self.brief("list")[1])
+        self.assertIn("2030-01-03T0905  unread  Later.", self.brief("list")[1])
 
     def test_a_stored_brief_is_not_edited(self):
         self.add()

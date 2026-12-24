@@ -12,7 +12,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from . import listening, plans, questions, records, report, state
+from . import briefs, copies, entries, listening, plans, questions, records, report, state
 from .config import Config, kit_command
 
 def watch_commands(short: str) -> list[str]:
@@ -156,6 +156,22 @@ def orient(cfg: Config, plan_name: str | None, mark_seen: bool) -> int:
     return 0
 
 
+def _copies(cfg: Config, short: str) -> list[str]:
+    """The old copies of datasets that this plan may remove now: a brief has told each promise that held one, or none holds
+    it any more."""
+    try:
+        plan_of = {e["id"]: e["plan"] for e in entries.load_all(cfg)}
+        open_plans = {p.short_name for p in cfg.controlled_plans()}  # a closed plan's copies are anybody's to remove
+        found = [c for c in entries.kept_copies(cfg) if c["free"]
+                 and (not (of := {plan_of[h["entry"]] for h in c["held_by"]} & open_plans) or short in of)]
+    except (entries.EntryError, copies.CopyError, briefs.BriefError) as exc:
+        return [f"old copies: {exc}", ""]
+    if not found:
+        return []
+    return [f"old copies you may remove now: {len(found)} (a brief has told their promises, or no promise holds them)",
+            *(f"  {c['bytes'] / 1e6:,.1f} MB  {kit_command('copy remove ' + c['id'])}" for c in found), ""]
+
+
 def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     p, short = plan, plan.short_name
@@ -219,6 +235,8 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
     out += [f"  settled, but still in {a['session']}'s status file [{a['id']}] ({a['state']}): {a['question'][:140]}"
             for a in asks if a["in_status"] and a["state"] in (questions.RULED, questions.WITHDRAWN, questions.REPLACED)]
     out.append("")
+
+    out += _copies(cfg, short)
 
     if cfg.vault_path is not None:
         in_vault = plans.open_questions(cfg.questions(), p.repos, now)

@@ -17,7 +17,8 @@
 
   entry     what landed, broke or was promised, in plain words, as it happens (check, add, set, withdraw, list)
   copy      the old copies of datasets a promise will be compared with (list, remove)
-  brief     the owner's brief, written from the entries (check, add, list, show)
+  brief     the owner's brief, written from the entries: have one written (write, status), what the owner has read (read),
+            the store (check, add, list, show)
 
 Control's procedures (each takes --dry-run; a session's plan comes from its record):
   record        append a ruling to the plan's DECISIONS.md; set Items rows' status
@@ -44,7 +45,7 @@ from pathlib import Path
 from dataclasses import asdict
 
 from . import (briefs, config, copies, entries, goldens, landing, launching, listening, orient, plans, procedures, pytest_runs,
-               questions, records, report, signals, state, timing, waking, words)
+               questions, records, report, signals, state, timing, waking, words, writer)
 
 
 class PlanArgError(Exception):
@@ -743,7 +744,10 @@ def cmd_entry(cfg, args) -> int:
         plan = plan_arg(cfg, getattr(args, "plan", None))
         short = plan.short_name if plan else None
         if args.action == "list":
-            found = entries.select(cfg, briefs.when(args.since) if args.since else None, args.open, args.kind, short)
+            since = briefs.unread_from(cfg) if args.unread else briefs.when(args.since) if args.since else None
+            found = entries.select(cfg, since, since is not None if args.unread else args.open, args.kind, short)
+            if args.unread:
+                found = {"since": since and since.isoformat(timespec="seconds"), **found}
             if args.json:
                 print(json.dumps(found, indent=1))
                 return 0
@@ -769,7 +773,7 @@ def cmd_entry(cfg, args) -> int:
             e, done = entries.withdraw(cfg, args.id, args.reason), "withdrawn"
     except entries.EntryError as exc:
         return _refused(f"entry {args.action}", exc.problems, args.json)
-    except (ValueError, PlanArgError) as exc:
+    except (ValueError, PlanArgError, briefs.BriefError) as exc:
         return _refused(f"entry {args.action}", [str(exc)], args.json)
     print(json.dumps({"ok": True, "entry": e}, indent=1) if args.json else f"{done}: {entries.as_text(e)}")
     return 0
@@ -803,11 +807,12 @@ def cmd_copy(cfg, args) -> int:
 def cmd_brief(cfg, args) -> int:
     try:
         if args.action == "list":
-            found = [briefs.summary(n, briefs.load(cfg, n)) for n in briefs.names(cfg)]
+            found = [briefs.summary(cfg, n, briefs.load(cfg, n)) for n in briefs.names(cfg)]
             if args.json:
                 print(json.dumps(found, indent=1))
             else:
-                print("\n".join(f"{b['name']}  {b['headline']}" for b in found) or "no briefs")
+                print("\n".join(f"{b['name']}  {'read  ' if b['read_at'] else 'unread'}  {b['headline']}" for b in found)
+                      or "no briefs")
             return 0
         if args.action == "show":
             name = args.brief or next(iter(briefs.names(cfg)), None)
@@ -838,6 +843,35 @@ def cmd_brief(cfg, args) -> int:
         print(f"{f'stored {name}' if name else 'ok'}: {len(b['decisions'])} decisions, {len(b['promises'])} promises, "
               f"all {landed} landings told")
         print("".join(f"  warning: {w}\n" for w in warnings), end="")
+    return 0
+
+
+def cmd_brief_write(cfg, args) -> int:
+    """`brief write` and `brief status`: exit 0 also when the last one failed, since the question was answered."""
+    try:
+        job = writer.start(cfg) if args.action == "write" else writer.status(cfg)
+    except (writer.Refused, briefs.BriefError, entries.EntryError, OSError, ValueError) as exc:
+        return _refused("brief write", [str(exc)], args.json)
+    if args.json:
+        print(json.dumps(job, indent=1))
+        return 0
+    says = {"none": "no brief was asked for yet", "asked": f"asked {job['asked_at']}: the kit gathers the records",
+            "writing": f"asked {job['asked_at']}: being written", "ready": f"ready: {job['brief']} (factory brief show "
+            f"{job['brief']})", "failed": f"FAILED (asked {job['asked_at']}): {job['why']}"}[job["state"]]
+    print(("one is at work already, and no second was started; " if job.get("started") is False else "") + says)
+    return 0
+
+
+def cmd_brief_read(cfg, args) -> int:
+    try:
+        if by := state.calling_session(cfg):
+            raise briefs.BriefError(f"this runs inside a Claude session ({by}); only the owner says what they have read, on "
+                                    "their page or in a terminal of their own")
+        at = briefs.mark(cfg, args.brief, not args.undo)
+    except (briefs.BriefError, OSError) as exc:
+        return _refused("brief read", [str(exc)], args.json)
+    print(json.dumps({"ok": True, "name": args.brief, "read_at": at}, indent=1) if args.json else
+          f"{args.brief}: {f'read {at}' if at else 'unread'}")
     return 0
 
 
@@ -1028,7 +1062,9 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("id", help="the entry's id or a unique prefix")
     c.add_argument("reason")
     d = act.add_parser("list", help="newest first; --since and --open add up")
-    d.add_argument("--since", help="what became true or changed from this time on (2026-01-31T07:30, local)")
+    g = d.add_mutually_exclusive_group()
+    g.add_argument("--since", help="what became true or changed from this time on (2026-01-31T07:30, local)")
+    g.add_argument("--unread", action="store_true", help="what no brief the owner has read covers, and what is still open")
     d.add_argument("--open", action="store_true", help="what is still open, whatever its age")
     d.add_argument("--kind", choices=list(entries.FIELDS))
     d.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
@@ -1057,6 +1093,16 @@ def parser() -> argparse.ArgumentParser:
                            "its JSON file (-: stdin)")
         x.add_argument("--json", action="store_true")
         x.set_defaults(fn=cmd_brief)
+    for name, about in (("write", "have a fresh Claude Code session write one; answers at once, one at a time"),
+                        ("status", "where the last one asked for stands: none, asked, writing, ready, failed")):
+        x = act.add_parser(name, help=about)
+        x.add_argument("--json", action="store_true")
+        x.set_defaults(fn=cmd_brief_write)
+    x = act.add_parser("read", help="the owner has read this brief: what it covers leaves, but for what is open")
+    x.add_argument("brief", help="a stored brief's name")
+    x.add_argument("--undo", action="store_true", help="take it back")
+    x.add_argument("--json", action="store_true")
+    x.set_defaults(fn=cmd_brief_read)
 
     p = sub.add_parser("ui")
     p.add_argument("--host", default="127.0.0.1")

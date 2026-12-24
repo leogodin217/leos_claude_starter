@@ -116,6 +116,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `asks withdraw ID --reason R` | Take a question back |
 | `answer <id> ["<words>"] [--option O] [--file F] [--plan P] [--json]` | Answer from the command line: an option, words, or both. `--from owner-page` is the page's host's |
 | `entry check\|add\|set\|withdraw\|list`, `brief check\|add\|list\|show` | The owner's entries and briefs (below) |
+| `brief write\|status\|read` | A brief when the owner asks, where it stands, and what they have read (below) |
 | `copy list\|remove` | The old copies of datasets that promises hold (below) |
 | `ui [--port 8765]` | The status page on localhost (below): a section per controlled plan, then the fleet's shared parts |
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
@@ -143,7 +144,7 @@ from `launch` or `relaunch` everything is done, and there is nothing to run agai
 | `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log, an entry that names the landing, which `--override` does not cover, and a statement for each published dataset the branch changes, below); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, the PR's number put in the entries, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
 | `record [--plan P] ["<text>"] [--ask ID]... [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing. `--ask` marks a question ruled and ends the line with `(ask <id>)` |
 | `report <name>` | The session's last `Control session:` text, with its transcript and time (land and relaunch read the latest that gives their verdict) |
-| `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or, while a worker runs, the commands to start one), whether control listens, inbox, open asks and picked-up ones without a ruling, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
+| `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or, while a worker runs, the commands to start one), whether control listens, inbox, open asks and picked-up ones without a ruling, the old copies it may remove now, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
 | `wake [--plan P] [--dry-run]` | Control's wake in one command: what `orient --plan P --mark-seen` shows (the inbox answers, now marked picked up, and the open asks), then each session of P whose liveness or report changed since the last wake (the busy states working, in tool and background count as one), each with its status file's phase, waiting on and ask and its whole latest report (a report already printed by the last wake is named, not printed again), the sessions gone and unchanged since, and, while a worker runs that nobody watches, the exact commands for the next watcher. Writes the plan's wake stamp `<state_dir>/wakes/<P>.json` (when, and what each session showed). Read only otherwise; `--dry-run` writes no stamp and marks nothing seen |
 | `finding <slug>` | A vault note printed whole, its Log included, after its path: the slug or a unique prefix, resolved by the note CLI's `path` (the note CLI of the kit's repo) in the vault `[plans] vault` names. Read only. Exit 1 when the slug is unknown or ambiguous (the note CLI's words), 2 when the config names no vault |
 
@@ -234,7 +235,8 @@ a page, or in the conversation. Design and decisions: `docs/sprints/center/k2-qu
 | `short`, `letter`, `road`, `invented`; on an option `fact`, `also`, `no_work`, `road` | may | may | what the pages can use (the brief's `format-requests.md`) |
 
 Its texts are in plain words, by the same check as a brief's (`words.py`, and `[brief] words`): a question with a PR
-number, a hash, an item code or a record word in its text is refused. The short form is not checked.
+number, a hash, an item code or a record word in its text is refused, and so is "tonight", "this morning" or "tomorrow": it is read on
+another day, and a brief copies it word for word. The short form is not checked.
 
 **Half a character** (a lone surrogate: `"\ud83d"` is valid JSON, and no text) is refused, with its place, in every text of a
 question, an answer, a ruling, an entry and a brief, however it comes in: once stored, every command that prints it would crash.
@@ -358,9 +360,12 @@ list` gives the question that took its place.
 | `entry check [FILE] [--plan P]` | Every fault `add` would name; stores nothing. For a session that writes a statement (below) |
 | `entry withdraw ID REASON` | Takes back an entry that should not be there; its file stays |
 | `entry list [--since T] [--open] [--kind K] [--plan P]` | What became true or changed from T on, and with `--open` also what is still open, whatever its age. Entries whose landing has not happened are listed apart |
+| `entry list --unread` | What no brief the owner has read covers, and what is still open. The JSON says from when (`since`) |
 | `brief check FILE` | Every fault of a brief: plain words, complete decisions that say what their registered questions say (`ask`), no invented "after", every landing of its period told. Then its warnings, such as a decision without an `ask` (it cannot be answered from the page), or a gap after the brief before it |
 | `brief add FILE` | Checks it, then stores it by the time it was written, and gives the same warnings. A stored brief is not edited |
-| `brief list`, `brief show [NAME\|FILE]` | The stored briefs, newest first; one as text (default: the newest) |
+| `brief list`, `brief show [NAME\|FILE]` | The stored briefs, newest first, each with when it was read (`read_at`, or null); one as text (default: the newest) |
+| `brief write`, `brief status` | Have one written now; where that stands (next section) |
+| `brief read NAME [--undo]` | The owner has read it, or takes that back (next section) |
 
 `--json` on each gives JSON on stdout, refusals too (`{"ok": false, "problems": [...]}`, exit 1): the owner's page calls
 these commands and never reads the files.
@@ -382,6 +387,55 @@ factory entry set 20300102-the-till-is-slow --state handled --source landing:til
 landing:<session>`) waits for the merge too: until then the problem is still open. A resumed landing does not ask again.
 Nothing refuses a pull request merged by hand; its entry is written after the merge with `pr:<repo>#<n>`, and the
 brief's check finds one that was forgotten.
+
+**What a brief may say beside its parts.** `entry` on a problem, a promise or finished work names the entry it tells; one
+that tells several names a list (a promise only one). `missing` is a list of sentences: what the records do not hold.
+
+## A brief when the owner asks, and what they have read
+
+Design and decisions: `docs/sprints/center/h6-briefs-on-request.md`.
+
+**`factory brief write --json`** starts a fresh Claude Code session that turns the records into a brief, and answers at once.
+One at a time: while one is at work a second call starts nothing. **`factory brief status --json`** says where the last one
+stands. Neither takes anything from its caller. Both print, exit 0:
+
+```json
+{"state": "ready", "asked_at": "2030-01-02T07:30:00+01:00", "ended_at": "2030-01-02T07:33:10+01:00",
+ "brief": "2030-01-02T0733", "why": null}
+```
+
+| `state` | Means |
+|---|---|
+| `none` | None was asked for yet |
+| `asked` | The kit gathers the records |
+| `writing` | Claude Code is at work |
+| `ready` | Stored; `brief` is its name, for `brief show` |
+| `failed` | `why` says so in a sentence for the owner |
+
+`write` adds `started`: whether this call started it. A failed one is no refusal (exit 0). `write` refuses, exit 1 with `problems`,
+inside a Claude session (the click is the owner's), without a `[launch]` command that is installed, and when nothing is stored
+yet. It never stays "writing": a process that died, 15 minutes that passed, and 2 minutes without a sign of life are each told
+as failed, and so are a missing login or a reached limit, in Claude Code's words. After that it can be asked for again.
+
+**What the writer may do: write, and nothing else.** It runs as `claude -p --restricted` with no tool, setting, hook, server or
+skill, in an empty folder, with the model of `[launch]`. The kit gathers the records, gives them to it in one message under a fixed
+instruction (`tools/factory/writer.md`), checks its reply and stores it. If Claude Code starts with a tool, the kit stops it. Before that the kit
+fetches the main branch of every repo a brief tells.
+
+**What it is given:** the entries of the period and all open ones, the questions that are not settled, what landed, what the last brief had open that no
+entry or question holds, its road, and the sessions that run. The period starts where what the owner has read ends.
+
+**What it is held to**, beside `brief check`: every entry and question is told once, under its own id; a problem has its entry's state, a promise its state,
+proof and rows; a number that is in no record is refused; so are a decision, a problem or a step of the road that
+no record holds; what the last brief had open is told again as it was, or a record is named that settles it. What is wrong goes back to the same session, three times at most.
+The questions' own words are put in by the kit, not by the writer. A question or entry that is taken back meanwhile ends the run as failed.
+
+`<state_dir>/writer/` keeps the last one: `records.json` (what it was given), `stream.jsonl` (what Claude Code said), `runner.log`.
+
+**`factory brief read NAME --json`** records that the owner has read a brief, `--undo` takes it back; both give `{"ok": true, "name", "read_at"}`.
+Refused inside a Claude session. Nothing is deleted. Finished work and handled problems leave `entry list --unread` and the next brief when they became true
+before the point up to which everything was read; what is open stays. That point is the end of what the brief covers, not the
+click, so what landed during the reading comes next. A brief left unread, or taken back, is told again.
 
 ## Statements about data, and the old copies
 
@@ -424,7 +478,7 @@ Where anything may move, a statement without a number is refused: it leaves noth
 | The plan changes | control | `factory entry set ID --file -` with the whole new `data`, before the data is made. The old statement stays in `changes` |
 | Accepting the work | control | `factory entry set ID --source landing:<session>`; the state stays `not_done` until somebody compared |
 | It was compared | control | `factory entry set ID` with the state, a row before and after, and what else moved |
-| After the brief | control | `factory copy list`, and `factory copy remove ID` for each that may go |
+| After the brief | control | `orient` and `wake` name each copy that may go: `factory copy remove ID`. `factory copy list` says what the others wait for |
 
 A statement is given and changed only while its promise is `not_decided` or `not_done` and names no pull request. A
 statement made after the result is none.
