@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 
-from . import plans, questions, state, words
+from . import asking, copies, entries, plans, questions, state, surprises, words
 from .config import Config
 
 
@@ -122,6 +122,7 @@ def _record(cfg: Config, plan: plans.Plan, text: str | None, items: list[str], s
         print(f"{'would append' if dry_run else 'appended'} to {decisions}:\n   {line}")
         for v in ruled:
             print(f"{'would mark' if dry_run else 'marked'} as ruled: [{v['id']}] {v['question'][:120]}")
+        told = [line for v in ruled for line in asking.ruled(cfg, v["id"], dry_run=True)] if dry_run else []
         if not dry_run:
             paths = [cfg.rulings_dir / f"{v['id']}.json" for v in ruled]
             before = [state.read_json(p) for p in paths]
@@ -141,4 +142,11 @@ def _record(cfg: Config, plan: plans.Plan, text: str | None, items: list[str], s
                         state.write_json(p, was)
                 print(f"FAILED: {decisions}: {exc}; the plan note is as it was")
                 return 1
+            for v in ruled:  # the ruling stands, whatever becomes of the entries
+                try:
+                    told += asking.ruled(cfg, v["id"])
+                except (entries.EntryError, copies.CopyError, surprises.StoreError, OSError) as exc:
+                    told.append(f"the owner's answer to {v['id']} is not on its entry yet; recording the ruling again puts it there: {exc}")
+        for line in told:
+            print(f"   {line}")
     return 0

@@ -88,7 +88,8 @@ def _path(cfg: Config, ident: str) -> Path:
     return cfg.entries_dir / f"{ident}.json"
 
 
-def _find(cfg: Config, ident: str) -> dict:
+def find(cfg: Config, ident: str) -> dict:
+    """The entry of this id, or the only one whose id begins so."""
     if not ident:
         raise EntryError("no entry is named")
     found = load_all(cfg)
@@ -238,8 +239,10 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | 
     bad += briefs.text_faults(e, *(k for k in ("plan", "note") if k in e))
     texts = {k: v for k, v in e.items() if k in FIELDS[kind]}
     bad += [f"{k} is still '...'" for k, v in texts.items() if v == "..."]
-    bad += words.faults(texts, cfg.brief_words)
-    bad += words.clock_faults(texts)
+    was = [(stored or {}).get(k) for k in briefs.ASIDE]
+    owners = {x["word"] for x in was if isinstance(x, dict) and "word" in x}  # copied from an answer, it is said as the owner said it
+    bad += words.faults(texts, cfg.brief_words, owners)
+    bad += words.clock_faults(texts, owners)
     if "ask" in e:
         bad += briefs.text_faults(e, "ask")
     elif e.get("state") == "needs_you":
@@ -279,6 +282,13 @@ def check(cfg: Config, given: dict, plan_name: str | None = None) -> dict:
     if not isinstance(given, dict):
         raise EntryError("an entry is a JSON object")
     return _checked(cfg, given, plan_name)
+
+
+def check_change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> None:
+    """EntryError with everything that would keep `change` from taking these fields now."""
+    given = _given(find(cfg, ident))
+    whole = {**given, **patch, "sources": list(dict.fromkeys([*given["sources"], *sources]))}
+    _checked(cfg, {k: v for k, v in whole.items() if v is not None}, stored=given)
 
 
 def add(cfg: Config, given: dict, plan_name: str | None = None, after: str | None = None) -> dict:
@@ -369,7 +379,7 @@ def change(cfg: Config, ident: str, patch: dict, sources: list[str], after: str 
     if "kind" in patch:
         raise EntryError("an entry's kind does not change: withdraw it and add another")
     with _lock(cfg):
-        e = _find(cfg, ident)
+        e = find(cfg, ident)
         cancel = "on_landing" in patch and patch["on_landing"] is None
         patch = {k: v for k, v in patch.items() if not (cancel and k == "on_landing")}
         given, waits = _given(e), {} if cancel else e.get("on_landing", {})
@@ -426,7 +436,7 @@ def withdraw(cfg: Config, ident: str, reason: str) -> dict:
     if half := words.halves({"reason": reason}):
         raise EntryError(*half)
     with _lock(cfg):
-        e = _find(cfg, ident)
+        e = find(cfg, ident)
         e["withdrawn"] = {"at": _iso(), "reason": reason.strip()}
         _save(cfg, e)
     return e
@@ -457,7 +467,7 @@ def _anchor(cfg: Config, e: dict, after: str | None) -> str | None:
         raise EntryError(f"--after gives a step its place on the road, and this is a {e['kind']}")
     if after == START:
         return START
-    a = _find(cfg, after)
+    a = find(cfg, after)
     if a["kind"] != "step" or a["plan"] != e["plan"] or a["id"] == e.get("id"):
         raise EntryError(f"--after {after}: {a['id']} is not another step of plan {e['plan']}")
     return a["id"]
@@ -620,9 +630,63 @@ def owners_word(cfg: Config, ask: str, plan: str | None) -> dict:
     return {"ask": q["id"], "word": q["ruling"]["text"], "from": "control's ruling: no answer is stored, so control says that the owner said it"}
 
 
+def pick(there: list[dict], e: dict, keys: list[str]) -> list[dict]:
+    """The surprises of `there` (not settled) that `keys` name, each to be settled on this entry; EntryError names each that is not."""
+    found, bad = [], []
+    for k in dict.fromkeys(keys):
+        match = [s for s in there if k and s["key"].startswith(k)]
+        if len(match) != 1:
+            bad.append(f"no single unsettled surprise has the key {k!r} (factory data list)")
+        elif match[0]["entries"] and e["id"] not in match[0]["entries"]:
+            bad.append(f"{k} is told under {' and '.join(match[0]['entries'])}: settle it there")
+        elif not match[0]["entries"] and e["kind"] == "promise" and match[0]["set"] not in [s["name"] for s in e.get("data", {}).get("sets", [])]:
+            bad.append(f"no promise states {k}, and {e['id']} says nothing about {match[0]['set']}: write the problem (factory entry add), "
+                       "and settle it there")
+        elif match[0] not in found:
+            found.append(match[0])
+    if bad:
+        raise EntryError(*bad)
+    return found
+
+
+def _settle(e: dict, found: list[dict], how: dict, by: str | None) -> None:
+    e["settled"] = [*e.get("settled", []), *({k: s[k] for k in ("key", "set", "kind", "text", "result")} | how | {"at": _iso(), "by": by}
+                                             for s in found)]
+
+
+def _put_word(cfg: Config, e: dict, ask: str) -> None:
+    """The owner's answer to the question this promise names is their word on every part of it that waits for one."""
+    asked = state.registered(cfg)
+    if e["kind"] == "promise" and briefs.waiting(e) and questions.current(asked, e.get("ask", "")) == ask:
+        word = questions.as_word(asked[ask])
+        _apply(e, {k: {**e[k], "word": word} for k in briefs.ASIDE if briefs.waits(e, k)}, _iso())
+
+
+def _drop_copies(cfg: Config, found: list[dict]) -> None:
+    """Nobody has to look into what is settled any more."""
+    for name in {s["set"] for s in found}:
+        surprises.drop_copy(cfg, name, unless=lambda: name in unsettled(cfg))
+
+
+def answered(cfg: Config, ident: str, ask: str, keys: list[str], accepted: bool) -> int:
+    """Put the owner's answer to `ask`, ruled on, on an entry that names it: as their word on what waits for one, and, when they
+    accepted it, as what settles the surprises `keys`. How many of those it was about are open, settled now or not."""
+    with _lock(cfg):
+        e = find(cfg, ident)
+        found = [s for x in unsettled(cfg).values() for s in x if s["key"] in keys]
+        if accepted and found:
+            _settle(e, found, owners_word(cfg, ask, e["plan"]), None)
+        _put_word(cfg, e, ask)
+        _save(cfg, e)
+    if accepted:
+        _drop_copies(cfg, found)
+    return len(found)
+
+
 def explain(cfg: Config, ident: str, keys: list[str], because: str | None, ask: str | None, by: str | None) -> dict:
-    """Settle surprises on an entry: with the reason (`because`), or with the owner's word on the question `ask`. The entry is the
-    promise a surprise is told under, or, where no promise states it, a problem."""
+    """Settle surprises on an entry: with the reason (`because`), or with the owner's word on the question `ask`, which is then their
+    word on what the promise names it for, too. The entry is the promise a surprise is told under, or, where no promise states it,
+    a problem."""
     if (because is None) == (ask is None):
         raise EntryError("give the reason (--because), or the question on which the owner accepted it (--ask)")
     if because is not None and (bad := ["the reason is empty"] if not because.strip() else
@@ -630,29 +694,16 @@ def explain(cfg: Config, ident: str, keys: list[str], because: str | None, ask: 
                                 + words.clock_faults({"because": because})):
         raise EntryError(*bad)
     with _lock(cfg):
-        e = _find(cfg, ident)
+        e = find(cfg, ident)
         if e["kind"] not in ("promise", "problem"):
             raise EntryError(f"{e['id']} is a {e['kind']}: a surprise is settled on its promise, or on the problem that tells it")
         how = {"because": because.strip()} if because is not None else owners_word(cfg, ask, e["plan"])
-        there, found, bad = [s for x in unsettled(cfg).values() for s in x], [], []
-        for k in dict.fromkeys(keys):
-            match = [s for s in there if k and s["key"].startswith(k)]
-            if len(match) != 1:
-                bad.append(f"no single unsettled surprise has the key {k!r} (factory data list)")
-            elif match[0]["entries"] and e["id"] not in match[0]["entries"]:
-                bad.append(f"{k} is told under {' and '.join(match[0]['entries'])}: settle it there")
-            elif not match[0]["entries"] and e["kind"] == "promise" and match[0]["set"] not in [s["name"] for s in e.get("data", {}).get("sets", [])]:
-                bad.append(f"no promise states {k}, and {e['id']} says nothing about {match[0]['set']}: write the problem (factory entry add), "
-                           "and settle it there")
-            else:
-                found.append(match[0])
-        if bad:
-            raise EntryError(*bad)
-        e["settled"] = [*e.get("settled", []), *({k: s[k] for k in ("key", "set", "kind", "text", "result")} | how | {"at": _iso(), "by": by}
-                                                 for s in found)]
+        found = pick([s for x in unsettled(cfg).values() for s in x], e, keys)
+        _settle(e, found, how, by)
+        if ask is not None:
+            _put_word(cfg, e, how["ask"])
         _save(cfg, e)
-    for name in {s["set"] for s in found}:  # nobody has to look into it any more
-        surprises.drop_copy(cfg, name, unless=lambda: name in unsettled(cfg))
+    _drop_copies(cfg, found)
     return e
 
 

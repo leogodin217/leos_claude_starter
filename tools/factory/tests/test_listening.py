@@ -161,7 +161,7 @@ class ProcessTests(Answers):
                 self.assertEqual(c.listener_ends(within=4)["code"], 0, "an ordinary session now: no wait")
                 v = self.view()
                 self.assertEqual((v["listening"], v["reason"], v["unread"]), (False, "cleared", 1))
-                self.assertIn("type `/control fin`", v["text"])
+                self.assertIn("type “/control fin”", v["text"])
                 c.happens("UserPromptSubmit", prompt="/control fin")
                 self.assertEqual(c.listener_ends()["code"], 2, "control again, and told")
                 state.inbox(self.cfg, mark_seen=True)
@@ -216,6 +216,22 @@ class ProcessTests(Answers):
         c.event("Stop", "listener")
         self.assertEqual(c.listener_ends()["code"], 0)
         self.assertEqual([e["source"] for e in state.read_json(self.errors).values()], ["factory_listener"])
+
+
+class TextTests(Kit):
+    def test_a_page_can_show_each_text_as_it_is(self):
+        """What the owner types stands in quotation marks; a text is no markdown, and a page need not turn it into something."""
+        here = {"pid": os.getpid(), "pid_started": state.start_time(os.getpid()), "at": time.time()}
+        for reason, beat, typed in (("no_control", None, "“/control fin”"), ("cleared", {"state": "ended", "end_reason": "clear"}, "“/control fin”"),
+                                    ("closed", {"state": "ended"}, "“/control fin”"), ("gone", {**here, "pid_started": "1", "state": "idle"}, "“/control fin”"),
+                                    ("suspended", {**here, "state": "idle"}, "“fg”"), ("no_listener", {**here, "state": "idle", "at": 1.0}, "type anything")):
+            with self.subTest(reason=reason), mock.patch.object(state, "pid_stopped", return_value=reason == "suspended"):
+                if beat:
+                    state.write_json(self.cfg.beats_dir / "control-fin.json", beat)
+                v = listening.view(self.cfg, "fin")
+                self.assertEqual(v["reason"], reason)
+                self.assertIn(typed, v["text"])
+                self.assertNotIn("`", v["text"])
 
 
 class ListenTests(Answers):

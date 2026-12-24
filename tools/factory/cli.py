@@ -5,7 +5,8 @@
   watch     block until something needs control, then print only that (for a background task)
   listening whether each controlled plan's control hears of an answer at once, since when, or why not
   inbox     owner answers control has not picked up yet
-  ask       register a question for the owner: JSON from a file or stdin, or flags; --replace an earlier one
+  ask       register a question for the owner: JSON from a file or stdin, or flags; --about an entry, filled from it and from
+            what a comparison found; --replace an earlier one
   asks      the questions and where each stands (open, answered, picked up, ruled); show or withdraw one
   answer    answer a question: an option, words, or both
   ui        serve the status page on localhost
@@ -47,8 +48,8 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import (briefs, comparing, config, copies, entries, gates, goldens, landing, launching, listening, orient, plans, procedures, pytest_runs,
-               questions, records, report, signals, state, surprises, timing, trying, waking, words, writer)
+from . import (asking, briefs, comparing, config, copies, entries, gates, goldens, landing, launching, links, listening, orient, plans, procedures,
+               pytest_runs, questions, records, report, signals, state, surprises, timing, trying, waking, words, writer)
 
 
 class PlanArgError(Exception):
@@ -93,7 +94,7 @@ def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = Tru
         "now": now,
         "problems": state.check(cfg),
         "quiet": state.quiet(),
-        "sessions": [{**state.session_dict(s), "running": state.is_running(s)} for s in shown],
+        "sessions": [{**state.session_dict(s), "running": state.is_running(s), "link": links.of(s.beat)} for s in shown],
         "hidden_sessions": len(sess) - len(shown),
         "asks": asks,
         "plan": plan.short_name if plan else None,
@@ -426,14 +427,18 @@ def cmd_ask(cfg, args) -> int:
     flags = {"--question": args.question, "--option": args.option, "--recommendation": args.recommendation,
              "--impact": args.impact}
     given = [f for f, value in flags.items() if value is not None]
-    if args.file and given:
+    if (args.file or args.about) and given:
         print(f"ask: {', '.join(given)}: with --file the question is in the file", file=sys.stderr)
         return 2
-    if not args.file and not args.question:
+    if (args.key or args.draft) and not args.about:
+        print("ask: --key and --draft go with --about", file=sys.stderr)
+        return 2
+    if not args.file and not args.about and not args.question:
         print("ask: give --file (JSON; - for stdin), or --question", file=sys.stderr)
         return 2
+    full, draft = bool(args.file or args.about), None
     try:
-        content = _json_input(args.file) if args.file else {
+        content = _json_input(args.file) if args.file else {} if args.about else {
             "question": args.question, "options": args.option or [], "recommendation": args.recommendation or "",
             "impact": args.impact or ""}
         named = {}
@@ -443,26 +448,44 @@ def cmd_ask(cfg, args) -> int:
                 raise state.AskError(f"{key}: the file says {named[key]}, --{key} {getattr(args, key)}")
         if not all(x is None or isinstance(x, str) for x in named.values()):
             raise state.AskError("session and plan must be texts")
+        if args.about:
+            draft = asking.draft(cfg, args.about, content, args.key, named["session"])
+            content, whose = draft.question, draft.entry["plan"]
+            named["session"] = named["session"] or f"{state.CONTROL_PREFIX}{whose}"
+            if named["plan"] and plan_arg(cfg, named["plan"]).short_name != whose:
+                raise state.AskError(f"plan: {draft.entry['id']} is of plan {whose}")
+            named["plan"] = whose
         if not named["session"]:
             raise state.AskError("session: missing; give --session (control of plan P is control-P)")
         sess = state.sessions(cfg, screens=False)
         plan = _ask_plan(cfg, sess, named["session"], named["plan"])
         bad = words.halves({**content, "session": named["session"]})
-        if args.file:
+        if full:
             bad += questions.problems(content, cfg.brief_words)
+            bad += asking.check(cfg, draft) if draft else []
             if plan is None:
                 bad.append("plan: missing, so an answer would reach no control; give --plan")
             elif not bad:
                 bad += entries.road_faults(cfg, content, plan)
-                content = questions.to_store(content)
-                bad += trying.not_there(content["try"]) if "try" in content else []
+                stored = questions.to_store(content)
+                bad += trying.not_there(stored["try"]) if "try" in stored else []
+        if args.draft:  # what --file takes, to be worded and given back
+            print(json.dumps({**content, "entry": draft.fields}, indent=1, ensure_ascii=False))
+            print("".join(f"still wrong: {b}\n" for b in bad), end="", file=sys.stderr)
+            return 0
         if bad:
             raise state.AskError("not registered:\n" + "\n".join(f"  {b}" for b in bad), problems=bad)
-        if args.file:
+        if full:
+            content = stored
             if not content.get("recommended_by") and not state.is_control(cfg, named["session"]):
                 content["recommended_by"] = named["session"]
-        i = state.register_ask(cfg, sess, content, named["session"], plan, args.replace)
-    except (state.AskError, PlanArgError, entries.EntryError) as exc:
+        if draft:
+            content["about"] = draft.about
+        i = state.register_ask(cfg, sess, content, named["session"], plan, args.replace or (draft.replace if draft else None))
+        if draft:
+            asking.name_it(cfg, draft, i)
+    except (state.AskError, PlanArgError, entries.EntryError, comparing.CompareError, surprises.StoreError, copies.CopyError,
+            briefs.BriefError, plans.PlanError) as exc:
         return _ask_refused("ask", exc, args.json)
     v = state.find_ask(cfg, sess, i)
     if v["state"] == questions.PICKED_UP:
@@ -502,7 +525,7 @@ def cmd_asks(cfg, args) -> int:
             return 0
     except (state.AskError, PlanArgError) as exc:
         return _ask_refused("asks", exc, args.json)
-    unsettled = (questions.OPEN, questions.ANSWERED, questions.PICKED_UP)
+    unsettled = questions.UNSETTLED
     found = [v for v in state.asks(cfg, sess, past=args.all)
              if (short is None or v["plan"] == short) and (args.all or v["state"] in unsettled)]
     if args.json:
@@ -983,6 +1006,10 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--file", help="the question as JSON (docs/factory.md § Questions for the owner); - for stdin")
     p.add_argument("--session", help="the session that asks; control of plan P is control-P")
     p.add_argument("--plan", help="the question's plan: short name, slug or unique slug prefix")
+    p.add_argument("--about", metavar="ENTRY", help="a promise that waits for the owner's word, or the problem that tells what no promise states: the "
+                                                    "question is filled from it and from what the comparison found, and the entry names it")
+    p.add_argument("--key", action="append", default=[], help="with --about: a surprise it asks about (default: every one told under the promise)")
+    p.add_argument("--draft", action="store_true", help="with --about: print the filled question for --file, and store nothing")
     p.add_argument("--replace", metavar="ID", help="the earlier question this one takes the place of")
     p.add_argument("--json", action="store_true", help="print the question instead of its id")
     p.add_argument("--question", help="the short form, without --file")

@@ -22,7 +22,7 @@ eco#2."""
 
 RYE = {k: v for k, v in BAKERY["decisions"][0].items() if k not in ("id", "ask")}
 """The bakery's large decision as the question it was registered as."""
-NAMES_UNASKED = "cannot be answered from the page, for want of an ask: names"
+NAMES_UNASKED = "cannot be answered from the page, for want of an ask: names, promise hours"
 
 
 class Briefs(Kit):
@@ -337,6 +337,8 @@ class QuestionTests(Briefs):
         self.rye, self.names = self.b["decisions"]
         self.registered(self.SMALL_ID, {k: v for k, v in self.names.items() if k != "id"})
         self.names["ask"] = self.SMALL_ID
+        self.hours = self.b["promises"][1]
+        self.hours["beyond"]["word"] = "You accepted it on 1 January."
 
     def warnings(self) -> list[str]:
         code, out = self.brief("check", "-", "--json")

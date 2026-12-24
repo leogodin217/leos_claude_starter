@@ -327,10 +327,11 @@ def _with_ids(what: str, items: list[dict]) -> list[dict]:
     return out
 
 
-def _filled(said: dict, asked: dict[str, dict], road: list[dict], blocks: dict[str, str]) -> None:
+def _filled(said: dict, asked: dict[str, dict], road: list[dict], blocks: dict[str, str], asks: dict[str, str]) -> None:
     """Put in what the kit knows better than the writer. Each registered question goes into the decision that names it, word for
     word: what a button stores must be what the owner reads. The writer adds a name, a letter and facts, and may say otherwise
-    why it matters now. Then the road, from the steps; and which of them each problem blocks (`blocks`: entry to step)."""
+    why it matters now. Then the road, from the steps; which of them each problem blocks (`blocks`: entry to step); and the question
+    whose answer is the owner's word on a promise (`asks`: entry to question), with the decision that asks it."""
     for n, d in enumerate(_list(said.get("decisions"))):
         q = asked.get(d["ask"]) if isinstance(d, dict) and isinstance(d.get("ask"), str) else None
         if q is None:
@@ -353,6 +354,13 @@ def _filled(said: dict, asked: dict[str, dict], road: list[dict], blocks: dict[s
         p.pop("road", None)
         if step := next((blocks[i] for i in briefs.told_entries(p) if isinstance(i, str) and blocks.get(i) in ahead), None):
             p["road"] = step
+    for p in _dicts(said.get("promises")):
+        old, ask = p.pop("decision", None), asks.get(p["entry"]) if isinstance(p.get("entry"), str) else None
+        p.pop("ask", None)
+        if ask in by_ask:
+            p |= {"ask": ask, "decision": by_ask[ask]}
+        elif "entry" not in p and old in [d.get("id") for d in _dicts(said.get("decisions"))]:  # one of the last brief, told again
+            p["decision"] = old
 
 
 # ---------------------------------------------------------------- what the writer is held to
@@ -526,7 +534,7 @@ class Claude:
                 line = self.lines.get(timeout=max(0.01, until - time.time()))
             except queue.Empty:
                 raise Failed(_too_long() if self.first_by is None or time.time() >= self.deadline else
-                             f"Claude Code gave no sign of life for {FIRST_S} seconds. Start `claude` in a terminal: it may be "
+                             f"Claude Code gave no sign of life for {FIRST_S} seconds. Start “claude” in a terminal: it may be "
                              "asking something.") from None
             if line is None:
                 raise Failed(_its_words(self.last or "nothing"))
@@ -556,7 +564,7 @@ class Claude:
 
 
 def _its_words(said: str) -> str:
-    more = " Start `claude` in a terminal and log in, then ask again." if re.search(r"log ?in", said, re.I) else ""
+    more = " Start “claude” in a terminal and log in, then ask again." if re.search(r"log ?in", said, re.I) else ""
     return f"Claude Code stopped and said: {said.strip()[:300].rstrip('.')}.{more}"
 
 
@@ -584,7 +592,8 @@ def write(cfg: Config, ident: str, deadline: float) -> dict:
         reply = claude.say(json.dumps(given, indent=1, ensure_ascii=False))
         for left in reversed(range(CORRECTIONS + 1)):
             said, settled, bad = _read_reply(reply)
-            _filled(said, {q["ask"]: _full(cfg).get(q["ask"], q) for q in given["questions"]}, given["road"], blocks)
+            _filled(said, {q["ask"]: _full(cfg).get(q["ask"], q) for q in given["questions"]}, given["road"], blocks,
+                    {e["id"]: e["ask"] for e in given["entries"] if "ask" in e})
             b = {"schema": briefs.SCHEMA, "written_at": _iso(time.time()),
                  "written_by": f"a fresh Claude Code session ({claude.model}), when the owner asked", "covers": given["period"], **said}
             if not bad:

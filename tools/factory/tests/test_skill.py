@@ -115,7 +115,8 @@ class SkillTests(unittest.TestCase):
 
     def test_what_a_comparison_found_is_settled_and_both_gates_are_named(self):
         flat = " ".join(TEXT.split())
-        for rule in ("`factory data settle <id> <key> --because \"<why>\"`", "A fault is not explained, it is fixed",
+        for rule in ("`factory data settle <id> <key> --because \"<why>\"`", "else `factory ask --about <id> --file -` with `recommended`, `because`, `touches`, `try`",
+                     "puts the owner's answer on it when you record your ruling", "A fault is not explained, it is fixed",
                      "Before you close a plan: `factory data check --plan P`", "`factory data check --release <tag> <packs>`, on the very files that go out",
                      "Only the owner lets either through with something open (`--ask`)"):
             self.assertIn(rule, flat)
@@ -148,7 +149,7 @@ class SkillTests(unittest.TestCase):
 
     def test_what_a_brief_needs_of_the_texts_is_stated(self):
         flat = " ".join(TEXT.split())
-        for rule in ("each a value and not a sentence", 'with its day: "You accepted it on 23 December."', "`left`: what stays wrong after the repair",
+        for rule in ("each a value and not a sentence", "`left`: what stays wrong after the repair",
                      "More than one is never small", "One rule for four tables is one", "**It recommends, it does not decide.**", "else say whose in `recommended_by`"):
             self.assertIn(rule, flat)
 

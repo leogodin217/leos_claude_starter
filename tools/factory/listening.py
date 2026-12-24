@@ -100,7 +100,7 @@ def _hhmm(ts: float) -> str:
 
 
 def _why_not(cfg: Config, plan: str, beat: dict | None, last_ring: float, now: float) -> tuple[str, float | None, str]:
-    again = f"type `/control {plan}`"
+    again = f"type “/control {plan}”"  # a page shows these texts as they are: what is typed stands in quotation marks
     if beat is None:
         return "no_control", None, f"no control session of {plan} was ever seen: {again} in a session"
     pid, started = beat.get("pid"), beat.get("pid_started")
@@ -113,7 +113,7 @@ def _why_not(cfg: Config, plan: str, beat: dict | None, last_ring: float, now: f
     if not state.pid_alive(pid, started):
         return "gone", None, f"control's process is gone: resume it, or {again} in a session"
     if state.pid_stopped(pid):
-        return "suspended", None, "control's process is suspended (Ctrl-Z): `fg` in its terminal"
+        return "suspended", None, "control's process is suspended (Ctrl-Z): type “fg” in its terminal"
     stopped = turns.view(beat, now)
     if stopped and not stopped["again"]:  # a listener may live, and what it wakes would fail the same way
         return "failed", stopped["at"], f"control cannot act on an answer now: {turns.in_words(stopped)}"

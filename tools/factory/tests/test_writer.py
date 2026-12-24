@@ -254,7 +254,7 @@ class JobTests(Shed):
 
     def test_claude_codes_own_reason_is_told(self):
         for plan, why in (({"error": "Not logged in · Please run /login"}, "Claude Code stopped and said: Not logged in · Please run "
-                           "/login. Start `claude` in a terminal and log in, then ask again."),
+                           "/login. Start “claude” in a terminal and log in, then ask again."),
                           ({"error": "You've hit your limit"}, "Claude Code stopped and said: You've hit your limit."),
                           ({"dies": "unknown option --restricted"}, "Claude Code stopped and said: unknown option --restricted."),
                           ({"tools": ["Bash"], "replies": ["x"]}, "Claude Code started with tools although it was told to have none")):
@@ -437,7 +437,7 @@ class RecordsTests(Shed):
         given = writer.gather(self.cfg)
         by_id = {e["id"]: e for e in given["entries"]}
         self.assertEqual((by_id[lamp]["sources"], by_id[self.door]["state"]), (["pr:composite#9"], "handled"))
-        self.assertEqual(entries._find(self.cfg, lamp)["sources"], ["landing:tst-lamp"])  # the entry itself waits for `land`
+        self.assertEqual(entries.find(self.cfg, lamp)["sources"], ["landing:tst-lamp"])  # the entry itself waits for `land`
         self.assertEqual((by_id[self.varnish]["state"], [r["id"] for r in given["road"]]), ("done", [self.opens]))
         reply = self.reply()
         reply["problems"][0].update(state="handled")
@@ -594,7 +594,7 @@ class HeldTests(Shed):
         said = {"decisions": [{"id": "roof", "ask": self.roof, "weight": "small", "question": "Roof?", "short": "The roof", "because": "It rained.",
                                "recommended": "wait", "options": [{"id": "mend", "result": "Free.", "fact": "[Mended]."}, {"id": "x"}, "y"]},
                               {"id": "odd", "ask": ["x"]}, "odder"]}
-        writer._filled(said, writer._full(self.cfg), [], {})
+        writer._filled(said, writer._full(self.cfg), [], {}, {})
         d = said["decisions"][0]
         self.assertEqual({k: d[k] for k in ROOF if k not in ("options", "because")},
                          {k: v for k, v in ROOF.items() if k not in ("options", "because")})
@@ -633,7 +633,7 @@ class HeldTests(Shed):
                 {"id": "b", "entry": "b", "plan": "fin", "what": "Open", "state": "yours", "ask": "gone"}]
         q = {**writer._full(self.cfg)[self.roof], "road": {"to": "b"}}
         q["options"] = [{**q["options"][0], "road": {"from": "past", "to": "a"}}, {**q["options"][1], "road": {"from": "a", "to": "past"}}]
-        writer._filled(said, {self.roof: q}, road, {self.door: "a", "other": "past"})
+        writer._filled(said, {self.roof: q}, road, {self.door: "a", "other": "past"}, {})
         self.assertEqual(said["road"], [{"id": "a", "entry": "a", "plan": "fin", "what": "Dry", "state": "now", "decision": "roof"},
                                         {"id": "b", "entry": "b", "plan": "fin", "what": "Open", "state": "yours"}])
         self.assertEqual([p.get("road") for p in said["problems"]], ["a", None])
@@ -681,7 +681,7 @@ class NeverStuckTests(Shed):
 
     def test_a_road_of_the_wrong_kind_from_the_writer_is_refused_and_not_a_crash(self):
         said = {"decisions": [{"id": "a", "road": {"to": ["x"]}}, {"id": "b", "road": ["x"]}, {"id": "c", "road": "x"}], "problems": [{"road": ["x"]}]}
-        writer._filled(said, {}, [], {})
+        writer._filled(said, {}, [], {}, {})
         self.assertEqual(said, {"decisions": [{"id": "a"}, {"id": "b", "road": ["x"]}, {"id": "c", "road": "x"}], "problems": [{}], "road": []},
                          "what is left `brief check` refuses by name")
 

@@ -113,7 +113,7 @@ def promise_faults(x: dict) -> list[str]:
     if undone:
         bad += [f"{says}, but nothing is done yet ({k})" for k, says in (
             ("beyond", "says that something moved"), ("asked", "shows answers from new data")) if x.get(k)]
-    bad += _optional(x, ("note", "decision"), ("nothing_else",)) + _list_faults(x, "asked", ("ask", "before", "now"), "note")
+    bad += _optional(x, ("note", "decision", "ask"), ("nothing_else",)) +_list_faults(x, "asked", ("ask", "before", "now"), "note")
     if x.get("weight") is not None:
         bad += _choice(x, "weight", ("large", "small"))
     missed = x.get("missed")
@@ -147,9 +147,14 @@ def _beyond_faults(x) -> list[str]:
     return [f"beyond has {f}" if f.startswith("no ") else f"beyond: {f}" for f in bad]
 
 
+def waits(promise: dict, part: str) -> bool:
+    """That part of ASIDE is there and has no word on it yet."""
+    return bool((x := promise.get(part)) and not x.get("word") and not x.get("because"))
+
+
 def waiting(promise: dict) -> str | None:
     """Which of ASIDE still waits for a word; None when nothing does."""
-    return next((k for k in ASIDE if (x := promise.get(k)) and not x.get("word") and not x.get("because")), None)
+    return next((k for k in ASIDE if waits(promise, k)), None)
 
 
 def _options_shape(d: dict) -> list[str]:
@@ -286,6 +291,8 @@ def faults(cfg: Config, b) -> list[str]:
         bad.append("two decisions share an id")
     bad += [f"problem {p.get('id')}: needs you, but no decision asks" for p in b["problems"]
             if p.get("state") == "needs_you" and p.get("decision") not in asked]
+    bad += [f"promise {p.get('id')}: decision {p['decision']!r} is none of this brief's" for p in b["promises"]
+            if p.get("decision") is not None and p["decision"] not in asked]
     ahead = [r.get("id") for r in b["road"]]  # a list: what a writer gives may be no text, and have no hash
     bad += [f"{named(part, x)}: road {i!r} is no step of the road" for part in ("decisions", "problems") for x in b[part]
             for i in on_road(x) if i not in ahead]
@@ -354,6 +361,25 @@ def _ask_faults(d: dict, asked: dict[str, dict]) -> list[str]:
     return bad + ([f"it offers {here}, but question {ask} offers {there}"] if here != there else [])
 
 
+def _word_faults(cfg: Config, p: dict, b: dict, asked: dict[str, dict]) -> list[str]:
+    """What keeps a promise from its question, whose answer is the owner's word on it: the page sends it where `decision`, or the
+    decision with the same `ask`, says."""
+    ask, of = p.get("ask"), {d.get("id"): d.get("ask") for d in b["decisions"] if isinstance(d.get("id"), str)}
+    entry = _entry(cfg, p.get("entry"))
+    stands = asked.get(questions.current(asked, entry["ask"])) if "ask" in entry else None
+    if waiting(p) and stands and stands["state"] in questions.UNSETTLED and ask != stands["id"]:
+        return [f"its entry's question {stands['id']} asks for the word it waits for: name it (ask), and the decision that asks it"]
+    if ask is None:
+        return []
+    if not isinstance(ask, str) or ask not in asked:
+        return [f"ask {ask!r}: there is no such question (factory asks --all lists them)"]
+    if asked[ask]["state"] in questions.UNSETTLED and ask not in of.values():
+        return [f"ask {ask}: no decision of this brief asks it"]
+    if isinstance(p.get("decision"), str) and of.get(p["decision"], ask) != ask:
+        return [f"decision {p['decision']!r} does not ask {ask}"]
+    return []
+
+
 def _offers(options) -> str:
     """The options' ids and labels as one text, in the order of the ids: a page may show them in another."""
     if not isinstance(options, list) or not all(isinstance(o, dict) for o in options):
@@ -365,6 +391,8 @@ def warnings(cfg: Config, b: dict) -> list[str]:
     """What the writer of a brief without faults should know before storing it."""
     asked = state.registered(cfg)
     unasked = [d["id"] for d in b["decisions"] if not d.get("ask")]
+    unasked += [f"promise {p.get('id')}" for p in b["promises"] if not p.get("ask") and not p.get("decision") and (
+        waits(p, "missed") or waits(p, "beyond") and p["beyond"].get("needs_word") is not False)]  # it waits for the owner's word
     out = [f"cannot be answered from the page, for want of an ask: {', '.join(unasked)}"] if unasked else []
     return out + [f"decision {d['id']}: its question is {asked[d['ask']]['state'].replace('_', ' ')}, so it takes no "
                   "answer any more" for d in b["decisions"]
@@ -414,6 +442,7 @@ def check(cfg: Config, b) -> tuple[list[str], int]:
     bad = faults(cfg, b)
     asked = state.registered(cfg)
     bad += [f"decision {d.get('id')}: {f}" for d in b["decisions"] for f in _ask_faults(d, asked)]
+    bad += [f"promise {p.get('id')}: {f}" for p in b["promises"] for f in _word_faults(cfg, p, b, asked)]
     # Everything that landed in the period is somewhere in the brief (rule 2).
     landed, unread = landings(cfg, b)
     # The entry it names is what lets go of the old copy (entries.kept_copies).
