@@ -191,7 +191,7 @@ def resolve_brief(plan: plans.Plan, brief: str) -> Path:
 def launch(cfg: Config, plan_name: str | None, name: str, worktree: str, brief: str, dry_run: bool) -> int:
     p = Procedure(f"launch {name}", dry_run)
     try:
-        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
+        plan = cfg.plan(plan_name)
         p.check(True, f"plan {plan.short_name} ({plan.slug}), control {plan.control}")
     except plans.PlanError as exc:
         p.check(False, f"plan: {exc}")

@@ -113,11 +113,15 @@ def _why_not(cfg: Config, plan: str, beat: dict | None, last_ring: float, now: f
         return "suspended", None, "control's process is suspended (Ctrl-Z): `fg` in its terminal"
     if rec := _live(cfg, plan, pid, started):
         return LISTENING, rec["since"], ""
-    live, detail = state.liveness(cfg, beat, False, "", now)
+    live, _ = state.liveness(cfg, beat, False, "", now)  # its detail may hold a command, and this text goes to a page
     if live == "needs input" and now - beat.get("at", 0.0) > cfg.stale_minutes * 60:
         return "stuck", beat.get("at"), "a question stands open in control's terminal, and nothing reaches it until that is answered"
     if live in ("stale", "long tool"):
-        return "stuck", beat.get("at"), f"control is in the middle of something and gives no sign ({live}: {detail})"
+        minutes = lambda since: f"{(now - since) / 60:.0f} min"
+        tool = str(beat.get("tool") or "").partition(":")[0]  # "Bash: <command>"
+        what = (f"in one step ({tool}) for {minutes(beat['tool_started'])}" if live == "long tool" else
+                f"in a turn, without a sign for {minutes(beat['at'])}")
+        return "stuck", beat.get("at"), f"control is {what}, and nothing reaches it until that ends: look at its terminal"
     if live != "idle" or now - max(beat.get("at", 0.0), last_ring) < SETTLE_S:
         return "busy", None, "control is at work, and listens again as soon as this step or its turn ends"
     return "no_listener", None, ("control is open but no listener runs in it: type anything there, and it starts "

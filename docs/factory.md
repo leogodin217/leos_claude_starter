@@ -14,8 +14,8 @@ Background and evidence: the vault research note *the control session as an acci
 | Plan | Work items with dependencies; the factory's input | `plans.py` reads plan notes: numbered sections with checkboxes, or an `## Items` table |
 | Worker | A session with a role, a brief, a workspace, a status file and a heartbeat | identity from `$FACTORY_SESSION` or the tmux name `claude-<name>` |
 | Status | What the worker says it is doing: `<name>.md` of `key: value` lines | read from `status_dirs` |
-| Heartbeat | What the hooks see, whether or not the model remembers to write; with the pid and start time of the Claude process the latest event came from, so a session resumed in a new process is not shown dead | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
-| Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests | `state.liveness` |
+| Heartbeat | What the hooks see, whether or not the model remembers to write; with the pid and start time of the Claude process the latest event came from, so a session resumed in a new process is not shown dead; and when its turn began | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
+| Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests. *Long tool*: a command runs for longer than `tool_budget_minutes`; a live `factory watch` never counts as one. *Blocked*: `screen_patterns` (below) | `state.liveness` |
 | Ask → decision | A question for the owner, its answer, and the ruling recorded for it (§ Questions for the owner) | `factory ask`, or a worker's `ask:` line; `<state_dir>/asks/`, `answers/`, `rulings/`; `questions.py` says what one holds |
 | Entry | One plain-word note when something lands, breaks or is promised, written by control straight after reading the report | `entries.py`, `factory entry`; `<state_dir>/entries/` |
 | Statement | What work on data says beforehand will change, in a form a script can hold against the result: the `data` field of a promise entry | `statements.py`; `factory entry check` |
@@ -59,7 +59,8 @@ memory caps. Those stay in the project's control folder until a second project n
    [liveness]
    stale_minutes = 15        # working, but no event for this long
    tool_budget_minutes = 45  # one tool call running longer than this
-   screen_patterns = ["Please run /login"]
+   screen_patterns = ["Please run /login"]   # blocked: Claude Code itself says this at the end of its conversation, or
+                             # it stands anywhere on the screen of a session that is stale or sends no heartbeat
 
    [[guard.rules]]
    pattern = '\bgit\s+push\b'
@@ -313,7 +314,7 @@ end of the turn, starts the next listener. It costs 20 MB and no measurable proc
 | `listening` | true only while a listener lives in the live process of the session that holds the plan |
 | `since` | epoch seconds: when that became so; null when unknown |
 | `reason` | null while it listens, else one of the below |
-| `text` | the same in a sentence |
+| `text` | the same in a sentence for the owner; it never holds a command |
 | `unread` | how many answers control has not read |
 | `called_at` | when control was last woken for one of those; null when it was not. Minutes old: it was called and has not read |
 
@@ -493,7 +494,7 @@ such file is not stopped: there the brief has to ask.
 
 `factory ui` serves the page and `/api/state`, the snapshot `factory status --json` prints. Every request reads the
 files again, the plan notes included (`Config.fresh`), so a plan's new Items or a newly controlled plan show without a
-restart; the page writes nothing but the owner's answers.
+restart. Within one request, and within one command, each note is read once (`Config.notes`; `record` reads the note it changes again, just before); the page writes nothing but the owner's answers.
 
 - **A section per controlled plan**, at the top: the short name, title and progress (items done), control's liveness,
   whether it listens for answers (and if not why), and the plan's live watchers, or the workers nobody watches; the plan note's Status
@@ -510,6 +511,18 @@ answer and where it came from. An answer sent from any box is stamped with its a
 `orient --plan P`, and its listener wakes on it). The server reads `ui.html` at every request but runs the Python
 it started with: after an update of the kit, restart it (stop it by its PID, run `factory ui` again), or a new page
 meets an old snapshot.
+
+### What a session does, for a page
+
+`sessions` in `status --json` has one object per session. Beside `liveness` and `detail` (words for control: `detail` may
+hold a command, so a page does not show it):
+
+| Key | Value |
+|---|---|
+| `beat.at` | the last sign of life, epoch seconds |
+| `beat.turn_started` | when the turn under way began: since when a session works, also between two commands. Null outside a turn, and when no hook saw the start. Read it only while the session works. No hook tells that a turn was interrupted (Esc) or failed: such a session keeps it, and after Esc counts as working until it is `stale` or `long tool`; the next prompt starts a new turn |
+| `beat.tool_started` | since when it is in its present command. Read it only while `liveness` is `in tool` or `long tool`: no hook tells that a command failed or was interrupted, so it can stand longer |
+| `watching` | true when its turn is over and nothing of it runs but its `factory watch`: control that waits for its sessions. `liveness` is then `background` for as long as it takes, unless the screen says `blocked` |
 
 ## Installing the hooks
 

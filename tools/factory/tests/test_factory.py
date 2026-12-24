@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -168,6 +169,43 @@ class BeatTests(Tmp):
         on_disk = json.loads((self.cfg.beats_dir / "w1.json").read_text())
         self.assertEqual(on_disk["at"], 1300)
 
+    def test_the_turns_start_stays_until_its_end_is_told(self):
+        ident = state.Identity("w1", "worker")
+
+        def after(name, now, **kw):
+            b = state.record_beat(self.cfg, ident, self.ev(name, **kw), now=now)
+            return b.get("turn_started", "unknown"), b["state"]
+        with mock.patch.object(state, "claude_pid", return_value=(os.getpid(), None)):
+            self.assertEqual(after("PreToolUse", 90), ("unknown", "in-tool"), "the hooks came in the middle of a turn")
+            self.assertEqual(after("PostToolUse", 95), ("unknown", "working"))
+            self.assertEqual(after("Stop", 100), (None, "idle"))
+            self.assertEqual(after("UserPromptSubmit", 200, prompt_id="p1"), (200, "working"))
+            self.assertEqual(after("PreToolUse", 210), (200, "in-tool"))
+            self.assertEqual(after("PostToolUse", 220), (200, "working"), "between two commands")
+            self.assertEqual(after("SessionStart", 230, source="compact"), (200, "working"), "the same turn goes on")
+            self.assertEqual(after("UserPromptSubmit", 240, prompt_id="p1"), (200, "working"),
+                             "a prompt into the turn under way")
+            self.assertEqual(after("Stop", 300), (None, "idle"))
+            self.assertEqual(after("PreToolUse", 310), (310, "in-tool"), "a hook refused the end: it works on")
+            self.assertEqual(after("Notification", 380, notification_type="idle_prompt"), (310, "idle"),
+                             "a turn that failed, a minute later: Claude Code told no end")
+            self.assertEqual(after("UserPromptSubmit", 400, prompt_id="p2"), (400, "working"), "the next turn is a new one")
+            after("PreToolUse", 410)
+            self.assertEqual(after("UserPromptSubmit", 19000, prompt_id="p3"), (19000, "working"),
+                             "interrupted with Esc, which no hook tells, and taken up hours later")
+            self.assertEqual(after("UserPromptSubmit", 19100), (19100, "working"), "a Claude Code that gives no id")
+            self.assertEqual(after("SessionEnd", 500, reason="exit"), (None, "ended"))
+            self.assertEqual(after("SessionStart", 600, source="resume"), (None, "idle"))
+            after("UserPromptSubmit", 610)
+            self.assertEqual(after("PostToolUse", 700, session_id="another"), ("unknown", "working"))
+
+    def test_status_json_gives_the_turns_start(self):
+        me = {"pid": os.getpid(), "pid_started": state.start_time(os.getpid()), "at": time.time(), "state": "working"}
+        state.write_json(self.cfg.beats_dir / "w1.json", {**me, "turn_started": 1.0})
+        state.write_json(self.cfg.beats_dir / "w2.json", me)
+        given = {s.name: state.session_dict(s)["beat"]["turn_started"] for s in state.sessions(self.cfg)}
+        self.assertEqual(given, {"w1": 1.0, "w2": None})
+
     def test_a_session_resumed_in_a_new_process_takes_its_pid(self):
         ident = state.Identity("w1", "worker")
         gone = subprocess.Popen([sys.executable, "-c", "pass"])
@@ -199,7 +237,50 @@ class BeatTests(Tmp):
         self.assertEqual(self.classify(tool, 1000 + 31 * 60), "long tool")
         self.assertEqual(self.classify({**base, "state": "needs-input"}, 1000), "needs input")
         self.assertEqual(self.classify({**base, "state": "ended"}, 1000), "ended")
-        self.assertEqual(self.classify({**base, "state": "idle"}, 1000, screen="x Please run /login x"), "blocked")
+
+    BOX = "─" * 80 + "\n❯ Once fixed, send a message\n" + "─" * 80 + "\n  ⏵⏵ auto mode on (shift+tab to cycle)\n"
+
+    def test_claude_codes_own_login_message_blocks_at_once(self):
+        base = {"pid": os.getpid(), "pid_started": None, "at": 1000}
+        # as Claude Code 2.1.358 draws them, tried with a refused token and without any
+        for said in ("∷ Please run /login · API Error: 401 OAuth token has\n  expired\n\n",
+                     "  ⎿  Not logged in · Please run /login\n\n" + " " * 52 + "Not logged in · run /login\n",
+                     "∷ Login reached its time limit · Please run /login\n"):
+            screen = "❯ write the words Please run /login\n\n" + said + self.BOX
+            with self.subTest(said):
+                self.assertEqual(self.classify({**base, "state": "working", "turn_started": 990}, 1001, screen=screen), "blocked")
+                self.assertEqual(self.classify({**base, "state": "idle", "turn_started": 990}, 1090, screen=screen), "blocked",
+                                 "a minute later Claude Code tells that it waits for input")
+                self.assertEqual(self.classify({**base, "state": "working"}, 1001, screen=screen), "blocked",
+                                 "a heartbeat from before turns were recorded")
+                self.assertEqual(self.classify({**base, "state": "ended"}, 1001, screen=screen), "ended")
+                self.assertEqual(self.classify({**base, "state": "idle", "turn_started": None}, 1090, screen=screen), "idle",
+                                 "its turn ended as it should: the words are its own")
+        fixed = "∷ Please run /login · API Error: 401\n\n❯ /login\n  ⎿  Login successful\n\n"
+        self.assertEqual(self.classify({**base, "state": "idle", "turn_started": 990}, 1090, screen=fixed + self.BOX), "idle")
+        asks = "∷ Please run /login · API Error: 401\n\n" + self.BOX
+        self.assertEqual(self.classify({**base, "state": "needs-input", "turn_started": 990}, 1001, screen=asks), "needs input")
+        self.cfg.screen_patterns = ["usage limit", "Please run /login"]
+        self.assertEqual(state.liveness(self.cfg, {**base, "state": "working"}, True, "❯ what is the usage limit?\n" + asks, 1001),
+                         ("blocked", "screen shows 'Please run /login'"), "whichever of the words are said")
+
+    def test_a_session_that_only_reads_or_writes_the_words_is_not_blocked(self):
+        base = {"pid": os.getpid(), "pid_started": None, "at": 1000, "turn_started": 990}
+        spinner = "✻ Moonwalking… (46s · ↓ 3.5k tokens)\n\n"
+        for screen in ("❯ look for Please run /login\n\n" + spinner,
+                       "● Bash(cat screen.txt)\n  ⎿  Please run /login\n\n" + spinner,
+                       "● Bash(cat screen.txt)\n  ⎿  a\n     ∷ Please run /login · API Error: 401\n\n" + spinner,
+                       "● Please run /login is what it looks for.\n\n" + spinner,
+                       "● The pattern was\n  Please run /login, anywhere.\n\n",
+                       "● Please run /login is what\n  ⎿  Interrupted · What should Claude do instead?\n\n"):
+            with self.subTest(screen):
+                working = {**base, "state": "working"}
+                self.assertEqual(self.classify(working, 1001, screen=screen + self.BOX), "working")
+                self.assertEqual(self.classify({**base, "state": "in-tool", "tool_started": 1000}, 1001,
+                                               screen=screen + self.BOX), "in tool")
+                self.assertEqual(state.liveness(self.cfg, working, True, screen + self.BOX, 1000 + 11 * 60),
+                                 ("blocked", "screen shows 'Please run /login'; no event for 11 min"))
+        self.assertEqual(self.classify(None, 1000, screen="Please run /login"), "blocked", "nothing says that it lives")
 
     def test_dead_process(self):
         p = subprocess.Popen([sys.executable, "-c", "pass"]); p.wait()
@@ -256,8 +337,47 @@ class BackgroundTests(Tmp):
                12: "node mcp-server.js", 13: "make check"}
         with mock.patch.object(state, "_cmdline", side_effect=lambda p: cmd[p]), \
              mock.patch.object(state, "_started_epoch", return_value=500.0):
-            self.assertEqual(state.background_shells(10, children), [("make check", 500.0)])
-            self.assertEqual(state.background_shells(99, children), [])
+            self.assertEqual(state.background_shells(10, children), ([("make check", 500.0)], []))
+            self.assertEqual(state.background_shells(99, children), ([], []))
+
+    def test_a_watcher_never_runs_too_long_and_hides_no_command_that_does(self):
+        def left_running(command, hours):
+            """A Bash call this process, standing in for Claude, started `hours` ago; the pid of the command in it."""
+            shell = subprocess.Popen(["bash", "-c", f": shell-snapshots; {command} & echo $!; wait"],
+                                     stdout=subprocess.PIPE, text=True, start_new_session=True)
+            self.addCleanup(shell.stdout.close)
+            self.addCleanup(shell.wait)
+            self.addCleanup(os.killpg, shell.pid, signal.SIGKILL)
+            began[shell.pid] = time.time() - hours * 3600
+            return int(shell.stdout.readline())
+
+        def session(**beat):
+            state.write_json(self.cfg.beats_dir / "control-fin.json", {
+                "role": "control", "plan": "fin", "state": "idle", "at": time.time(), "pid": os.getpid(),
+                "pid_started": state.start_time(os.getpid()), **beat})
+            (s,) = state.sessions(self.cfg)
+            return s.liveness, s.watching, s.detail
+        began = {}
+        p = mock.patch.object(state, "_started_epoch", began.get)
+        p.start()
+        self.addCleanup(p.stop)
+        watcher = left_running("sleep 61", hours=5)
+        self.assertEqual(session()[:2], ("long tool", False), "not registered: a command like any other")
+        state.write_json(self.cfg.watchers_dir / "w.json",
+                         {"pid": watcher, "pid_started": state.start_time(watcher), "plan": "fin"})
+        self.assertEqual(session(), ("background", True, "its watcher for 300 min"))
+        self.assertEqual(state.sessions(self.cfg)[0].background, ("sleep 61", began[max(began)]), "a page may still look")
+        self.assertEqual(session(state="working")[:2], ("working", False), "in a turn, between two commands")
+        self.assertEqual(session(state="working", at=time.time() - 3600)[0], "stale", "its silence is not hidden")
+        left_running("sleep 62", hours=0.1)
+        self.assertEqual(session(), ("background", False, "sleep 62 for 6 min"), "the younger one is what it waits for")
+        left_running("sleep 63", hours=2)
+        self.assertEqual(session(), ("long tool", False, "background sleep 63 for 120 min (+1 more)"))
+        beside = left_running("sleep 64 & sleep 65", hours=3)  # $! is the second one, and it is the watcher here
+        state.write_json(self.cfg.watchers_dir / "x.json",
+                         {"pid": beside, "pid_started": state.start_time(beside), "plan": "fin"})
+        self.assertEqual(session(), ("long tool", False, "background sleep 64 for 180 min (+2 more)"),
+                         "in one Bash call with a watcher")
 
     def test_real_child_shell_is_seen(self):
         # this process stands in for Claude: a child bash whose cmdline names a shell snapshot
@@ -265,7 +385,7 @@ class BackgroundTests(Tmp):
         child = subprocess.Popen(["bash", "-c", "source /dev/null # shell-snapshots\nsleep 30; true"])
         self.addCleanup(lambda: (child.kill(), child.wait()))
         time.sleep(0.2)
-        shells = state.background_shells(os.getpid(), state._children_map())
+        shells, _ = state.background_shells(os.getpid(), state._children_map())
         self.assertEqual(len(shells), 1)
         self.assertEqual(shells[0][0], "sleep 30")
         self.assertLess(abs(shells[0][1] - time.time()), 30)
@@ -376,7 +496,7 @@ class PlanTests(Tmp):
             - 2026-12-12: active → active (S5 sprint 1 landed)
             - 2026-12-11: created
             """))
-        plan = plans.parse(p)
+        plan = plans.parse(p, p.read_text())
         self.assertEqual(plan.repos, ["composite", "forge"])
         self.assertEqual([(s.key, s.done, s.ticked, s.total) for s in plan.sections],
                          [("1", True, 0, 1), ("2", False, 2, 3)])
@@ -384,13 +504,14 @@ class PlanTests(Tmp):
         self.assertAlmostEqual(plan.fraction, 1 / 3)  # items win over sections
         self.assertEqual(plan.log, [{"at": "2026-12-12", "text": "S5 sprint 1 landed"},
                                     {"at": "2026-12-11", "text": "created"}])
-        self.assertEqual([x.slug for x in plans.load(self.root / "plans", ["active"])], ["p"])
-        self.assertEqual(plans.load(self.root / "plans", ["complete"]), [])
+        notes = plans.read_notes(self.root / "plans")
+        self.assertEqual([x.slug for x in plans.of_status(notes, ["active"])], ["p"])
+        self.assertEqual(plans.of_status(notes, ["complete"]), [])
 
     def test_plan_with_nothing_to_measure(self):
         p = self.root / "plans" / "q.md"
         p.write_text("---\nstatus: active\n---\n# Q\n\n## Goal\ntext\n")
-        self.assertIsNone(plans.parse(p).fraction)
+        self.assertIsNone(plans.parse(p, p.read_text()).fraction)
 
 
 class GuardTests(Tmp):

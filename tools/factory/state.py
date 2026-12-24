@@ -163,7 +163,7 @@ def mark_control(cfg: Config, session_id: str | None, prompt: str) -> Identity |
         return None
     words = [w for w in args if not w.startswith("-")]
     try:
-        plan = _plans.resolve(cfg.plans_dir, cfg.plan_statuses, words[0] if words else None)
+        plan = cfg.plan(words[0] if words else None)
     except _plans.PlanError:
         return None
     ident = Identity(CONTROL_PREFIX + (plan.short_name or plan.slug), "control")
@@ -283,21 +283,27 @@ def _started_epoch(pid: int) -> float | None:
     return btime + int(st[20]) / os.sysconf("SC_CLK_TCK")
 
 
-def background_shells(pid: int | None, children: dict[int, list[int]]) -> list[tuple[str, float]]:
-    """Bash calls of this Claude process still running: (command, started epoch), oldest first.
+def background_shells(pid: int | None, children: dict[int, list[int]],
+                      watchers: frozenset[int] = frozenset()) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
+    """Bash calls of this Claude process still running: (command, started epoch), oldest first; apart from them those that
+    run nothing but one of `watchers` (the pids of live `factory watch` processes), which wait for as long as it takes.
 
     Claude Code runs each Bash call, background ones included, as a child
     `bash -c source ~/.claude/shell-snapshots/...`; the command itself is that shell's child.
     """
-    out = []
+    def only_watches(p: int) -> bool:
+        below = children.get(p, [])
+        return p in watchers or bool(below) and all(map(only_watches, below))
+
+    out, watching = [], []
     for c in children.get(pid or -1, []):
         cmd = _cmdline(c)
         if "shell-snapshots" not in cmd:
             continue  # MCP servers and other helpers
-        grand = children.get(c, [])
+        grand = sorted(children.get(c, []), key=only_watches)  # a command beside a watcher is the one to show
         shown = _cmdline(grand[0]) if grand else "shell"
-        out.append((shown[:160], _started_epoch(c) or time.time()))
-    return sorted(out, key=lambda x: x[1])
+        (watching if only_watches(c) else out).append((shown[:160], _started_epoch(c) or time.time()))
+    return sorted(out, key=lambda x: x[1]), sorted(watching, key=lambda x: x[1])
 
 
 # ---------------------------------------------------------------- watchers (design D11)
@@ -477,7 +483,11 @@ def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = N
 
 def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_over: bool) -> dict:
     """A control's beat takes events of the session that holds the plan only (`control_beat`); `takes_over`: this event
-    makes the session that one."""
+    makes the session that one.
+
+    `turn_started`: when the turn under way began; None once its end was told; missing while no hook saw its start. The end
+    of a turn that is interrupted or fails (no login, a limit) is never told: there it stays until the next prompt.
+    `prompt_id`: the prompt that turn began with. One typed into a turn under way carries the same id."""
     path = cfg.beats_dir / f"{ident.name}.json"
     beat = read_json(path) or {}
     name = event.get("hook_event_name", "")
@@ -494,6 +504,9 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
     state = EVENT_STATE.get(name, beat.get("state", "working"))
     if name == "Notification" and _is_idle_prompt(event):
         state = "idle"  # "waiting for your input" after a minute idle is not a question
+    compacted = name == "SessionStart" and event.get("source") == "compact" and not new_session
+    if compacted:
+        state = beat.get("state", state)  # the conversation was shortened, mostly in the middle of a turn
 
     if ident.role == "control" and held_by_another(beat, event.get("session_id"), pid, started):
         # a new control of the plan takes over (D1); orient names the older one so the owner can close it
@@ -502,6 +515,17 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
     # its session id, and an old pid would show it dead.
     if pid or new_session:
         beat.update(pid=pid, pid_started=started)
+
+    if new_session:
+        beat.pop("turn_started", None)
+    if name in ("Stop", "SessionEnd") or name == "SessionStart" and not compacted:
+        beat["turn_started"] = None
+    elif name == "UserPromptSubmit":
+        prompt = event.get("prompt_id")
+        if not beat.get("turn_started") or not prompt or beat.get("prompt_id") != prompt:
+            beat.update(turn_started=now, prompt_id=prompt)
+    elif name in ("PreToolUse", "PostToolUse") and beat.get("turn_started", now) is None:
+        beat["turn_started"] = now  # it works again and no prompt was told: a hook kept it from ending its turn
 
     beat.update(
         session=ident.name,
@@ -610,7 +634,7 @@ def check(cfg: Config) -> list[str]:
             problems.append(f"decisions file missing: {f}")
     if cfg.plans_dir and not cfg.plans_dir.is_dir():
         problems.append(f"plans folder missing: {cfg.plans_dir}")
-    problems += _plans.control_check(cfg.plans_dir)
+    problems += _plans.control_check(cfg.notes(cfg.plans_dir))
     if cfg.policy and not cfg.policy.is_file():
         problems.append(f"policy file missing: {cfg.policy}")
     if cfg.nightly is not None:
@@ -679,6 +703,7 @@ class Session:
     detail: str = ""
     plan: str | None = None   # its launch record's plan, else its beat's, else the plan whose folder holds its status
     background: tuple[str, float] | None = None  # its oldest Bash call still running after its turn: (command, started)
+    watching: bool = False    # its turn is over and nothing of it runs but its `factory watch`
 
 
 _TRUST = re.compile(r"trust (this|the files in this) (folder|repository|directory|project|workspace)", re.I)
@@ -693,17 +718,46 @@ def asks_trust(screen: str) -> bool:
 _BUSY = re.compile(r"\b(agents?|tests?|gate|make|checks?|suite|runs?|build)\b", re.I)
 
 
+def _ends_with_message(screen: str, words: str) -> bool:
+    """The last thing in the conversation on this screen is a message of Claude Code's own that says `words`: behind its
+    mark, first or after a " · ", as in "∷ Please run /login · API Error: 401 …" or "  ⎿  Not logged in · Please run
+    /login" (2.1.358). While a session works its spinner line stands last, and a prompt or a message comes after."""
+    lines = screen.splitlines()
+    box = [i for i, line in enumerate(lines) if line.startswith("─" * 10)][-2:]  # around the input box
+    talk = lines[:box[0]] if len(box) == 2 else lines
+    last = max((i for i, line in enumerate(talk) if line[:1].strip()), default=0)  # what belongs to it is indented
+    if any(re.match(r"\s+⎿\s+Interrupted\b", line) for line in talk[last:]):
+        return False  # by Esc, in the middle of what stands above
+    own = re.compile(r"(?:[^\w\s❯]|  ⎿)\s+(?:.* · )?" + re.escape(words))
+    return any(own.match(line) for line in talk[last:])
+
+
 def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: float,
              shells: list[tuple[str, float]] | None = None,
-             status: dict | None = None, status_mtime: float | None = None) -> tuple[str, str]:
-    """Classify a session: ok states first, then the ones control must look at.
+             status: dict | None = None, status_mtime: float | None = None,
+             watching_since: float | None = None) -> tuple[str, str]:
+    """Classify a session: what its heartbeat, its processes and its status say, then its screen.
 
-    A session whose turn has ended can still be busy: a Bash call running in the background
-    (seen as a child shell of its process), or a background agent (only its status says so).
-    """
-    for pat in cfg.screen_patterns:
-        if pat and pat in screen:
-            return "blocked", f"screen shows {pat!r}"
+    The words of `screen_patterns` count when Claude Code itself says them at the end of a turn that never ended properly,
+    and otherwise only when the session gives no sign of life: it may just be reading or writing them."""
+    live, detail = _liveness(cfg, beat, in_tmux, screen, now, shells, status, status_mtime, watching_since)
+    shown = [p for p in cfg.screen_patterns if p and p in screen]
+    if shown and live in ("stale", "no heartbeat"):
+        return "blocked", f"screen shows {shown[0]!r}; {detail}"
+    turn_ended = beat is not None and beat.get("turn_started", now) is None
+    if live not in ("ended", "dead", "not running", "needs input") and not turn_ended:
+        for words in shown:
+            if _ends_with_message(screen, words):
+                return "blocked", f"screen shows {words!r}"
+    return live, detail
+
+
+def _liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: float,
+              shells: list[tuple[str, float]] | None, status: dict | None, status_mtime: float | None,
+              watching_since: float | None) -> tuple[str, str]:
+    """A session whose turn has ended can still be busy: a Bash call running in the background (seen as a child shell of
+    its process), or a background agent (only its status says so). Its `factory watch` (`watching_since`) is no such call:
+    it never runs too long, and says nothing about a turn under way."""
     # asked before the first hook runs: what a heartbeat says is then of an earlier session of the name
     if in_tmux and asks_trust(screen) and (beat is None or beat.get("state") == "ended" or not
                                            pid_alive(beat.get("pid"), beat.get("pid_started"))):
@@ -737,6 +791,8 @@ def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: fl
         return "background", f"per its status: waiting on {waiting}"
     if state == "working" and age > cfg.stale_minutes:
         return "stale", f"no event for {age:.0f} min"
+    if state == "idle" and watching_since:
+        return "background", f"its watcher for {(now - watching_since) / 60:.0f} min"
     if state == "idle":
         return "idle", f"for {age:.0f} min"
     return "working", f"last event {age:.0f} min ago"
@@ -776,14 +832,17 @@ def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> lis
         if rec and rec.get("plan"):
             s.plan = rec["plan"]
     children: dict[int, list[int]] | None = None
+    watchers = frozenset(w["pid"] for _, w in _watcher_files(cfg) if w)
     for s in found.values():
         screen = _screen_tail(cfg.tmux_prefix, s.name) if (screens and s.in_tmux) else ""
-        shells = []
+        shells, watching = [], []
         if s.beat and s.beat.get("state") in ("idle", "working") and pid_alive(s.beat.get("pid"), s.beat.get("pid_started")):
             children = _children_map() if children is None else children
-            shells = background_shells(s.beat.get("pid"), children)
-        s.background = shells[0] if shells else None
-        s.liveness, s.detail = liveness(cfg, s.beat, s.in_tmux, screen, now, shells, s.status, s.status_mtime)
+            shells, watching = background_shells(s.beat.get("pid"), children, watchers)
+        s.background = next(iter(shells + watching), None)
+        s.watching = bool(watching) and not shells and s.beat["state"] == "idle"
+        s.liveness, s.detail = liveness(cfg, s.beat, s.in_tmux, screen, now, shells, s.status, s.status_mtime,
+                                        watching[0][1] if watching else None)
     return sorted(found.values(), key=lambda s: -(s.status_mtime or (s.beat or {}).get("at") or 0))
 
 
@@ -1075,5 +1134,5 @@ def inbox(cfg: Config, mark_seen: bool = False, plan: str | None = None) -> list
 def session_dict(s: Session) -> dict:
     d = asdict(s)
     if s.beat:
-        d["beat"] = {k: v for k, v in s.beat.items() if k not in ("pid_started",)}
+        d["beat"] = {"turn_started": None, **{k: v for k, v in s.beat.items() if k not in ("pid_started",)}}
     return d

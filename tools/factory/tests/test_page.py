@@ -16,6 +16,8 @@ import urllib.error
 import urllib.request
 import unittest
 from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
 
 from factory import state, timing
 from factory.server import make_handler
@@ -170,6 +172,7 @@ class PageTests(VaultKit):
         self.assertEqual(next(s for s in snap["sessions"] if s["name"] == "tst-p")["plan"], None)
         self.assertIn("shared question?", [q["question"] for q in snap["asks"] if q["plan"] is None])
         self.assertEqual(sorted(p["slug"] for p in snap["plans"]), ["o", "plain", "the-plan"])
+        self.assertNotIn("status_text", snap["plans"][0], "a controlled plan's stands in its section")
         self.assertEqual([(r["series"], round(r["wall_change_pct"])) for r in snap["timings"]["drift"]],
                          [("make test", 100)])
 
@@ -178,6 +181,30 @@ class PageTests(VaultKit):
         self.note.write_text(self.note.read_text().replace("Building.", "Landing.").replace("| doing |", "| done |"))
         fin = self.plans(self.get("/api/state"))["fin"]
         self.assertEqual((fin["status_text"], fin["doing"], fin["ready"]), ("Landing.", [], ["A2", "B1"]))
+        self.question("asked-just-now", "forge", created="2026-12-02")
+        self.assertIn("asked-just-now", [q["slug"] for q in self.plans(self.get("/api/state"))["oth"]["questions"]])
+
+    def test_a_command_reads_each_note_once_and_the_page_once_a_request(self):
+        read, read_text = [], Path.read_text
+
+        def counted(path, *args, **kw):
+            if path.parent in (self.root / "plans", self.vault / "questions"):
+                read.append(path.name)
+            return read_text(path, *args, **kw)
+        plan_notes, questions = {"the-plan.md", "o.md", "plain.md"}, {p.name for p in (self.vault / "questions").iterdir()}
+        with mock.patch.object(Path, "read_text", counted):
+            for cmd, notes in ((["status", "--json"], plan_notes | questions), (["status", "--plan", "fin"], plan_notes | questions),
+                               (["listening", "--json"], plan_notes), (["check"], plan_notes),
+                               (["orient", "--plan", "fin"], plan_notes | questions),
+                               (["wake", "--plan", "fin", "--dry-run"], plan_notes | questions)):
+                with self.subTest(cmd):
+                    read.clear()
+                    self.factory(*cmd)
+                    self.assertEqual(sorted(read), sorted(notes))
+            for _ in range(2):
+                read.clear()
+                self.get("/api/state")
+                self.assertEqual(sorted(read), sorted(plan_notes | questions), "and again at the next request")
 
     def test_the_page_writes_nothing(self):
         running = timing.running_dir(self.cfg.timing_log)

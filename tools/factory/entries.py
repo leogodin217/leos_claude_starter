@@ -225,7 +225,7 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | 
     plan = e["plan"] if same("plan") else None
     named = e.get("plan") if isinstance(e.get("plan"), str) else None
     try:
-        plan = plan or plans.resolve(cfg.plans_dir, cfg.plan_statuses, named or plan_name or of_landing).short_name
+        plan = plan or cfg.plan(named or plan_name or of_landing).short_name
     except plans.PlanError as exc:
         bad.append(f"plan: {exc}")
     if plan and of_landing and plan != of_landing:

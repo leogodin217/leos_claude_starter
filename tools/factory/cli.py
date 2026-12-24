@@ -57,7 +57,7 @@ def plan_arg(cfg: config.Config, name: str | None) -> plans.Plan | None:
     if name is None:
         return None
     try:
-        return plans.resolve(cfg.plans_dir, cfg.plan_statuses, name)
+        return cfg.plan(name)
     except plans.PlanError as exc:
         raise PlanArgError(str(exc)) from None
 
@@ -70,7 +70,7 @@ def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = Tru
     if plan is not None:
         sess = [s for s in sess if s.plan == plan.short_name]
     shown = sess if all_sessions else [s for s in sess if state.is_current(s, now)]
-    pl = plans.load(cfg.plans_dir, cfg.plan_statuses)
+    pl = cfg.active_plans()
     rulings = state.decisions(cfg, limit=10**6)
     controlled = cfg.controlled_plans()
     if plan is not None:
@@ -97,7 +97,7 @@ def snapshot(cfg: config.Config, all_sessions: bool = False, screens: bool = Tru
         "controlled": [orient.plan_view(cfg, p, sess, running, asks, rulings, now) for p in controlled],
         "decisions": decided[:80],
         "plans": [
-            {**{k: v for k, v in asdict(p).items() if k != "log"}, "fraction": p.fraction,
+            {**{k: v for k, v in asdict(p).items() if k not in ("log", "status_text")}, "fraction": p.fraction,
              "sections": [{**asdict(s), "fraction": s.fraction} for s in p.sections]}
             for p in pl
         ],
