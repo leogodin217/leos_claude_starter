@@ -110,7 +110,8 @@ is written from. `waiting` is not filtered by time.
 
 ## The brief's check
 
-Moved from the trial's `brief.py`, with the same text output. What is new:
+Moved from the trial's `brief.py`. The text is no longer the same to the byte: a part with nothing in it leaves no empty
+sentence, and `compared` names no session. What is new in the check:
 
 - `not_started` ("Not started", told after "Needs you").
 - A brief with a part or field missing gets a named fault instead of a Python error.

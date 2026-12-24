@@ -25,7 +25,7 @@ PROMISE_STATES = {"kept": "Kept", "more_moved": "Kept, and something else moved"
                   "answers_changed": "Kept, but the answers changed", "not_done": "Not done yet",
                   "not_decided": "Not decided yet"}
 UNDONE = ("not_done", "not_decided")
-PROOFS = {"compared": "compared by control or center-design", "fingerprint": "from the session's own fingerprints",
+PROOFS = {"compared": "compared by someone other than the session that did the work", "fingerprint": "from the session's own fingerprints",
           "reported": "from the session's report"}
 
 PR = re.compile(r"pr:([\w-]+)#(\d+)")
@@ -256,19 +256,23 @@ def text(b: dict) -> str:
         out += [f"- **{head}.** {p['what']} *Cost:* {p['cost']} *Again?* {p['again']}"
                 for p in b["problems"] if p["state"] == st]
     out += ["", "## What got done", ""] + [f"- **{x['title']}.** {x['detail']}" for x in b["done"]]
-    out += [f"- Also: {'; '.join(_low(x['what']) for x in b['also_landed'])}.", "", "## Did it do what it promised?", ""]
+    if b["also_landed"]:
+        out += [f"- Also: {'; '.join(_low(x['what']) for x in b['also_landed'])}."]
+    out += ["", "## Did it do what it promised?", ""]
     for p in b["promises"]:
         rows = "; ".join(f"{r['what']}: " + (f"{r['before']}, now {r['now']}" if "before" in r else r["now"])
                          for r in p["rows"])
+        rows = f" {rows}." if rows else ""
         note = f" {p['note']}" if p.get("note") else ""
         beyond, more = p.get("beyond"), ""
         if beyond:
             word = beyond.get("word") or beyond.get("because") or "Waits for your word."
             more = f" **{beyond['what']}.** {beyond['detail']} {word}"
-        out += [f"- **{PROMISE_STATES[p['state']]}:** {p['said']} {rows}.{note}{more} ({PROOFS[p['proof']]})"]
+        out += [f"- **{PROMISE_STATES[p['state']]}:** {p['said']}{rows}{note}{more} ({PROOFS[p['proof']]})"]
     out += ["", "## The road to the release", ""]
     out += [f"{n}. {r['what']}{' (now)' if r['state'] == 'now' else ''}" for n, r in enumerate(b["road"], 1)]
-    out += ["", "Working now: " + "; ".join(f"{w['session']} ({_low(w['what'])})" for w in b["working_now"]) + "."]
+    if b["working_now"]:
+        out += ["", "Working now: " + "; ".join(f"{w['session']} ({_low(w['what'])})" for w in b["working_now"]) + "."]
     return "\n".join(out) + "\n"
 
 

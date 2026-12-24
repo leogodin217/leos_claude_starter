@@ -31,7 +31,7 @@ If you wait: Customers ask for it.
 
 ## Did it do what it promised?
 
-- **Kept:** A loaf weighs what its label says. The large loaf: 640 g, now 800 g. Every loaf was weighed. (compared by control or center-design)
+- **Kept:** A loaf weighs what its label says. The large loaf: 640 g, now 800 g. Every loaf was weighed. (compared by someone other than the session that did the work)
 - **Kept, and something else moved:** Shops open at eight. Opening: 9:00, now 8:00. **They also close later.** At seven, not six. Waits for your word. (from the session's report)
 - **Not decided yet:** The list shows only what can be bought. Rye on the list: yes. (from the session's own fingerprints)
 

@@ -77,6 +77,17 @@ class TextTests(Briefs):
         self.assertEqual((code, out), (0, (FIXTURES / "brief-bakery.md").read_text()))
         self.assertIn("- **Not started.** The till is slow on Saturdays.", out)
 
+    def test_a_part_with_nothing_in_it_leaves_no_empty_sentence(self):
+        self.b.update(also_landed=[], working_now=[])
+        self.b["promises"][2]["rows"] = []
+        code, out = self.brief("show", "-")
+        whole = (FIXTURES / "brief-bakery.md").read_text()
+        for line, instead in (("- Also: the price list is sorted.\n", ""), ("\nWorking now: oven-b (the cold oven).\n", ""),
+                              (" Rye on the list: yes.", "")):
+            self.assertEqual(whole.count(line), 1)
+            whole = whole.replace(line, instead)
+        self.assertEqual((code, out), (0, whole))
+
     def test_a_file_the_text_cannot_be_made_from_is_refused_by_name(self):
         del self.b["problems"][0]["cost"]
         code, out = self.brief("show", "-")
