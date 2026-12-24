@@ -179,6 +179,22 @@ class QuestionTests(Entries):
             self.refused(self.needs(ask), words)
         self.add(self.needs(ruled, state="in_progress"))  # decided, and being done
 
+    def test_an_entry_follows_a_replaced_question_to_the_last_one(self):
+        first = self.question("Rent one?")
+        ident = self.add(self.needs(first))["id"]
+        text = lambda: self.factory("entry", "list")[1]
+        self.assertNotIn("took the place of", text())
+        second = self.question("Rent one for a year?", "fin", "--replace", first)
+        last = self.question("Rent one for two years?", "fin", "--replace", second)
+        before = self.snapshot_files()
+        (e,) = self.entry("list", "--open")[1]["entries"]
+        self.assertEqual((e["id"], e["ask"], e["ask_was"]), (ident, last, first))
+        self.assertIn(f"    asks {last}, which took the place of {first}", text())
+        self.assertEqual(self.snapshot_files(), before, "the entry says what its writer wrote")
+        code, out = self.entry("add", given=self.needs(first))
+        self.assertEqual(code, 1)
+        self.assertIn(f"is replaced by {last}, so", out["problems"][0], "a new entry names the last one itself")
+
     def test_an_entry_outlives_its_question(self):
         ask = self.question()
         ident = self.add(self.needs(ask))["id"]

@@ -228,6 +228,18 @@ class QuestionTests(Briefs):
         self.assertEqual(self.factory("asks", "withdraw", self.RYE_ID, "--reason", "The mill has rye.")[0], 0)
         self.assertEqual(self.faults(), [f"decision rye: ask {self.RYE_ID}: that question was withdrawn: The mill has rye."])
 
+    def test_a_replaced_question_names_the_one_that_took_its_place(self):
+        ident, f = self.RYE_ID, self.root / "q.json"
+        for why in ("The mill has none until April.", "The mill has none until May."):
+            f.write_text(json.dumps({**RYE, "why_now": why}))
+            code, out = self.factory("ask", "--session", "control-fin", "--file", str(f), "--replace", ident)
+            self.assertEqual(code, 0, out)
+            ident = out.strip()
+        self.assertEqual(self.faults(), [f"decision rye: ask {self.RYE_ID}: question {ident} took its place: name that "
+                                         "one, and say what it says"], "the last one, not the one between")
+        self.rye["ask"] = ident
+        self.assertEqual(self.faults(), [])
+
     def test_one_without_an_ask_passes_and_the_check_says_what_that_means(self):
         self.rye["ask"] = None
         del self.names["ask"]

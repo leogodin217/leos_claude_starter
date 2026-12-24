@@ -282,7 +282,8 @@ Design, fields and decisions: `docs/sprints/center/k3-entries.md`. A brief writt
 context not written down at the time is lost. So control writes an **entry straight after reading a report**, when it
 knows the most: what is now true, what went wrong (when it breaks), what was promised and later whether it held. A
 question for the owner is not an entry; it is an ask. A problem that needs the owner names it by its id, and is refused
-when the plan has no such question or it is settled.
+when the plan has no such question or it is settled. When that question is replaced later, the entry follows: `entry
+list` gives the question that took its place.
 
 | Command | Use |
 |---|---|

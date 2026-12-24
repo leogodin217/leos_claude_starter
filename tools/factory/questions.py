@@ -159,6 +159,13 @@ def view(ask: dict, form: str, answer: dict | None, ruling: dict | None, in_stat
     }
 
 
+def current(by_id: dict[str, dict], ident: str) -> str:
+    """The question that stands where `ident` was asked: itself, or the last of those that took its place."""
+    while (q := by_id.get(ident)) and q["state"] == REPLACED and q["closed"]["replaced_by"]:
+        ident = q["closed"]["replaced_by"]
+    return ident
+
+
 def choices(ask: dict) -> dict[str, str]:
     """What an answer may choose: id -> the words it stands for. A small question without options has one, its
     recommended answer."""

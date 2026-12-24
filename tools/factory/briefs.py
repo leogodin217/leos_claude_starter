@@ -177,11 +177,6 @@ def faults(cfg: Config, b) -> list[str]:
     return bad + [f"source {x}: it has not landed" for x in sorted(waiting)]
 
 
-def _questions(cfg: Config) -> dict[str, dict]:
-    """Every registered question by its id. No running session is needed: its `ask:` line is not for a brief."""
-    return {q["id"]: q for q in state.asks(cfg, [], past=True)}
-
-
 def _ask_faults(d: dict, asked: dict[str, dict]) -> list[str]:
     """What keeps the page from passing this decision's answer on: the question it names is not there, or it says or
     offers something else, so that a button would store what the owner did not read."""
@@ -193,6 +188,8 @@ def _ask_faults(d: dict, asked: dict[str, dict]) -> list[str]:
         return [f"ask {ask!r}: there is no such question (factory asks --all lists them)"]
     if q["form"] != questions.FULL:
         return [f"ask {ask}: that question is not registered in full (factory ask --file), so it has no answers to choose"]
+    if q["state"] == questions.REPLACED:
+        return [f"ask {ask}: question {questions.current(asked, ask)} took its place: name that one, and say what it says"]
     if q["state"] == questions.WITHDRAWN:
         return [f"ask {ask}: that question was withdrawn: {q['closed']['reason']}"]
     same = ("question", "recommended", *(["say"] if d.get("weight") == "small" else []))
@@ -210,7 +207,7 @@ def _offers(options) -> str:
 
 def warnings(cfg: Config, b: dict) -> list[str]:
     """What the writer of a brief without faults should know before storing it."""
-    asked = _questions(cfg)
+    asked = state.registered(cfg)
     unasked = [d["id"] for d in b["decisions"] if not d.get("ask")]
     out = [f"cannot be answered from the page, for want of an ask: {', '.join(unasked)}"] if unasked else []
     return out + [f"decision {d['id']}: its question is {asked[d['ask']]['state'].replace('_', ' ')}, so it takes no "
@@ -223,7 +220,7 @@ def check(cfg: Config, b) -> tuple[list[str], int]:
     if bad := _shape(b):
         return bad, 0
     bad = faults(cfg, b)
-    asked = _questions(cfg)
+    asked = state.registered(cfg)
     bad += [f"decision {d.get('id')}: {f}" for d in b["decisions"] for f in _ask_faults(d, asked)]
     # Everything that landed in the period is somewhere in the brief (rule 2).
     landed, unread = landings(cfg, b)

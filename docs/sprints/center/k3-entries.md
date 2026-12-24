@@ -94,6 +94,9 @@ refused, 2 usage or configuration. A refusal with `--json`: `{"ok": false, "prob
  "waiting": [{"...": "the same fields; its landing has not happened"}]}
 ```
 
+When the question an entry names (`ask`) was replaced, `list` gives in `ask` the one that stands in its place now, the last
+if there were several, and the entry's own in `ask_was`. The file does not change.
+
 `open` is worked out at reading: a problem that is not handled; a promise not decided, not done, or with a `beyond`
 that has neither the owner's `word` nor a `because`. Finished work is never open.
 
@@ -116,7 +119,8 @@ Moved from the trial's `brief.py`, with the same text output. What is new:
 - `covers.from` before `covers.to`, and that not after `written_at`: a brief cannot claim a time it has not seen.
 - **A decision with an `ask` says what its registered question says:** the same `question`, `recommended`, options (each `id`
   and `label`, in any order) and, for a small one, `say`. Otherwise a button would store something the owner did not read.
-  The question must be there, registered in full and not withdrawn. `why_now`, `because`, the options' results and the
+  The question must be there, registered in full and not withdrawn; for a replaced one the fault names the question that
+  took its place. `why_now`, `because`, the options' results and the
   rest may be put in other words: no button says them.
 - A decision without an `ask` passes, with a warning that names it: the page has no question to send its answer to. So
   does one whose question takes no answer any more (picked up, or ruled).
@@ -163,3 +167,8 @@ main = "main"
    the buttons are missing). Would change it: the first brief written with K2 live that still has one.
 13. **A question that is ruled or picked up is a warning too.** Lost: a fault (control may rule while the brief is being
    written, and a decision that is made but not carried out may belong in it). A withdrawn one is a fault: nobody asks it.
+14. **An entry follows a replaced question by itself, when it is read.** `ask --replace` says that the new question stands
+   where the old one did, so nothing is left to decide. Lost: only telling (the owner's page would lead to a dead
+   question until control had changed each entry by hand); writing the new id into the entries (`ask` would need the
+   entries' lock beside its own, and an entry would change that nobody changed). A brief's decision does not follow: it
+   holds the question's words, and those are others now.

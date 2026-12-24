@@ -770,6 +770,11 @@ def asks(cfg: Config, sess: list[Session], past: bool = False) -> list[dict]:
     return [questions.view(a, form, answer_of.get(a["id"]), ruling_of.get(a["id"]), a["id"] in said) for a, form in forms]
 
 
+def registered(cfg: Config) -> dict[str, dict]:
+    """The questions by id, without looking at the running sessions: an unanswered `ask:` line is not among them."""
+    return {v["id"]: v for v in asks(cfg, [], past=True)}
+
+
 def _answerable(v: dict) -> bool:
     """A page may still answer it. A worker's status line can be answered, read or not, until the worker rewrites it."""
     if v["form"] == questions.LINE:

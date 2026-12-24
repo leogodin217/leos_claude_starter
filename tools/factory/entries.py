@@ -136,7 +136,7 @@ def _ask_faults(cfg: Config, e: dict, plan: str) -> list[str]:
         whose = f", it is of plan {q['plan']}" if q else ""
         return [f"ask {e['ask']}: plan {plan} has no question of that id{whose} (factory asks --plan {plan} lists them)"]
     if e.get("state") == "needs_you" and q["state"] in (questions.RULED, questions.WITHDRAWN, questions.REPLACED):
-        by = f" by {q['closed']['replaced_by']}" if q["state"] == questions.REPLACED else ""
+        by = f" by {questions.current(state.registered(cfg), e['ask'])}" if q["state"] == questions.REPLACED else ""
         return [f"ask {e['ask']}: that question is {q['state']}{by}, so it asks the owner nothing: name the one that does, "
                 "or give another state"]
     return []
@@ -367,6 +367,10 @@ def select(cfg: Config, since: datetime | None = None, open_too: bool = False, k
     became true or changed from then on; `open_too` keeps, or adds to that, what is open whatever its age."""
     found = [{**e, "open": is_open(e)} for e in load_all(cfg)
              if (kind is None or e["kind"] == kind) and (plan is None or e["plan"] == plan)]
+    asked = state.registered(cfg)
+    for e in found:  # a replaced question's entry follows; its file keeps the id it was written with
+        if "ask" in e and (now := questions.current(asked, e["ask"])) != e["ask"]:
+            e.update(ask=now, ask_was=e["ask"])
     found.sort(key=lambda e: (briefs.when(e["at"]), e["id"]), reverse=True)
     keep = lambda e: (since is None and not open_too) or (since is not None and briefs.when(e["at"]) >= since) \
         or (open_too and e["open"])
@@ -382,5 +386,6 @@ def as_text(e: dict) -> str:
     waits = e.get("on_landing")
     return "\n".join([f"{head}  [{e['plan']}]  {e['id']}", f"    {first}" + (f"  {rest}" if rest else ""),
                       f"    {', '.join(e['sources'])}"]
+                     + ([f"    asks {e['ask']}, which took the place of {e['ask_was']}"] if "ask_was" in e else [])
                      + ([f"    waits for {', '.join(_landings(waits['sources']))}: then {', '.join(sorted(waits))} change"]
                         if waits else []))
