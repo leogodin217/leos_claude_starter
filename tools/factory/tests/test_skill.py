@@ -7,10 +7,11 @@ import json
 import os
 import re
 import subprocess
+import tomllib
 import unittest
 from pathlib import Path
 
-from factory import briefs, cli, entries, listening, questions
+from factory import briefs, cli, config, entries, guards, listening, questions
 from factory.tests._support import Project
 
 REPO = Path(__file__).resolve().parents[3]
@@ -111,6 +112,16 @@ class SkillTests(unittest.TestCase):
         section = guide.split("## Statements about data, and the old copies\n")[1].split("\n## ")[0]
         example = json.loads(re.search(r"```json\n(.*?)```", section, re.S).group(1))
         self.assertEqual(briefs.promise_faults(example), [], "the example is a promise the kit takes")
+
+    def test_what_a_comparison_found_is_settled_and_both_gates_are_named(self):
+        flat = " ".join(TEXT.split())
+        for rule in ("`factory data settle <id> <key> --because \"<why>\"`", "A fault is not explained, it is fixed",
+                     "Before you close a plan: `factory data check --plan P`", "`factory data check --release <tag> <packs>`, on the very files that go out",
+                     "Only the owner lets either through with something open (`--ask`)"):
+            self.assertIn(rule, flat)
+        guide = (REPO / "docs" / "factory.md").read_text()
+        section = tomllib.loads(re.search(r"```toml\n(\[comparison\].*?)```", guide, re.S).group(1))
+        self.assertEqual((set(section["comparison"]), section["guard"]["rules"][0]["check"] in guards.CHECKS), (set(config.Comparison.__annotations__), True))
 
     def test_questions_for_the_owner_are_registered_never_kept_as_prose(self):
         flat = " ".join(TEXT.split())
