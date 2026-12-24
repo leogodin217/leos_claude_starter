@@ -267,7 +267,7 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | 
     if "session" in e and not same("session"):
         bad += _session_faults(cfg, e["session"])
     if bad:
-        raise EntryError(*bad)
+        raise EntryError(*dict.fromkeys(bad))
     return {**e, "plan": plan}
 
 

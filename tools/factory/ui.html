@@ -84,6 +84,18 @@
   .ask .q { margin: 4px 0 8px; white-space: pre-wrap; }
   .ask .rec { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
   .ask .given { font-size: 13px; margin-bottom: 6px; }
+  .ask .try { border: 1px solid var(--line); border-radius: 4px; background: var(--bg); padding: 8px 10px; margin-bottom: 8px; font-size: 13px; }
+  .ask .try b { font-weight: 600; }
+  .ask .try ol { margin: 8px 0; padding-left: 22px; }
+  .ask .try li { margin-bottom: 8px; overflow-wrap: anywhere; }
+  .ask .try .copied { display: flex; gap: 8px; align-items: flex-start; margin: 4px 0; }
+  .ask .try code { flex: 1; min-width: 0; font-size: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 4px;
+                   padding: 4px 7px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .ask .try button { flex: none; min-width: 5.2em; }
+  .ask .try .copied + b { display: block; margin-top: 8px; }
+  @media (max-width: 520px) { .ask .try .copied { flex-direction: column; } .ask .try code { align-self: stretch; } .ask .try ol { padding-left: 18px; } }
+  .ask .try a { color: var(--fill); overflow-wrap: anywhere; }
+  .ask .try a:focus-visible { outline: 2px solid var(--fill); outline-offset: 2px; }
   .ask .opts { display: flex; flex-wrap: wrap; gap: 6px; }
   .ask .opt { display: flex; gap: 8px; align-items: baseline; border: 1px solid var(--line); border-radius: 4px;
               background: var(--bg); padding: 5px 10px 5px 8px; font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
@@ -301,6 +313,27 @@ const label = (a, id) => (choices(a).find(o => o.id === id) || {label: id}).labe
 const toControl = a => `control${a.plan ? " of " + a.plan : ""}`;
 const noteHtml = n => n ? `<div class="note ${n.saved ? "saved" : "refused"}"><b>${n.saved ? "Saved" : "Not saved"}</b> ${esc(n.text)}</div>` : "";
 
+// Where the thing is and how to try it. An http(s) address is a link; anything else is text with a button that copies it.
+const isLink = x => /^https?:\/\//i.test(x);
+// What can be copied: 0 is the place, n what step n opens or runs.
+const toCopy = (t, n) => n ? t.steps[n - 1].run || t.steps[n - 1].where : t.where;
+function copyBox(t, n, name) {
+  const x = toCopy(t, n);
+  return isLink(x) ? `<div class="copied"><a href="${esc(x)}" target="_blank" rel="noopener noreferrer" data-part="go:${n}">${esc(x)}<span class="unseen"> (opens in a new tab)</span></a></div>`
+    : `<div class="copied"><code>${esc(x)}</code><button type="button" data-part="copy:${n}" aria-label="${esc(name)}">Copy</button></div>`;
+}
+function tryBox(a) {
+  const t = a.try;
+  if (!t) return "";
+  const paths = [t.where, ...t.steps.map(s => s.where)].some(x => x && !isLink(x)), runs = t.steps.some(s => s.run);
+  return `<div class="try" role="group" aria-label="Where it is and how to try it">
+      <b>Where it is</b>${copyBox(t, 0, "Copy the place")}
+      <b>How to try it</b><ol>${t.steps.map((s, i) => `<li>${esc(s.do)}${s.run ? copyBox(t, i + 1, `Copy the command of step ${i + 1}`) : s.where ? copyBox(t, i + 1, `Copy the place of step ${i + 1}`) : ""}${s.see ? `<div class="hint">Then: ${esc(s.see)}</div>` : ""}</li>`).join("")}</ol>
+      ${runs ? `<div class="hint">A command: paste it into any terminal on this machine and press Enter. It goes to the right folder by itself.</div>` : ""}
+      ${paths ? `<div class="hint">A path: this page cannot open it. Copy it, and paste it where your editor or file window asks what to open.</div>` : ""}
+    </div>`;
+}
+
 // Above the choice, always: that it does not send.
 function howTo(a) {
   const some = choices(a).length > 0;
@@ -331,7 +364,7 @@ function askCard(a) {
       <div class="q" id="q-${esc(a.id)}">${esc(a.question)}</div>
       ${a.answer ? `<div class="given">Answer: ${esc(a.answer.text)} <span class="rec">(${esc(cameFrom(a.answer))})</span></div>` : ""}
       ${rec("Why now", a.why_now)}${rec("Recommends", a.recommendation)}${rec("Impact", a.impact)}
-      ${howTo(a)}
+      ${tryBox(a)}${howTo(a)}
       ${some ? `<div class="opts" role="radiogroup" aria-labelledby="q-${esc(a.id)}" aria-describedby="how-${esc(a.id)}">${choices(a).map(o => `<label class="opt"><input type="radio" name="opt-${esc(a.id)}" value="${esc(o.id)}" data-part="opt:${esc(o.id)}"${picked[a.id] === o.id ? " checked" : ""}><span>${esc(o.label)}${o.id === a.recommended ? " (recommended)" : ""}${o.result ? `<small>${esc(o.result)}</small>` : ""}</span></label>`).join("")}</div>${send}${box}` : `${box}${send}`}
       ${rec(a.recommended_by ? `Why (recommended by ${a.recommended_by})` : "Why", a.because)}${rec("Evidence", (a.evidence || []).join(" "))}
       ${rec("Settles", a.decides > 1 ? `${a.decides} things at once; the whole list: ${a.whole_list}` : "")}${rec("Also touches", a.touches)}
@@ -646,8 +679,23 @@ document.addEventListener("click", async e => {
     forget(id);
     delete notes[id];
     keepingPlace(drawAsks);
-  } else if (part === "send" && !sending[id] && unsent(id)) await send(id);
+  } else if (part.startsWith("copy:")) await copy(e.target, toCopy(seen[id].try, +part.slice(5)));
+  else if (part === "send" && !sending[id] && unsent(id)) await send(id);
 });
+
+// A browser lets only a page of this machine (127.0.0.1, localhost) copy; elsewhere the text is marked for Ctrl+C.
+async function copy(button, text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    button.textContent = "Copied";
+    say(`Copied: ${text}`);
+  } catch {
+    getSelection().selectAllChildren(button.previousElementSibling);
+    button.textContent = "Ctrl+C";
+    say("Not copied: the text is marked, press Control and C.");
+  }
+  setTimeout(() => { button.textContent = "Copy"; }, 4000);
+}
 
 async function send(id) {
   const option = picked[id], typed = drafts[id] || "";

@@ -323,9 +323,9 @@ class PageTests(VaultKit):
             "options": [{"id": "paint", "label": "Paint it", "result": "Two days of work."},
                         {"id": "wait", "label": "Wait", "result": "A wet winter."}],
             "recommended": "paint", "because": "Bare wood rots.", "recommended_by": "the neighbour",
-            "evidence": ["Two boards went last year."], "touches": "The fence.", "decides": 3, "whole_list": "file:~/boards.md", "waiting_costs": "Too late after the frost.",
+            "evidence": ["Two boards went last year."], "touches": "The fence.", "try": "nothing", "decides": 3, "whole_list": "file:~/boards.md", "waiting_costs": "Too late after the frost.",
             "discuss": "control-fin", "sources": ["file:~/shed.md"]}
-    SMALL = {"weight": "small", "question": "Bin the brushes?", "decides": 1, "recommended": "yes", "say": "Yes, today.",
+    SMALL = {"weight": "small", "question": "Bin the brushes?", "decides": 1, "try": "nothing", "recommended": "yes", "say": "Yes, today.",
              "because": "Nobody uses them.", "sources": ["file:~/shed.md"]}
 
     def ask(self, q: dict) -> str:
@@ -350,6 +350,52 @@ class PageTests(VaultKit):
         html = self.render()["plan-fin-asks"]["html"]
         self.assertIn("Answer: Paint it. in green", html)
         self.assertIn("(the status page)", html)
+
+    def test_where_it_is_and_how_to_try_it_stands_above_the_choices(self):
+        shed = self.root / "a & 'c'"
+        shed.mkdir()
+        run = f'cd "{shed}" && ls | wc -l'
+        i = self.ask({**self.FULL, "try": {"where": str(shed), "steps": [
+            {"do": "Count <i>all</i> boards.", "run": run, "see": "A number & no more."},
+            {"do": "Open the photo.", "where": "https://shed.example/?a=1&b=\"2\""}, {"do": "Look up.", "where": str(shed)}, {"do": "Think."}]}})
+        el = self.render(f"""
+          const id = "{i}", box = {{}}, press2 = async n => {{ const b = {{dataset: {{part: `copy:${{n}}`}}, previousElementSibling: box,
+              classList: {{contains: () => false}}, closest: () => cardFor(id)}};
+            for (const fn of listeners.click) await fn({{target: b}}); return b.textContent; }};
+          const copied = out.copied = [];
+          Object.defineProperty(globalThis, "navigator", {{value: {{clipboard: {{writeText: async t => {{ copied.push(t); }}}}}}, configurable: true}});
+          out.button = await press2(1); out.told = el("said").textContent;
+          await press2(0); await press2(3);
+          globalThis.navigator.clipboard = undefined;
+          globalThis.getSelection = () => ({{selectAllChildren(e) {{ out.marked = e === box; }}}});
+          out.refused = await press2(1); out.toldRefused = el("said").textContent;
+          out.posted = posted.length; out.shown = asks();
+          for (const p of [snap, ...snap.controlled]) for (const a of p.asks) if (a.id === id) a.try.where = "javascript:alert(1)";
+          await tick(); out.script = asks();
+        """)
+        html = el["shown"].split("Paint the shed?", 1)[1]
+        esc = lambda s: s.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace('"', "&quot;").replace("'", "&#39;")
+        order = ["Why now: Frost is due.", "Where it is</b>", f"<code>{esc(str(shed))}</code>", "How to try it</b>", "Count &lt;i&gt;all&lt;/i&gt; boards.",
+                 f"<code>{esc(run)}</code>", "Then: A number &amp; no more.", "Open the photo.", 'href="https://shed.example/?a=1&amp;b=&quot;2&quot;"',
+                 "paste it into any terminal", "this page cannot open it", "Choosing does not send yet", 'type="radio"']
+        at = [html.find(x) for x in order]
+        self.assertEqual((at, -1 in at), (sorted(at), False))
+        self.assertIn('target="_blank" rel="noopener noreferrer"', html)
+        self.assertEqual((html.count("<a "), html.count(">Copy</button>")), (1, 3), "a path and a command are text with a button")
+        for name in ("Copy the place", "Copy the command of step 1", "Copy the place of step 3"):
+            self.assertIn(f'aria-label="{name}"', html)
+        self.assertEqual((el["copied"], el["button"], el["told"]), ([run, str(shed), str(shed)], "Copied", f"Copied: {run}"))
+        self.assertEqual((el["refused"], el["marked"], el["toldRefused"]),
+                         ("Ctrl+C", True, "Not copied: the text is marked, press Control and C."))
+        self.assertEqual(el["posted"], 0)
+        self.assertNotIn('href="javascript', el["script"])
+        self.assertIn("<code>javascript:alert(1)</code>", el["script"])
+
+    def test_a_question_with_nothing_to_try_shows_no_empty_box(self):
+        self.ask(self.FULL)
+        html = self.render()["plan-fin-asks"]["html"]
+        self.assertIn("Paint the shed?", html)
+        self.assertNotIn('class="try"', html)
 
     def test_a_posted_option_is_stamped_as_the_status_pages(self):
         i = self.ask(self.FULL)

@@ -49,6 +49,7 @@ ROOF = {"weight": "large", "question": "Mend the roof before winter?", "why_now"
         "options": [{"id": "mend", "label": "Mend it now", "result": "Two days, and the tools stay dry."},
                     {"id": "wait", "label": "Leave it", "result": "The bench stays wet."}],
         "recommended": "mend", "because": "The wood is here.", "evidence": ["A bucket fills in 3 nights."], "touches": "Nothing else.",
+        "try": {"where": "http://localhost:8/roof", "steps": [{"do": "Look at the left corner.", "see": "A dark spot over the bench."}]},
         "waiting_costs": "The first snow is near.", "discuss": "control-fin", "sources": ["file:~/shed/roof.md"]}
 
 
@@ -650,6 +651,19 @@ class NeverStuckTests(Shed):
         self.assertEqual(job["why"], None)
         return briefs.load(self.cfg, job["brief"])
 
+    def test_an_undone_promise_that_once_said_something_moved_does_not_keep_the_owner_from_a_brief(self):
+        moved = {"state": "not_done", "beyond": {"what": "The door too", "detail": "It is green."},
+                 "asked": [{"ask": "Which colour?", "before": "none", "now": "green"}]}
+        path = self.cfg.entries_dir / f"{self.paint}.json"
+        rows = [{"what": "The bench", "now": "bare"}]
+        state.write_json(path, {**state.read_json(path), "rows": rows, **moved})
+        floor = {"id": "floor", "said": "The floor gets paint.", "rows": rows, "proof": "reported", "sources": ["file:x"]}
+        self.store({**self.last, "promises": [{**floor, **moved}]}, read=True)
+        reply = self.reply()
+        reply["promises"][0].update(state="not_done", rows=rows)
+        reply["promises"].append({**floor, "state": "not_done"})
+        self.assertEqual([p["id"] for p in self.ready(reply)["promises"]], ["paint", "floor"])
+
     def test_a_road_that_moves_while_it_is_written_ends_the_run_at_once(self):
         entries.change(self.cfg, self.varnish, {"state": "done"}, [])
         reply = self.reply()
@@ -789,7 +803,7 @@ class InstructionTests(unittest.TestCase):
 
     def test_it_names_every_part_and_field_the_kit_asks_for(self):
         for word in (*writer.SAYS, "settled", "entry", "ask", "sources", "period", *briefs.TELLS,
-                     "needs_you", "nothing_else", "beyond", "no_work", "{id|words}"):
+                     "needs_you", "nothing_else", "beyond", "no_work", "{id|words}", "`try`"):
             with self.subTest(word=word):
                 self.assertIn(word, self.TEXT)
 

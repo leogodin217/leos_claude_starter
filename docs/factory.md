@@ -236,11 +236,34 @@ a page, or in the conversation. Design and decisions: `docs/sprints/center/k2-qu
 | `recommended_by` | may | may | whose recommendation, when not control's; filled in with the session's name when another session asks |
 | `decides` | may | needed | how many things it settles that the owner could want to answer differently. More than one is refused in a small question, and `whole_list` must say where all are listed (`file:<path>`) |
 | `touches` | needed | may | what else changes with it ("Nothing else." after a look) |
+| `try` | needed | needed | where the thing is and how to try it (below), or `"nothing"`: there is nothing to look at, open or run |
 | `short`, `letter`, `road`, `invented`; on an option `fact`, `also`, `no_work`, `road` | may | may | what the pages can use (the brief's `format-requests.md`). A `road` names steps by their entries' ids, and one that is not there is refused |
 
 Its texts are in plain words, by the same check as a brief's (`words.py`, and `[brief] words`): a question with a PR
 number, a hash, an item code or a record word in its text is refused, and so is "tonight", "this morning" or "tomorrow": it is read on
 another day, and a brief copies it word for word. The short form is not checked.
+
+**Where it is, and how to try it.** `try` is an object with two fields, both needed. Design: `docs/sprints/center/k12-where-and-how.md`.
+
+```json
+{"where": "~/shed/photos",
+ "steps": [{"do": "Look at the side by the fence.", "where": "~/shed/photos/side.jpg"},
+           {"do": "Count the grey boards.", "run": "cd ~/shed && ./count.sh", "see": "One number."}]}
+```
+
+| | |
+|---|---|
+| `where` | the place: a web address (http or https), or the whole path of a folder or file, from `/` or `~/`. 300 characters at most |
+| `steps` | 1 to 8, in order. Each has `do`, a plain sentence; then `where` (what to open) or `run` (a command), never both; and maybe `see`, what one then sees. A sentence has 200 characters at most, a command 300 |
+
+- **Every step works for someone who has done nothing before it,** in any terminal: a command begins with its folder, `cd <whole path> && ...`,
+  or it is refused. Who writes the steps does them once, as written, before asking.
+- **Asked once, the kit looks on this machine** and refuses a path that is not there, a folder that is none, and a command that a shell in that folder does not
+  find. It runs nothing, and calls no web address. Placeholders (`<name>`, `...`, `path/to/`, `YOUR_NAME`) are refused too; the first two may stand in the quotes of a command.
+- `where` and `run` are not held to the plain words; `do` and `see` are.
+- **`"nothing"` is not believed** when a text of the question sends its reader somewhere: a path from `~/` or a folder such as `/home`, an address, or words such as "see for yourself", "have a look"
+  and "before you answer". The refusal names them.
+- What is stored: the object with `~/` written out in each `where` (a shell knows `~`, other programs do not), or, for `"nothing"`, no `try` at all.
 
 **Half a character** (a lone surrogate: `"\ud83d"` is valid JSON, and no text) is refused, with its place, in every text of a
 question, an answer, a ruling, an entry and a brief, however it comes in: once stored, every command that prints it would crash.
@@ -270,7 +293,9 @@ page.
 | `ruling` | null, or `at`, `text` |
 | `closed` | null, or `at`, `how` (`withdrawn`, `replaced`), `reason`, `replaced_by` |
 
-The other fields of the first table are there when the question has them.
+The other fields of the first table are there when the question has them. `try` is absent or the whole object, in a question and in a brief's decision alike:
+`where` and each step's `do` are there, a step's `where`, `run` and `see` may be absent. A `where` that begins with `http://` or `https://` can be a link; every other
+`where`, and `run`, is text to copy as it stands.
 
 **A page's host** reads with `asks --all --json` or `asks show ID --json`, and answers with
 
@@ -424,6 +449,24 @@ brief tells it under "Done, but not as it said".
 option names steps of the brief's own road, or the brief is refused. A step of the road has `id`, `what` and `state` (not `done`), and may have
 `session`, `decision` (the one it waits for), `plan` and `entry`; when the steps are of several plans, each plan's stand together and the text numbers them apart. `entry` on a problem, a promise or finished work names the entry it tells; one
 that tells several names a list (a promise only one). `missing` is a list of sentences: what the records do not hold.
+A decision has the `try` of its question, word for word, or the brief is refused; whether the thing is still there is not looked up again.
+
+**A part that may be left out is refused when it is there and no page can draw it;** null counts as left out:
+
+| Of | Part | Form |
+|---|---|---|
+| a promise | `beyond.shows` | a list of rows, each `what`, `now`, maybe `before` |
+| | `beyond.back` | the decision it becomes when the owner sends it back: texts, `options` with `id` and `label`, `recommended` one of them. Its `question` is a text or not there: null would hide what moved |
+| | `beyond.word`, `beyond.because`, `note`, `decision`; `beyond.needs_word`, `nothing_else` | texts; true or false |
+| | `asked` | a list of `ask`, `before`, `now`, maybe `note` |
+| | `weight` | `small` or `large` |
+| a decision | `short`, `letter`, `invented` and every other text it may be without | texts; `letter` offers every option, and no other |
+| | `road`; on an option `road`, `fact`, `also`, `no_work` | `{"to"}`; `{"from", "to"}`, texts, true or false. No two options share an id |
+| a problem, a step | `road`, `decision`; `session`, `decision` | texts |
+| the brief | `invented` | a sentence or a list of them |
+
+A promise that is `not_done` or `not_decided` has no `beyond` and no `asked`: nothing has moved yet. (The writer of a brief is not shown them on an older one.) `entry add` and `set` hold a promise and a problem to the same. A brief
+that was stored before is not checked again: `brief list` and `show` give it as it is.
 
 ## A brief when the owner asks, and what they have read
 
@@ -622,6 +665,10 @@ restart. Within one request, and within one command, each note is read once (`Co
 - **Shared below**: problems (red banner), the machine (full use or quiet), the nightly and its signals, timing drift
   (series of the timing log past `nightly.drift_pct` of their median, by at least the nightly's floors), plans without control ("Other plans", shown as
   before), the sessions and asks of no controlled plan, and every decision and milestone with a filter.
+
+A question with a `try` shows it above the choices: where the thing is, and the steps with what one then sees. An http or https address is a link that
+opens in a new tab, so that an answer in the making stays; nothing else becomes a link. A path or a command is text with a button that copies it, and the page says what to do with
+each. Where the browser does not let the page copy (it does on `127.0.0.1` and `localhost`), the text is marked, and the button says Ctrl+C.
 
 A question shows its reasons, its options and, once answered, the answer and where it came from. **Choosing does not
 send,** and the page says so. Once an option is chosen or words are written, a button right below the options (below the text

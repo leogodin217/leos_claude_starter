@@ -11,7 +11,7 @@ import tomllib
 import unittest
 from pathlib import Path
 
-from factory import briefs, cli, config, entries, guards, listening, questions
+from factory import briefs, cli, config, entries, guards, listening, questions, trying
 from factory.tests._support import Project
 
 REPO = Path(__file__).resolve().parents[3]
@@ -137,6 +137,14 @@ class SkillTests(unittest.TestCase):
         said = flat.split("`small` has an answer to accept:")[1].split(" - **")[0]
         for k in small:
             self.assertRegex(said, rf'[`"]{k}\b', "each field a small one needs is named")
+
+    def test_where_a_thing_is_and_how_to_try_it_is_stated(self):
+        flat = " ".join(TEXT.split())
+        for rule in ("**`try`: where it is and how to try it,**", 'else `"try": "nothing"`', "Each step works for someone who did nothing before it",
+                     "Do the steps once yourself, as written, before you ask."):
+            self.assertIn(rule, flat)
+        guide = (REPO / "docs" / "factory.md").read_text().split("**Where it is, and how to try it.**")[1]
+        self.assertEqual(trying.faults(json.loads(re.search(r"```json\n(.*?)```", guide, re.S).group(1))), [], "the guide's example has the right form")
 
     def test_what_a_brief_needs_of_the_texts_is_stated(self):
         flat = " ".join(TEXT.split())
