@@ -276,7 +276,8 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
         Step("pull", "bring the main checkout up to the merge", shlex.join(pull_cmd), pull, pulled),
         Step("entries", "put the PR's number in the entries that name this landing",
              lambda d: f"(in the kit) in {cfg.entries_dir}: {entries.LANDING}{name} becomes "
-             f"pr:{repo.name}#{d.get('pr', '<n>')}", settle_entries),
+             f"pr:{repo.name}#{d.get('pr', '<n>')}", settle_entries,
+             lambda: "the entries have it" if entries.settled(cfg, rec, f"pr:{repo.name}#{data['pr']}") else None),
         stop_step(session),
         close_step(cfg, res),
         Step("worktree", "remove the worktree (stops if it is dirty)", shlex.join(remove_cmd),

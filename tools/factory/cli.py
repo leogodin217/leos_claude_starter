@@ -569,9 +569,9 @@ def _refused(what: str, problems: list[str], as_json: bool) -> int:
 
 
 def cmd_entry(cfg, args) -> int:
-    plan = plan_arg(cfg, getattr(args, "plan", None))
-    short = plan.short_name if plan else None
     try:
+        plan = plan_arg(cfg, getattr(args, "plan", None))
+        short = plan.short_name if plan else None
         if args.action == "list":
             found = entries.select(cfg, briefs.when(args.since) if args.since else None, args.open, args.kind, short)
             if args.json:
@@ -589,13 +589,13 @@ def cmd_entry(cfg, args) -> int:
             if args.state and isinstance(patch, dict):
                 patch["state"] = args.state
             if not patch and not args.source:
-                raise ValueError("give a FILE of fields, --state or --source")
+                raise ValueError("give --file, --state or --source")
             e, done = entries.change(cfg, args.id, patch, args.source), "set"
         else:
             e, done = entries.withdraw(cfg, args.id, args.reason), "withdrawn"
     except entries.EntryError as exc:
         return _refused(f"entry {args.action}", exc.problems, args.json)
-    except ValueError as exc:
+    except (ValueError, PlanArgError) as exc:
         return _refused(f"entry {args.action}", [str(exc)], args.json)
     print(json.dumps({"ok": True, "entry": e}, indent=1) if args.json else f"{done}: {entries.as_text(e)}")
     return 0
@@ -791,7 +791,7 @@ def parser() -> argparse.ArgumentParser:
     a.add_argument("--plan", help="when several plans are controlled and the entry names neither plan nor landing")
     b = act.add_parser("set", help="change a problem or promise, or correct an entry")
     b.add_argument("id", help="the entry's id or a unique prefix")
-    b.add_argument("file", nargs="?", help="JSON of the fields to replace (null removes one); - for stdin")
+    b.add_argument("--file", help="JSON of the fields to replace (null removes one); - for stdin")
     b.add_argument("--state")
     b.add_argument("--source", action="append", default=[], help="a source to add; landing:<session>: the change "
                                                                  "waits for that landing")

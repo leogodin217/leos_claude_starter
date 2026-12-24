@@ -81,6 +81,11 @@ class AddTests(Entries):
     def test_what_is_refused(self):
         for given, words in (
                 ([1], "an entry is a JSON object"),
+                ({"kind": ["done"]}, "kind ['done'] is not one of"),
+                ({**DONE, "title": 5, "plan": 5}, "plan is not text"),
+                ({**DONE, "sources": [5, None]}, "source None is not"),
+                ({**PROMISE, "rows": {}, "state": [1], "proof": {}, "beyond": [1]}, "beyond is not {what"),
+                ({**DONE, "sources": 5}, "no sources"),
                 ({"kind": "question"}, "kind 'question' is not one of done, problem, promise (a question is an ask"),
                 ({**DONE, "detail": " "}, "no detail"),
                 ({**DONE, "detail": "The golden moved."}, "detail uses 'golden'"),
@@ -130,7 +135,7 @@ class ChangeTests(Entries):
         self.at("2026-12-22T10:00")
         ident = self.add(PROBLEM)["id"]
         self.at("2026-12-23T11:00")
-        code, out = self.entry("set", ident[:14], "-", "--state", "handled", "--source", "pr:composite#9",
+        code, out = self.entry("set", ident[:14], "--file", "-", "--state", "handled", "--source", "pr:composite#9",
                                given={"again": "No."})
         self.assertEqual(code, 0, out)
         e = out["entry"]
@@ -144,13 +149,14 @@ class ChangeTests(Entries):
         before = self.snapshot_files()
         for argv, given, words in ((["--state", "more_moved"], {}, "does not say what else moved"),
                                    ([], {"proof": None}, "proof None is not one of"),
+                                   (["--source", "report:x"], {"sources": "abc"}, "sources is not a list"),
                                    ([], {"kind": "done"}, "kind does not change"),
                                    ([], {"id": "x"}, "promise has no field 'id'")):
             with self.subTest(words=words):
-                code, out = self.entry("set", ident, "-", *argv, given=given)
+                code, out = self.entry("set", ident, "--file", "-", *argv, given=given)
                 self.assertEqual(code, 1)
                 self.assertTrue(any(words in p for p in out["problems"]), out)
-        self.assertEqual(self.entry("set", ident)[1]["problems"], ["give a FILE of fields, --state or --source"])
+        self.assertEqual(self.entry("set", ident)[1]["problems"], ["give --file, --state or --source"])
         self.assertEqual(self.snapshot_files(), before)
 
     def test_finished_work_has_no_state(self):
@@ -176,7 +182,7 @@ class ChangeTests(Entries):
 
     def test_an_id_that_fits_none_or_two_refuses(self):
         self.add(DONE), self.add(PROBLEM)
-        for ident, words in (("2099", "no single entry matches '2099'"), ("20", "(2 do)")):
+        for ident, words in (("2099", "no single entry matches '2099'"), ("20", "(2 do)"), ("", "no entry is named")):
             code, out = self.entry("set", ident, "--state", "handled")
             self.assertEqual(code, 1)
             self.assertIn(words, out["problems"][0])
@@ -212,6 +218,8 @@ class ListTests(Entries):
     def test_nothing_yet_and_a_time_that_is_none(self):
         self.assertEqual(self.entry("list"), (0, {"entries": [], "waiting": []}))
         self.assertEqual(self.entry("list", "--since", "Monday")[0], 1)
+        code, out = self.entry("list", "--plan", "nope")
+        self.assertEqual((code, out["problems"]), (1, ["no single controlled plan matches 'nope'"]))
 
     def test_a_broken_file_is_named_not_left_out(self):
         self.add(DONE)
@@ -230,12 +238,16 @@ class ConfigTests(Kit):
     def test_a_brief_table_that_is_wrong_does_not_load(self):
         text = self.cfg_path.read_text()
         for extra, words in (('word = ["x"]', "unknown keys word"), ('words = "x"', "words must be a list"),
+                             ('repos = [1]', "exactly a name"), ('repos = 3', "exactly a name"),
                              ('[[brief.repos]]\nname = "eco"', "exactly a name, a path and a main"),
                              ('[[brief.repos]]\nname = "forge"\npath = "x"\nmain = "main"', "forge is there already")):
             with self.subTest(words=words):
                 self.cfg_path.write_text(f"{text}\n[brief]\n{extra}\n")
                 with self.assertRaisesRegex(config.ConfigError, words):
                     config.load(self.cfg_path)
+        self.cfg_path.write_text(f"brief = 5\n{text}")
+        with self.assertRaisesRegex(config.ConfigError, "brief must be a table"):
+            config.load(self.cfg_path)
 
 
 if __name__ == "__main__":

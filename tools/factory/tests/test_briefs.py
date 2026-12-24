@@ -116,6 +116,7 @@ class CheckTests(Briefs):
             (put("decisions", 0, recommended="maybe"), "decision rye: the recommendation is not one of its options"),
             (put("decisions", 0, weight="huge"), "decision rye: weight 'huge' is not one of large, small"),
             (put("decisions", 1, say=None), "decision names: no say"),
+            (put("decisions", 1, id=["rye"]), "decision ['rye']: id is not text"),
             (put("decisions", 1, id="rye"), "two decisions share an id"),
             (put("problems", 0, decision="none"), "problem rye-gone: needs you, but no decision asks"),
             (put("problems", 1, state="waiting"), "problem slow: state 'waiting' is not one of needs_you, not_started, "
@@ -140,6 +141,8 @@ class CheckTests(Briefs):
                                                          "later than written_at"),
             (put("covers", None, to="Thursday"), "written_at, covers.from and covers.to must be times "
                                                  "(2026-01-31T07:30)"),
+            (lambda b: b.update(written_at="9999-12-31T23:59-23:00"), "written_at, covers.from and covers.to must be "
+                                                                      "times (2026-01-31T07:30)"),
             (lambda b: b.update(headline="It landed as deadbeef1."), "headline: uses 'deadbeef1'"),
             (lambda b: b.pop("road"), "road is not a list of entries"),
             (lambda b: b.update(schema="brief/9"), "schema 'brief/9' is not brief/1"),

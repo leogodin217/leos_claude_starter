@@ -214,7 +214,7 @@ question for the owner is not an entry; it is an ask.
 | Command | Use |
 |---|---|
 | `entry add [FILE] [--plan P]` | Checks and stores one entry (JSON; stdin by default). Everything wrong is named at once, and nothing is stored |
-| `entry set ID [FILE] [--state S] [--source X]...` | Changes a problem or promise, or corrects an entry: a field in FILE replaces the old one (`null` removes it), `--source` adds. What was replaced is kept in `changes` |
+| `entry set ID [--file FILE] [--state S] [--source X]...` | Changes a problem or promise, or corrects an entry: a field in FILE replaces the old one (`null` removes it), `--source` adds. What was replaced is kept in `changes` |
 | `entry withdraw ID REASON` | Takes back an entry that should not be there; its file stays |
 | `entry list [--since T] [--open] [--kind K] [--plan P]` | What became true or changed from T on, and with `--open` also what is still open, whatever its age. Entries whose landing has not happened are listed apart |
 | `brief check FILE` | Every fault of a brief: plain words, complete decisions, no invented "after", every landing of its period told |

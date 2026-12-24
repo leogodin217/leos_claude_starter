@@ -95,7 +95,7 @@ with no watcher while a session of P runs, and names the commands.
   `landing:<session>`; the kit puts the number in. A repo you land in by hand has nothing to refuse you: write its
   entry after the merge, with `pr:<repo>#<n>`. When a problem or promise moves, change its entry, do not add a second:
   `factory entry set <id> --state handled --source landing:<session>` (the change waits for the merge), with the
-  other fields that are no longer true, such as `again`, as JSON. At start-up and before you accept, look at what is
+  other fields that are no longer true, such as `again`, as JSON on stdin (`--file -`). At start-up and before you accept, look at what is
   open: `factory entry list --plan P --open`. No PR numbers, codes or "last night" in the text; a refusal names what
   is wrong. A question for the owner is an ask, not an entry.
 - **Fresh sessions at stage boundaries.** A sprint, a findings batch, a fold, a review: each gets a new session from

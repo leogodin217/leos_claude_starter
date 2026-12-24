@@ -48,7 +48,10 @@ def when(text: str) -> datetime:
     """A time as briefs and entries write it; one without an offset is local. ValueError when it is not a time."""
     if not isinstance(text, str):
         raise ValueError(f"{text!r} is not a time")
-    return datetime.fromisoformat(text).astimezone()
+    try:
+        return datetime.fromisoformat(text).astimezone()
+    except OverflowError as exc:
+        raise ValueError(f"{text} is not a time: {exc}") from None
 
 
 # ---------------------------------------------------------------- one entry of a brief
@@ -75,8 +78,9 @@ def promise_faults(x: dict) -> list[str]:
     bad = text_faults(x, "said") + _choice(x, "state", PROMISE_STATES) + _choice(x, "proof", PROOFS)
     undone, rows, beyond = x.get("state") in UNDONE, x.get("rows"), x.get("beyond")
     if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
-        return bad + ["rows is not a list of {what, now, before}"]
-    if not rows and not undone:
+        bad.append("rows is not a list of {what, now, before}")
+        rows = []
+    elif not rows and not undone:
         bad.append("no rows: show one a reader recognises")
     for r in rows:
         bad += [f"a row has {f}" for f in text_faults(r, "what", "now", *(["before"] if "before" in r else []))]
@@ -191,7 +195,7 @@ def faults(cfg: Config, b) -> list[str]:
             bad += [f"{name}: {f}" for f in found]
     bad += [f"headline: {f}" for f in word_faults(cfg, b["headline"])]
     asked = [d.get("id") for d in b["decisions"]]
-    if len(set(asked)) != len(asked):
+    if len({str(i) for i in asked}) != len(asked):
         bad.append("two decisions share an id")
     bad += [f"problem {p.get('id')}: needs you, but no decision asks" for p in b["problems"]
             if p.get("state") == "needs_you" and p.get("decision") not in asked]

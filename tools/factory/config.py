@@ -427,15 +427,17 @@ def _repos(raw: list, base: Path, path: Path) -> list[Repo]:
 def _brief(raw: dict, landing: set[str], base: Path, path: Path) -> tuple[list[str], list[ToldRepo]]:
     """[brief]: the project's record words, and the repos to tell that are not in [[repos]] (`landing`)."""
     where = f"{path}: brief"
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where} must be a table")
     unknown = set(raw) - {"words", "repos"}
     if unknown:
         raise ConfigError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
     words = raw.get("words", [])
     if not isinstance(words, list) or not all(isinstance(w, str) and w for w in words):
         raise ConfigError(f"{where}.words must be a list of words")
-    repos = []
-    for r in raw.get("repos", []):
-        if set(r) != {"name", "path", "main"} or not all(isinstance(v, str) and v for v in r.values()):
+    repos, given = [], raw.get("repos", [])
+    for r in given if isinstance(given, list) else [None]:
+        if not isinstance(r, dict) or set(r) != {"name", "path", "main"} or not all(isinstance(v, str) and v for v in r.values()):
             raise ConfigError(f"{where}.repos: each entry is exactly a name, a path and a main")
         if r["name"] in landing | {x.name for x in repos}:
             raise ConfigError(f"{where}.repos: {r['name']} is there already (every [[repos]] entry is told)")

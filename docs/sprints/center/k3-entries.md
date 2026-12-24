@@ -62,7 +62,8 @@ on in another session on the same branch (a relaunch), the entry still names the
 
 `entry set` with a `landing:` source changes nothing yet: the change waits in `on_landing`, and the problem stays open as
 it is until the merge applies it. Control can write everything straight after reading the report. A second such change
-adds to the first; `{"on_landing": null}` calls it off.
+adds to the first (one that names two landings waits for both); `{"on_landing": null}` calls it off. A change that does
+not wait has the last word on its fields, and is refused when the entry would no longer be right after the landing.
 
 ## Commands
 
@@ -72,7 +73,7 @@ refused, 2 usage or configuration. A refusal with `--json`: `{"ok": false, "prob
 | Command | Does |
 |---|---|
 | `entry add [FILE] [--plan P]` | Checks and stores one entry. The same entry twice on one day is one |
-| `entry set ID [FILE] [--state S] [--source X]...` | Changes a problem or promise, or corrects an entry. A field in FILE replaces the old one (`null` removes it); `--source` adds. The result is checked whole. `ID` may be a unique prefix |
+| `entry set ID [--file FILE] [--state S] [--source X]...` | Changes a problem or promise, or corrects an entry. A field in FILE replaces the old one (`null` removes it); `--source` adds. The result is checked whole. `ID` may be a unique prefix |
 | `entry withdraw ID REASON` | Takes back an entry that should not be there. The file stays |
 | `entry list [--since T] [--open] [--kind K] [--plan P]` | The entries, newest first |
 | `brief check FILE` | Every fault, or ok and how many landings it tells |

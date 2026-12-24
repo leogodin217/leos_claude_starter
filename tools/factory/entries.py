@@ -50,7 +50,7 @@ def _iso(ts: float | None = None) -> str:
 
 
 def _landings(sources) -> list[str]:
-    return [s for s in sources or [] if isinstance(s, str) and s.startswith(LANDING)]
+    return [s for s in sources if isinstance(s, str) and s.startswith(LANDING)] if isinstance(sources, list) else []
 
 
 # ---------------------------------------------------------------- the store
@@ -86,6 +86,8 @@ def _path(cfg: Config, ident: str) -> Path:
 
 
 def _find(cfg: Config, ident: str) -> dict:
+    if not ident:
+        raise EntryError("no entry is named")
     found = load_all(cfg)
     match = [e for e in found if e["id"] == ident] or [e for e in found if e["id"].startswith(ident)]
     if len(match) != 1:
@@ -121,8 +123,8 @@ def _landing_plan(cfg: Config, source: str) -> tuple[str | None, str | None]:
         res = records.resolve(cfg, name)
     except records.SessionError as exc:
         return None, f"source {source}: {exc}"
-    journal = state.read_json(cfg.state_dir / "landings" / f"{name}.json") or {}
-    if "entries" in journal.get("steps", {}) or not res.worktree.exists():
+    done = _landed(cfg).get(_work(res.record))
+    if not res.worktree.exists() or (done and done["at"] >= res.record.started):  # an older one was other work
         return None, f"source {source}: its work has landed, or its worktree is gone: name the pull request (pr:<repo>#<n>)"
     return res.plan.short_name, None
 
@@ -131,12 +133,14 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, had: str | None
     """The entry with its plan's short name, or EntryError with everything that is wrong. `had`: the plan a stored
     entry has already, which may be closed since."""
     kind = e.get("kind")
-    if kind not in FIELDS:
+    if not isinstance(kind, str) or kind not in FIELDS:
         raise EntryError(f"kind {kind!r} is not one of {', '.join(FIELDS)} (a question is an ask: factory ask)")
     bad = [f"{kind} has no field {k!r}: it has {', '.join(FIELDS[kind])}, sources and plan" for k in e
            if k not in COMMON and k not in FIELDS[kind]]
     bad += FAULTS[kind](e)
+    bad += briefs.text_faults(e, *(k for k in ("plan", "note") if k in e))
     texts = {k: v for k, v in e.items() if k in FIELDS[kind]}
+    bad += [f"{k} is still '...'" for k, v in texts.items() if v == "..."]
     bad += briefs.word_faults(cfg, texts)
     bad += [f"{label} says {m.group()!r}: name the day, it is read on another one"
             for label, text in briefs.shown(texts) if (m := CLOCK.search(text))]
@@ -149,8 +153,9 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, had: str | None
     bad += [fault for _, fault in landing if fault]
     of_landing = next((p for p, _ in landing if p), None)
     plan = had if had and e.get("plan") == had else None
+    named = e.get("plan") if isinstance(e.get("plan"), str) else None
     try:
-        plan = plan or plans.resolve(cfg.plans_dir, cfg.plan_statuses, e.get("plan") or plan_name or of_landing).short_name
+        plan = plan or plans.resolve(cfg.plans_dir, cfg.plan_statuses, named or plan_name or of_landing).short_name
     except plans.PlanError as exc:
         bad.append(f"plan: {exc}")
     if plan and of_landing and plan != of_landing:
@@ -167,11 +172,11 @@ def add(cfg: Config, given: dict, plan_name: str | None = None) -> dict:
     """Check and store a new entry. The same entry again on the same day is the one that is there."""
     if not isinstance(given, dict):
         raise EntryError("an entry is a JSON object")
-    e = _checked(cfg, given, plan_name)
-    now = _iso()
-    first = e[FIELDS[e["kind"]][0]]
-    base = "-".join([now[:10].replace("-", ""), *re.findall(r"[a-z0-9]+", first.lower())[:6]])
-    with _lock(cfg):
+    with _lock(cfg):  # the check too: a landing that settles meanwhile would leave this entry waiting for ever
+        e = _checked(cfg, given, plan_name)
+        now = _iso()
+        first = e[FIELDS[e["kind"]][0]]
+        base = "-".join([now[:10].replace("-", ""), *re.findall(r"[a-z0-9]+", first.lower())[:6]])
         for old in load_all(cfg):
             if re.fullmatch(rf"{re.escape(base)}(-\d+)?", old["id"]) and _given(old) == e:
                 return old
@@ -193,9 +198,16 @@ def _apply(e: dict, patch: dict, at: str) -> None:
     e["at"] = at
 
 
+def _after(given: dict, waits: dict) -> dict:
+    """What the writer gave, with the change that waits; a source added while it waited stays."""
+    return {**given, **waits, "sources": list(dict.fromkeys(given["sources"] + waits["sources"]))}
+
+
 def change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> dict:
     """Change an entry: the fields of `patch` replace its own (None removes), `sources` are added, and the whole is
-    checked. A change that names a landing waits for it in `on_landing`, unless the entry itself still waits."""
+    checked. A change that names a landing waits for it in `on_landing`, unless the entry itself still waits. A second
+    one adds to the first. A change that does not wait has the last word on its fields over one that does, and the
+    entry is checked as it will be after the landing too."""
     if not isinstance(patch, dict):
         raise EntryError("a change is a JSON object of fields")
     if "kind" in patch:
@@ -206,10 +218,12 @@ def change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> dict:
         patch = {k: v for k, v in patch.items() if not (cancel and k == "on_landing")}
         given, waits = _given(e), {} if cancel else e.get("on_landing", {})
         whole = {**given, **patch}
-        if waits and any(s.startswith(LANDING) for s in [*sources, *_landings(patch.get("sources"))]):
-            whole = {**given, **waits, "sources": given["sources"], **patch}  # more to the change that waits
+        if waits and _landings([*sources, *_landings(patch.get("sources"))]):  # more to the change that waits
+            whole = {**_after(given, waits), **patch}
         if sources:
-            old = whole.get("sources") or []
+            old = whole.get("sources")
+            if not isinstance(old, list):
+                raise EntryError("sources is not a list")
             whole["sources"] = old + [s for s in sources if s not in old]
         whole = _checked(cfg, {k: v for k, v in whole.items() if v is not None}, had=e["plan"])
         diff = {k: whole.get(k) for k in {**given, **whole} if whole.get(k) != given.get(k)}
@@ -221,6 +235,14 @@ def change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> dict:
             e["on_landing"] = diff
         elif diff:
             _apply(e, diff, _iso())
+            if waits:
+                e["on_landing"] = waits = {k: v for k, v in waits.items() if k == "sources" or k not in diff}
+                try:
+                    _checked(cfg, {k: v for k, v in _after(_given(e), waits).items() if v is not None}, had=e["plan"])
+                except EntryError as exc:
+                    raise EntryError(*(f"after the landing it waits for: {p}" for p in exc.problems),
+                                     'change it together with what waits, or call that off first ({"on_landing": null})'
+                                     ) from None
         _save(cfg, e)
     return e
 
@@ -270,24 +292,43 @@ def settle(cfg: Config, landing: records.Record, pr: str, merged_at: float) -> l
                 waiting["sources"] = swap(waiting["sources"])
                 if not _landings(waiting["sources"]):
                     del e["on_landing"]
-                    both = dict.fromkeys(e["sources"] + waiting["sources"])  # a source added while it waited stays
-                    _apply(e, {**waiting, "sources": list(both)}, at)
+                    _apply(e, {**waiting, "sources": _after(e, waiting)["sources"]}, at)
             if _landings(e["sources"]):
                 e["sources"] = swap(e["sources"])
                 if not _landings(e["sources"]):
                     e["at"] = at
             _save(cfg, e)
+        state.write_json(cfg.entries_dir / LANDED, {**_landed(cfg), _work(landing): {"pr": pr, "at": time.time()}})
     return [e["id"] for e in named]
+
+
+LANDED = ".landed"
+"""In the entries' folder: each work whose landing was settled, `{"<repo>/<branch>": {"pr", "at"}}`. Written under the
+lock, so no entry can come to wait for a landing that is past."""
+
+
+def _work(rec: records.Record) -> str:
+    return f"{rec.repo}/{rec.branch}"
+
+
+def _landed(cfg: Config) -> dict:
+    return state.read_json(cfg.entries_dir / LANDED) or {}
+
+
+def settled(cfg: Config, landing: records.Record, pr: str) -> bool:
+    """`settle` ran for this pull request already."""
+    return _landed(cfg).get(_work(landing), {}).get("pr") == pr
 
 
 def how_to_write(session: str) -> str:
     """What `land` prints when no entry names the landing."""
-    return (f"write what is now true, in the owner's words, then land again:\n"
-            f"         factory entry add - <<'END'\n"
-            f'         {{"kind": "done", "title": "...", "detail": "...", "sources": ["{LANDING}{session}"]}}\n'
-            f"         END\n"
-            f"       or, when it settles a problem or a promise that has an entry (factory entry list --open):\n"
-            f"         factory entry set <id> --state <state> --source {LANDING}{session}")
+    return ("write what is now true, in the owner's words, then land again:\n"
+            "factory entry add - <<'END'\n"
+            f'{{"kind": "done", "title": "...", "detail": "...", "sources": ["{LANDING}{session}"]}}\n'
+            "END\n"
+            "or, when it settles a problem or a promise that has an entry (factory entry list --open):\n"
+            f"factory entry set <id> --state <state> --source {LANDING}{session}\n"
+            "with --file - and JSON on stdin for the other fields that are no longer true")
 
 
 # ---------------------------------------------------------------- reading
