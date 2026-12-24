@@ -11,6 +11,7 @@ import signal
 import time
 import unittest
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from pathlib import Path
 from unittest import mock
@@ -125,7 +126,7 @@ class Shed(Kit):
                           "rows": [{"what": "The bench", "before": "bare", "now": "1,200 g of green"}],
                           "sources": ["report:shed-a"]}],
             "road": [{"id": "paint", "what": "Paint", "state": "now"}], "working_now": [],
-            "missing": ["What the sorted hooks are for."], "settled": {}}
+            "missing": ["What the sorted hooks are for."], "settled": {"shelves": self.shelves}}
 
     # ------------------------------------------------------------ the stand-in
 
@@ -408,13 +409,15 @@ class RecordsTests(Shed):
         self.commit(wt, {"lamp": "x"})
         self.add_tmux("claude-tst-lamp", wt)
         records.save(self.cfg, records.Record(name="tst-lamp", plan="fin", repo="composite", worktree=str(wt), branch="lamp",
-                                              brief="b", continuation=None, tmux="claude-tst-lamp", started=1.0, origin="launch"))
-        lamp = entries.add(self.cfg, {"kind": "done", "title": "A lamp hangs", "detail": "At last.", "sources": ["landing:tst-lamp"]})["id"]
+                                              brief="b", continuation=None, tmux="claude-tst-lamp", origin="launch",
+                                              started=datetime.fromisoformat("2026-01-02T10:00").timestamp()))
+        lamp = self.add("10:50", kind="done", title="A lamp hangs", detail="At last.", sources=["landing:tst-lamp"])
         entries.change(self.cfg, self.door, {"state": "handled", "again": "No."}, ["landing:tst-lamp"])
         given = writer.gather(self.cfg)
         self.assertNotIn(lamp, [e["id"] for e in given["entries"]])  # it has not landed
-        self.merge("composite", 9, "2026-01-02T11:00:00", "A lamp")
-        state.write_json(self.cfg.state_dir / "landings" / "tst-lamp.json", {"key": "k", "steps": {"merge": {}}, "data": {"pr": 9}})
+        self.merge("composite", 8, "2026-01-02T09:59:00", "Other work on a branch of that name", "lamp")
+        self.assertNotIn(lamp, [e["id"] for e in writer.gather(self.cfg)["entries"]])
+        self.merge("composite", 9, "2026-01-02T11:00:00", "A lamp", "lamp")
         given = writer.gather(self.cfg)
         by_id = {e["id"]: e for e in given["entries"]}
         self.assertEqual((by_id[lamp]["sources"], by_id[self.door]["state"]), (["pr:composite#9"], "handled"))
@@ -426,6 +429,41 @@ class RecordsTests(Shed):
         self.add_tmux("claude-control-fin", self.root)
         self.assertEqual(writer.gather(self.cfg)["sessions"],
                          [{"session": "tst-a", "plan": "fin", "task": "the shelves", "doing": "sanding"}])
+
+
+    def test_what_the_last_brief_told_and_has_not_changed_is_marked(self):
+        self.store({**self.last, "written_at": "2026-01-02T09:00", "covers": {"from": "2026-01-02T07:00", "to": "2026-01-02T08:30"},
+                    "problems": [{"id": "door", "entry": self.door, "state": "in_progress"}],
+                    "done": [{"id": "s", "entry": [self.shelves]}]})
+        marked = lambda: [e["id"] for e in writer.gather(self.cfg)["entries"] if e.get("told_before")]
+        self.assertEqual(marked(), [self.door, self.shelves])
+        with self.clock("09:50"):
+            entries.change(self.cfg, self.door, {"cost": "Two cold hands."}, [])
+        self.assertEqual(marked(), [self.shelves])
+
+    def test_what_is_settled_after_its_end_waits_for_the_next_and_what_is_open_does_not(self):
+        with mock.patch("time.time", return_value=time.time() + 60):
+            entries.add(self.cfg, {"kind": "done", "title": "A bell", "detail": "It rings.", "sources": ["report:x"]}, "fin")
+            entries.change(self.cfg, self.door, {"cost": "Two cold hands."}, [])
+        self.assertEqual({e["id"] for e in writer.gather(self.cfg)["entries"]}, {self.door, self.shelves, self.paint})
+
+    def test_a_last_brief_written_by_hand_may_lack_ids_or_give_one_twice(self):
+        mice = self.last["problems"][0]
+        self.store({**self.last, "written_at": "2026-01-02T07:20", "road": [{"what": "Shelves", "state": "now"}],
+                    "problems": [mice, {**mice, "what": "Rats."}, {k: v for k, v in mice.items() if k != "id"}]})
+        last = writer.gather(self.cfg)["last_brief"]
+        self.assertEqual([p["id"] for p in last["open"]["problems"]], ["mice", "earlier-problem-2", "earlier-problem-3"])
+        self.assertEqual([r["id"] for r in last["road"]], ["earlier-step-1"])
+
+    def test_a_matter_of_the_last_brief_that_waited_for_a_ruled_question_can_be_told(self):
+        self.factory("answer", self.roof, "--option", "mend")
+        self.factory("inbox", "--mark-seen")
+        self.factory("record", "--plan", "fin", "--ask", self.roof, "Mend it")
+        self.store({**self.last, "written_at": "2026-01-02T07:20", "decisions": [{"id": "r", "ask": self.roof}],
+                    "problems": [{**self.last["problems"][0], "state": "needs_you", "decision": "r"}]})
+        given = writer.gather(self.cfg)
+        self.assertEqual([q["state"] for q in given["questions"]], ["ruled"])
+        self.assertEqual(given["last_brief"]["open"]["problems"][0]["state"], "needs_you")
 
 
 class HeldTests(Shed):
@@ -450,11 +488,11 @@ class HeldTests(Shed):
             "entry .*door.* is told nowhere": lambda b: b["problems"].pop(0),
             "question .* is asked by no decision": lambda b: b["decisions"].clear(),
             "problem mice of the last brief is still open and is not told": lambda b: b["problems"].pop(1),
-            "problem door: state is 'handled', but its entry .* has 'in_progress'": lambda b: b["problems"][0].update(state="handled"),
+            "problem door: state is 'handled', but its record .* has 'in_progress'": lambda b: b["problems"][0].update(state="handled"),
             "promise paint: proof is 'compared'": lambda b: b["promises"][0].update(proof="compared"),
-            "promise paint: the row 'The bench' has other values": lambda b: b["promises"][0]["rows"][0].update(now="1,200 g of blue"),
-            "promise paint: beyond: its entry has none": lambda b: b["promises"][0].update(beyond=beyond),
-            "promise paint: says that nothing else moved, and its entry does not": lambda b: b["promises"][0].update(nothing_else=True),
+            "promise paint: the row 'The bench' is not as its record has it": lambda b: b["promises"][0]["rows"][0].update(now="1,200 g of blue"),
+            "promise paint: beyond: its record has none": lambda b: b["promises"][0].update(beyond=beyond),
+            "promise paint: says that nothing else moved, and its record does not": lambda b: b["promises"][0].update(nothing_else=True),
             "done cat: names no entry, so it is in no record": lambda b: b["done"].append({"id": "cat", "title": "A cat", "detail": "Tabby.", "sources": ["file:x"]}),
             "problem cat: names no entry": lambda b: b["problems"].append({**b["problems"][1], "id": "cat"}),
             "done shelves: entry nope is not among the records given": lambda b: b["done"][0].update(entry=[self.shelves, "nope"]),
@@ -462,6 +500,11 @@ class HeldTests(Shed):
             "decision roof: letter: does not offer option wait": lambda b: b["decisions"][0].update(letter="{mend|Mend it}."),
             "road roof: that step is in no record": lambda b: b["road"].append({"id": "roof", "what": "Roof", "state": "later"}),
             "working_now: no session tst-z runs": lambda b: b["working_now"].append({"session": "tst-z", "what": "Sleeps"}),
+            "entry .*shelves.* is told twice": lambda b: b["also_landed"].append({"what": "Shelves", "entry": self.shelves, "sources": ["pr:composite#4"]}),
+            "question .* is asked by two decisions": lambda b: b["decisions"].append({**b["decisions"][0], "id": "again"}),
+            "two of done have the id shelves": lambda b: b["done"].append({"id": "shelves", "title": "Hooks", "detail": "Sorted.", "sources": ["pr:forge#7"]}),
+            "problem mice: state is 'handled', but its record mice has 'in_progress'": lambda b: b["problems"][1].update(state="handled"),
+            "road: the step paint of the last brief is still open": lambda b: b["road"].clear(),
             "headline: the number 41 is in no record": lambda b: b.update(headline="All 41 shelves are up."),
             "headline says 'last night'": lambda b: b.update(headline="It rained last night."),
         }
@@ -481,14 +524,14 @@ class HeldTests(Shed):
         kept = lambda **b: lambda x: x["promises"][0].update(state="more_moved", **b)
         self.assertEqual(self.faults(kept(beyond={**beyond, "detail": "Only a little."})), [])
         self.assertEqual(self.faults(kept(beyond={**beyond, "word": "You said: leave it."})), [])
-        self.assertEqual(self.faults(kept()), ["promise paint: beyond: its entry says that something else moved"])
+        self.assertEqual(self.faults(kept()), ["promise paint: beyond: its record says that something else moved"])
         self.assertEqual(self.faults(kept(beyond={**beyond, "word": None, "because": "It dries."})),
-                         ["promise paint: beyond: its entry has a word: 'Leave it.'",
-                          "promise paint: beyond: it has a because that its entry has not"])
+                         ["promise paint: beyond: its record has a word: 'Leave it.'",
+                          "promise paint: beyond: it has a because that its record has not"])
 
     def test_an_open_matter_of_the_last_brief_may_be_settled_by_a_record_and_by_nothing_else(self):
         def settled(by):
-            return lambda b: (b["problems"].pop(1), b.update(_settled={"mice": by}))
+            return lambda b: (b["problems"].pop(1), b["_settled"].update(mice=by))
         self.assertEqual(self.faults(settled(self.shelves)), [])
         self.assertEqual(self.faults(settled("pr:forge#7")), [])
         self.assertEqual(len(self.faults(settled("the cat"))), 1)
@@ -500,6 +543,130 @@ class HeldTests(Shed):
             b["done"][0].update(sources=[{}], entry=[{}])
             b["working_now"].append({})
         self.assertGreater(len(self.faults(odd)), 3)
+
+
+    def test_the_kit_puts_the_question_in_word_for_word(self):
+        said = {"decisions": [{"id": "roof", "ask": self.roof, "weight": "small", "question": "Roof?", "short": "The roof", "because": "It rained.",
+                               "recommended": "wait", "options": [{"id": "mend", "result": "Free.", "fact": "[Mended]."}, {"id": "x"}, "y"]},
+                              {"id": "odd", "ask": ["x"]}, "odder"]}
+        writer._filled(said, writer._full(self.cfg))
+        d = said["decisions"][0]
+        self.assertEqual({k: d[k] for k in ROOF if k not in ("options", "because")},
+                         {k: v for k, v in ROOF.items() if k not in ("options", "because")})
+        self.assertEqual(d["options"], [{**ROOF["options"][0], "fact": "[Mended]."}, ROOF["options"][1]])
+        self.assertEqual((d["short"], d["because"], d["id"]), ("The roof", "It rained.", "roof"))
+
+    def test_an_hour_of_a_record_is_no_number_of_it(self):
+        self.assertEqual(self.faults(lambda b: b.update(headline="All 9 shelves are up.")), ["headline: the number 9 is in no record"])
+
+
+class NeverStuckTests(Shed):
+    """What was right when it was recorded must not make every later brief impossible."""
+
+    def ready(self, reply: dict) -> dict:
+        self.plan(replies=[reply])
+        job = self.run_here()
+        self.assertEqual(job["why"], None)
+        return briefs.load(self.cfg, job["brief"])
+
+    def test_an_entry_written_after_the_period_its_work_landed_in(self):
+        late = self.add("09:55", kind="done", title="The shelf at the back", detail="Written late.", sources=["pr:composite#3"])
+        reply = self.reply()
+        reply["also_landed"].append({"what": "The shelf at the back", "entry": late, "sources": ["pr:composite#3"]})
+        self.ready(reply)
+        reply["also_landed"][-1].pop("entry")
+        self.plan(replies=[reply])
+        self.assertIn("told but not landed in the period: composite#3", self.run_here()["why"])
+
+    def test_a_word_or_a_repo_that_left_the_configuration_since(self):
+        self.cfg_path.write_text(self.cfg_path.read_text().replace('name = "forge"', 'name = "smithy"') + '\n[brief]\nwords = ["bucket", "green"]\n')
+        with self.clock("09:55"):
+            hinge = entries.add(self.cfg, {"kind": "problem", "what": "A hinge.", "cost": "None.", "again": "Yes.", "state": "in_progress",
+                                           "sources": ["pr:forge#2"]}, "fin")["id"]
+        self.cfg = config.load(self.cfg_path)
+        reply = self.reply()
+        reply["also_landed"][0]["sources"] = ["pr:smithy#7"]
+        reply["problems"].append({"id": "hinge", "entry": hinge, "state": "in_progress", "what": "A hinge.", "cost": "None.", "again": "Yes.",
+                                  "sources": ["pr:forge#2"]})
+        self.ready(reply)
+        reply["headline"] = "A bucket."
+        self.plan(replies=[reply])
+        self.assertIn("headline: uses 'bucket'", self.run_here()["why"])
+
+    def test_a_question_registered_before_the_kit_asked_for_a_day(self):
+        path = self.cfg.asks_dir / f"{self.roof}.json"
+        state.write_json(path, {**state.read_json(path), "question": "Mend the roof tonight?"})
+        self.assertEqual(self.ready(self.reply())["decisions"][0]["question"], "Mend the roof tonight?")
+        with mock.patch("sys.stdin", mock.Mock(read=lambda: json.dumps({**ROOF, "question": "Sweep the roof tonight?"}))):
+            code, out = self.factory("ask", "--plan", "fin", "--session", "control-fin", "--file", "-")
+        self.assertEqual(code, 1)
+        self.assertIn("question says 'tonight': name the day", out)
+
+    def test_a_question_taken_back_while_it_is_written_ends_the_run_at_once(self):
+        self.plan(replies=[self.reply()], waits=True)
+        self.brief("write")
+        self.until("writing")
+        self.factory("asks", "withdraw", self.roof, "--reason", "moot")
+        self.go()
+        self.assertEqual(self.until("ready", "failed")["why"], "A question or an entry was taken back while the brief was being written. Ask again.")
+        self.assertEqual(len(self.heard()), 1)
+
+
+class LimitTests(Shed):
+    def test_one_that_never_reads_a_long_message_is_stopped(self):
+        self.plan(silent=True)
+        with mock.patch.object(writer, "FIRST_S", 0.5), mock.patch.object(writer, "gather", lambda cfg: {"x": "y" * 300_000}):
+            self.assertIn("no sign of life", self.run_here()["why"])
+
+    def test_one_that_never_stops_talking_is_stopped_with_what_it_started(self):
+        (self.fakes / "claude").write_text(
+            f"#!/bin/sh\nsleep 60 & echo $! > {self.fakes}/child\nwhile :; do echo '{{\"type\": \"x\"}}'; sleep 0.01; done\n")
+        self.assertIn("not done after 15 minutes", self.run_here(limit=1.5)["why"])
+        child = int((self.fakes / "child").read_text())
+        for _ in range(100):
+            if not state.pid_alive(child, None):
+                break
+            time.sleep(0.02)
+        self.assertFalse(state.pid_alive(child, None))
+
+    def test_a_brief_that_comes_after_it_was_told_as_failed_is_not_stored(self):
+        with mock.patch.object(writer, "write", lambda *a: dict(self.last)):
+            self.assertIn("not done after 15 minutes", self.run_here(limit=-writer.LATE_S - 1)["why"])
+        self.assertEqual(briefs.names(self.cfg), ["2026-01-02T0710"])
+
+    def test_a_caller_does_not_wait_for_a_lock_that_is_never_let_go(self):
+        self.cfg.writer_dir.mkdir(parents=True, exist_ok=True)
+        self.hold(self.cfg.writer_dir / ".lock")
+        with mock.patch.object(writer, "LOCK_S", 1):
+            code, out = self.brief("write")
+        self.assertEqual((code, out["problems"]), (1, ["another writer holds the lock and does not let go: ask again later"]))
+
+    def test_eight_clicks_at_once_start_one(self):
+        self.plan(replies=[self.reply()], waits=True)
+        with ThreadPoolExecutor(8) as pool:
+            started = [j["started"] for j in pool.map(lambda _: writer.start(self.cfg), range(8))]
+        self.assertEqual(started.count(True), 1)
+        self.go()
+        self.assertEqual(self.until("ready", "failed")["why"], None)
+
+    def test_a_configuration_named_from_here_is_found_by_the_runner(self):
+        self.plan(replies=[self.reply()])
+        here = Path.cwd()
+        self.addCleanup(os.chdir, here)
+        os.chdir(self.root)
+        code, out = self.factory("--config", "factory.toml", "brief", "write")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.until("ready", "failed")["why"], None)
+        self.assertRegex(self.factory("brief", "status")[1], r"^ready: \S+ \(factory brief show")
+
+    def test_what_cannot_be_read_or_written_is_a_refusal_in_json(self):
+        path = next(self.cfg.entries_dir.glob("*.json"))
+        for p in self.cfg.briefs_dir.glob("*.json"):
+            p.unlink()
+        state.write_json(path, {**state.read_json(path), "at": "soon"})
+        self.assertEqual(self.brief("write")[0], 1)
+        with mock.patch.object(briefs, "mark", side_effect=PermissionError("no")):
+            self.assertEqual(self.brief("read", "2026-01-02T0710"), (1, {"ok": False, "problems": ["no"]}))
 
 
 class InstructionTests(unittest.TestCase):
@@ -561,6 +728,7 @@ class ReadTests(Shed):
             p.unlink()
         _, out = self.entry("list", "--unread")
         self.assertEqual((out["since"], len(out["entries"])), (None, 4))
+        self.assertEqual(len(self.entry("list", "--unread", "--open")[1]["entries"]), 4)
         self.assertEqual(writer._from(self.cfg), briefs.when("2026-01-02T06:30"))
 
     def test_only_the_owner_says_it(self):

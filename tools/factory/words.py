@@ -29,10 +29,20 @@ def shown(x, label: str = "") -> Iterator[tuple[str, str]]:
         yield label, re.sub(r"\{[\w-]+\|", "{", x)  # a letter's {option-id|words}
 
 
-def faults(x, own: Iterable[str]) -> list[str]:
-    """Each word of the records in the texts of `x`, with its field; `own` are the project's (Config.brief_words)."""
+CLOCK = re.compile(r"\b(?:this (?:morning|afternoon|evening)|last night|tonight|yesterday|tomorrow)\b", re.I)
+
+
+def clock_faults(x, but: Iterable[str] = ()) -> list[str]:
+    """Each text of `x` that leans on the hour it is written; `but`: as in `faults`."""
+    return [f"{label} says {m.group()!r}: name the day, it is read on another one".strip() for label, text in shown(x)
+            if text not in but and (m := CLOCK.search(text))]
+
+
+def faults(x, own: Iterable[str], but: Iterable[str] = ()) -> list[str]:
+    """Each word of the records in the texts of `x`, with its field; `own` are the project's (Config.brief_words). `but`: texts
+    that were checked when they were written and are copied, so a word added since does not count."""
     words = re.compile(rf"\b(?:{'|'.join(map(re.escape, [*RECORD_WORDS, *own]))})s?\b", re.I)
-    return [f"{label} uses {m.group()!r}".strip() for label, text in shown(x) for r in (CODES, ITEM, words)
+    return [f"{label} uses {m.group()!r}".strip() for label, text in shown(x) if text not in but for r in (CODES, ITEM, words)
             if (m := r.search(text))]
 
 

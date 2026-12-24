@@ -72,16 +72,22 @@ checks it and stores it. So "decides nothing, answers nothing, changes nothing" 
 
 **What it is held to**, beside `brief check`. Each fault goes back to the same session, at most three times:
 
-1. every entry is named by what tells it (`entry`; one that tells several names a list), and every question by a decision;
+1. every entry is named once by what tells it (`entry`; one that tells several names a list), and every question by one decision;
 2. a problem has its entry's state; a promise its entry's state, proof and rows;
-3. a number that is nowhere in the records is refused;
-4. open matters of the last brief stay under their id, or are named as settled with the reason.
+3. a number that is in no text of the records is refused;
+4. open matters and road steps of the last brief stay under their id, as they were, or the record that settles them is named.
+
+The kit puts each question into its decision, word for word. The writer adds a name, a letter and facts to it.
 
 **What is not in the records** goes into a new optional part of a brief, `missing`: plain sentences, told at the end of the
 text.
 
-A landing whose merge is on main but not yet in its entries (`land` is between two steps) is told as landed: its entries are
-given as they will be. Otherwise it would be in no brief: its entry is dated by the merge, before the next period.
+A landing whose merge is on main but not yet in its entries (`land` is between two steps, or runs after a merge by hand) is told
+as landed: its entries are given as they will be. Otherwise it would be in no brief: its entry is dated by the merge, before the
+next period. The merge names the branch, and the branch the session.
+
+**Checked when written, not again when copied:** a word or a repo that leaves or joins the configuration later must not make every
+later brief impossible. So the texts of a brief that are those of its question or entry are not judged for words again.
 
 ## 3. "I've read this"
 
@@ -121,6 +127,11 @@ or for every plan when no promise does. Nothing is removed by itself.
 8. **Short questions are left out.** They are how sessions ask control, in the records' words.
 9. **`entry` on every part of a brief,** optional there and demanded of the writer. Lost: judging by sources (one landing has
    several entries); a separate list of what was told where (a second truth).
-10. **The kit fetches.** Lost: main as it was last seen here (a landing not fetched yet would fall between two periods).
+10. **The kit copies the questions, not the writer** (from the review: only the question, the labels and the recommendation were
+    compared, so an option's result could be changed unseen). Lost: comparing every field (a round of corrections for each quote mark).
+11. **A record taken back while the brief is written ends the run.** Lost: patching what was given (two minutes, seldom; the next click works).
+12. **What else moved is told in the writer's words, the owner's word on it too;** only whether there is one is checked. Lost: word
+    for word ("Let's accept it" says nothing without who said it and when).
+13. **The kit fetches.** Lost: main as it was last seen here (a landing not fetched yet would fall between two periods).
 
 Escalations: none.

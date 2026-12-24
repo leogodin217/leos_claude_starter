@@ -40,6 +40,8 @@ FIRST_S = 120
 """Until Claude Code's first sign of life."""
 LATE_S = 30
 """Past the limit by this much, a job that still says it is at work is not believed."""
+LOCK_S = 10
+"""A caller waits no longer for another one; nobody holds the lock for more than a moment unless it is stuck."""
 CORRECTIONS = 3
 AT_WORK = ("asked", "writing")
 KEYS = ("state", "asked_at", "ended_at", "brief", "why")
@@ -67,7 +69,14 @@ def _iso(ts: float) -> str:
 def _lock(cfg: Config):
     cfg.writer_dir.mkdir(parents=True, exist_ok=True)
     with open(cfg.writer_dir / ".lock", "w") as f:
-        fcntl.flock(f, fcntl.LOCK_EX)
+        for left in reversed(range(LOCK_S * 10)):
+            try:
+                fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if not left:
+                    raise Refused("another writer holds the lock and does not let go: ask again later") from None
+                time.sleep(0.1)
         yield
 
 
@@ -134,7 +143,7 @@ def start(cfg: Config) -> dict:
         at = time.time()
         job = {"id": uuid.uuid4().hex, "state": "asked", "asked_at": _iso(at), "deadline": at + LIMIT_S,
                "ended_at": None, "brief": None, "why": None}
-        env = {**os.environ, "FACTORY_CONFIG": str(cfg.path),
+        env = {**os.environ, "FACTORY_CONFIG": str(cfg.path.resolve()),
                "PYTHONPATH": os.pathsep.join(filter(None, [str(TOOLS), os.environ.get("PYTHONPATH")]))}
         with open(cfg.writer_dir / "runner.log", "w") as log:
             p = subprocess.Popen([sys.executable, "-P", "-m", "factory.writer", job["id"]], env=env, cwd=cfg.writer_dir,
@@ -196,19 +205,22 @@ def _fetch(cfg: Config) -> None:
 
 def gather(cfg: Config) -> dict:
     """What the writer is given: every record of the period, and what is open whatever its age."""
-    until = _iso(time.time())  # before the look at what landed: what lands during it belongs to the next brief
+    now = datetime.fromtimestamp(int(time.time())).astimezone()  # before the look at what landed: what lands during it comes next time
     _fetch(cfg)
     start = _from(cfg)
     if start is None:
         raise Failed("There is nothing to write about yet: no entry, no question and no brief is stored.")
-    period = {"from": start.isoformat(timespec="seconds"), "to": until}
+    period = {"from": start.isoformat(timespec="seconds"), "to": now.isoformat(timespec="seconds")}
     landed, bad = briefs.landings(cfg, {"covers": period})
     if bad:
         raise Failed(f"What landed cannot be read: {'; '.join(bad)}")
-    found = entries.select(cfg, since=start, open_too=True, merged={k: v["at"] for k, v in landed.items()})["entries"]
-    asked = _full(cfg)
+    found = entries.select(cfg, since=start, open_too=True, until=now, merged=landed)["entries"]
+    asked, last = _full(cfg), _last(cfg)
     told = [_entry(e, asked) for e in reversed(found)]
-    named = {e["ask"] for e in told if e.get("state") == "needs_you"}
+    before = {i for i, at in _told_before(cfg).items() if any(e["id"] == i and briefs.when(e["at"]) < at for e in told)}
+    told = [{**e, "told_before": True} if e["id"] in before else e for e in told]
+    waiting = [*told, *(last or {}).get("open", {}).get("problems", [])]
+    named = {e["ask"] for e in waiting if e.get("state") == "needs_you" and e.get("ask")}
     return {
         "period": period,
         "words": [*words.RECORD_WORDS, *cfg.brief_words],
@@ -217,7 +229,7 @@ def gather(cfg: Config) -> dict:
         "landings": [{"source": f"pr:{k}", "title": v["title"], "at": _iso(v["at"]),
                       "entries": [e["id"] for e in told if f"pr:{k}" in e["sources"]]}
                      for k, v in sorted(landed.items(), key=lambda x: x[1]["at"])],
-        "last_brief": _last(cfg),
+        "last_brief": last,
         "sessions": [{"session": s.name, "plan": s.plan, **{k: s.status[k] for k in ("task", "phase", "doing") if s.status.get(k)}}
                      for s in state.sessions(cfg, screens=False)
                      if state.is_running(s) and not state.is_control(cfg, s.name)],
@@ -228,12 +240,16 @@ def _entry(e: dict, asked: dict[str, dict]) -> dict:
     out = {k: v for k, v in e.items() if k not in ("schema", "changes", "written", "on_landing", "data", "stated", "ask_was")}
     if "data" in e:
         out["statement"] = statements.text(e["data"])
-    if e.get("state") == "needs_you":
-        q = asked.get(e["ask"])
-        if q is None or q["state"] == questions.WITHDRAWN:  # no decision can ask it, so a brief cannot say it needs the owner
-            out |= {"state": "not_started", "note_of_the_kit": "it was to wait for the owner's answer, but its question "
-                    + (f"was withdrawn: {q['closed']['reason']}" if q else "is not one a brief can ask")}
-    return out
+    return _asking(out, asked)
+
+
+def _asking(x: dict, asked: dict[str, dict]) -> dict:
+    """A problem that needs the owner, as a brief can tell it: when no decision can ask its question, it is not started."""
+    q = asked.get(x.get("ask"))
+    if x.get("state") != "needs_you" or q and q["state"] != questions.WITHDRAWN:
+        return x
+    return {**x, "state": "not_started", "note_of_the_kit": "it was to wait for the owner's answer, but its question "
+            + (f"was withdrawn: {q['closed']['reason']}" if q else "is not one a brief can ask")}
 
 
 def _question(q: dict) -> dict:
@@ -245,16 +261,60 @@ def _question(q: dict) -> dict:
     return out
 
 
-def _last(cfg: Config) -> dict | None:
-    """Of the newest stored brief: its road, and its open matters that no entry or question carries."""
+def _newest(cfg: Config) -> dict | None:
     name = next(iter(briefs.names(cfg)), None)
-    if name is None:
+    return briefs.load(cfg, name) if name else None
+
+
+def _told_before(cfg: Config) -> dict[str, datetime]:
+    """The entries the newest stored brief tells, each with that brief's end."""
+    b = _newest(cfg)
+    return {} if b is None else {i: briefs.when(b["covers"]["to"]) for part in briefs.TELLS for x in b[part]
+                                 for i in briefs.told_entries(x) if isinstance(i, str)}
+
+
+def _last(cfg: Config) -> dict | None:
+    """Of the newest stored brief: its road, and its open matters that no entry or question carries. A brief written by hand
+    may leave out an id or give one twice; then the item gets one here."""
+    b = _newest(cfg)
+    if b is None:
         return None
-    b = briefs.load(cfg, name)
-    return {"written_at": b["written_at"], "road": b["road"],
-            "open": {"decisions": [d for d in b["decisions"] if not d.get("ask")],
-                     "problems": [p for p in b["problems"] if p["state"] != "handled" and not p.get("entry")],
-                     "promises": [p for p in b["promises"] if not p.get("entry") and entries.is_open({"kind": "promise", **p})]}}
+    asks = state.registered(cfg)
+    of = {d["id"]: questions.current(asks, d["ask"]) for d in b["decisions"] if isinstance(d.get("ask"), str)}
+
+    def asking(p: dict) -> dict:  # its question is registered: the decision that asked it is not carried
+        return _asking({**p, "ask": of[p["decision"]]}, _full(cfg)) if p.get("decision") in of else p
+    return {"written_at": b["written_at"], "road": _with_ids("step", b["road"]),
+            "open": {"decisions": _with_ids("decision", [d for d in b["decisions"] if not d.get("ask")]),
+                     "problems": _with_ids("problem", [asking(p) for p in b["problems"] if p["state"] != "handled" and not p.get("entry")]),
+                     "promises": _with_ids("promise", [p for p in b["promises"] if not p.get("entry")
+                                                       and entries.is_open({"kind": "promise", **p})])}}
+
+
+def _with_ids(what: str, items: list[dict]) -> list[dict]:
+    seen, out = set(), []
+    for n, x in enumerate(items, 1):
+        ident = x.get("id")
+        if not isinstance(ident, str) or not ident or ident in seen:
+            ident = f"earlier-{what}-{n}"
+        seen.add(ident)
+        out.append({**x, "id": ident})
+    return out
+
+
+def _filled(said: dict, asked: dict[str, dict]) -> None:
+    """Put each registered question into the decision that names it, word for word: what a button stores must be what the
+    owner reads. The writer adds a name, a letter and facts, and may say otherwise why it matters now."""
+    for n, d in enumerate(_list(said.get("decisions"))):
+        q = asked.get(d["ask"]) if isinstance(d, dict) and isinstance(d.get("ask"), str) else None
+        if q is None:
+            continue
+        ours = {k: q[k] for k in questions.FIELDS if k in q}
+        if "options" in ours:
+            added = {o.get("id"): {k: o[k] for k in ("fact", "no_work") if k in o} for o in _dicts(d.get("options")) if isinstance(o.get("id"), str)}
+            ours["options"] = [{**added.get(o["id"], {}), **o} for o in ours["options"]]
+        own = {k: d[k] for k in ("id", "ask", "short", "letter", "why_now", "because", "evidence", "waiting_costs") if k in d}
+        said["decisions"][n] = {**own, **ours, **{k: own[k] for k in ("why_now", "because", "evidence", "waiting_costs") if k in own}}
 
 
 # ---------------------------------------------------------------- what the writer is held to
@@ -262,71 +322,85 @@ def _last(cfg: Config) -> dict | None:
 
 def held(b: dict, given: dict, settled: dict) -> list[str]:
     """What is wrong with a brief of the right shape, against the records it was written from: something left out,
-    changed or made up. `settled`: the open matters of the last brief that the writer says a record settles."""
+    changed or made up. `settled`: the matters and steps of the last brief that the writer says a record settles."""
     by_id = {e["id"]: e for e in given["entries"]}
-    carried = (given["last_brief"] or {}).get("open", {})
+    last = given["last_brief"] or {"open": {}, "road": []}
+    carried = {part: {c["id"]: c for c in items} for part, items in last["open"].items()}
     landed = {x["source"] for x in given["landings"]}
-    bad = []
-    told: set = set()
+    bad, told = [], []
     for part in briefs.TELLS:
+        ids = [x["id"] for x in b[part] if isinstance(x.get("id"), str)]
+        bad += [f"two of {part} have the id {i}" for i in sorted({i for i in ids if ids.count(i) > 1})]
         for x in b[part]:
-            name = f"{briefs.NAMES.get(part, part)} {x.get('id') or str(x.get('what', ''))[:30]}"
             mine = [i for i in briefs.told_entries(x) if isinstance(i, str)]
-            told.update(mine)
-            bad += [f"{name}: entry {i} is not among the records given" for i in mine if i not in by_id]
-            if not mine and x.get("id") not in [c.get("id") for c in carried.get(part, [])] and not (
-                    part in ("done", "also_landed") and any(s in landed for s in _list(x.get("sources")) if isinstance(s, str))):
-                bad.append(f"{name}: names no entry, so it is in no record")
+            told += mine
+            old = carried.get(part, {}).get(x.get("id")) if isinstance(x.get("id"), str) else None
+            found = [f"entry {i} is not among the records given" for i in mine if i not in by_id]
+            if not mine and not old and not (part in ("done", "also_landed") and any(
+                    isinstance(s, str) and s in landed for s in _list(x.get("sources")))):
+                found.append("names no entry, so it is in no record")
             for e in (by_id[i] for i in mine if i in by_id):
-                bad += [f"{name}: {f}" for f in _unlike(x, e)]
+                found += _unlike(x, e)
+            if old and not mine:
+                found += _unlike(x, {**old, "kind": briefs.TELLS[part]})
+            bad += [f"{briefs.named(part, x)}: {f}" for f in found]
     bad += [f"entry {i} ({by_id[i]['kind']}) is told nowhere" for i in by_id if i not in told]
+    bad += [f"entry {i} is told twice" for i in sorted({i for i in told if told.count(i) > 1})]
 
-    asked, open_ids = {q["ask"]: q for q in given["questions"]}, [d.get("id") for d in carried.get("decisions", [])]
-    named = [d.get("ask") for d in b["decisions"]]
-    bad += [f"question {i} is asked by no decision" for i in asked if i not in named]
+    asked, open_ids = {q["ask"]: q for q in given["questions"]}, carried.get("decisions", {})
+    asks = [d.get("ask") for d in b["decisions"]]
+    bad += [f"question {i} is asked by {'no decision' if i not in asks else 'two decisions'}" for i in asked if asks.count(i) != 1]
     for d in b["decisions"]:
-        name = f"decision {d.get('id')}"
-        if d.get("ask") not in [*asked] and (d.get("ask") or d.get("id") not in open_ids):
-            bad.append(f"{name}: names no question of the records")
+        found = []
+        if d.get("ask") not in [*asked] and (d.get("ask") or d.get("id") not in [*open_ids]):
+            found.append("names no question of the records")
         if isinstance(d.get("letter"), str):
-            bad += [f"{name}: {f}" for f in questions.letter_faults(d["letter"], [o.get("id") for o in _dicts(d.get("options"))])]
+            found += questions.letter_faults(d["letter"], [o.get("id") for o in _dicts(d.get("options"))])
+        bad += [f"decision {d.get('id')}: {f}" for f in found]
 
     known = {*by_id, *landed, *asked}
-    for part, items in carried.items():
+    for part, items in {**carried, "road": {r["id"]: r for r in last["road"]}}.items():
         here = [x.get("id") for x in b[part]]
-        for c in (c for c in items if c.get("id") not in here):
-            by = settled.get(c["id"])
-            if not isinstance(by, str) or by not in known:
-                bad.append(f"{briefs.NAMES[part]} {c['id']} of the last brief is still open and is not told: tell it under that id, or "
-                           "name in settled the entry, landing or question that settles it")
-    steps = [r.get("id") for r in (given["last_brief"] or {}).get("road", [])]
+        name = briefs.NAMES.get(part, "road: the step")
+        bad += [f"{name} {i} of the last brief is still open and is not told: tell it under that id, or name in settled the entry, "
+                "landing or question that settles it" for i in items if i not in here and not (
+                    isinstance(settled.get(i), str) and settled[i] in known)]
+    steps = [r["id"] for r in last["road"]]
     bad += [f"road {r.get('id')}: that step is in no record" for r in b["road"] if r.get("id") not in steps]
     running = [s["session"] for s in given["sessions"]]
     bad += [f"working_now: no session {w.get('session')} runs" for w in b["working_now"] if w.get("session") not in running]
 
-    texts = [(label, t) for k in SAYS for label, t in words.shown(b.get(k), k)]
-    bad += [f"{label} says {m.group()!r}: name the day" for label, t in texts if (m := entries.CLOCK.search(t))]
-    numbers = _numbers(json.dumps(given, ensure_ascii=False))
-    bad += [f"{label}: the number {n} is in no record" for label, t in texts for n in sorted(_numbers(t) - numbers)]
-    return bad
+    copied = {t for _, t in words.shown([given["questions"], given["entries"]])}
+    said = {k: b.get(k) for k in SAYS}
+    numbers = _given_numbers(given)
+    return bad + words.clock_faults(said, copied) + [f"{label}: the number {n} is in no record" for label, t in words.shown(said)
+                                                     for n in sorted(_numbers(t) - numbers)]
 
 
 def _unlike(x: dict, e: dict) -> list[str]:
-    """Where a problem or promise says something else than its entry."""
+    """Where a problem or promise says something else than its entry, or than the last brief did."""
     same = {"problem": ("state",), "promise": ("state", "proof")}.get(e["kind"], ())
-    bad = [f"{k} is {x.get(k)!r}, but its entry {e['id']} has {e[k]!r}" for k in same if x.get(k) != e[k]]
+    bad = [f"{k} is {x.get(k)!r}, but its record {e['id']} has {e[k]!r}" for k in same if x.get(k) != e[k]]
     if e["kind"] == "promise":
-        theirs = [(r.get("before"), r["now"]) for r in e["rows"]]
-        bad += [f"the row {r.get('what')!r} has other values than its entry" for r in _dicts(x.get("rows"))
-                if (r.get("before"), r.get("now")) not in theirs]
+        row = lambda r: (r.get("what"), r.get("before"), r.get("now"))
+        bad += [f"the row {r.get('what')!r} is not as its record has it" for r in _dicts(x.get("rows")) if row(r) not in map(row, e["rows"])]
         ours, was = next(iter(_dicts([x.get("beyond")])), {}), e.get("beyond") or {}
         if bool(ours) != bool(was):
-            bad.append("beyond: its entry says that something else moved" if was else "beyond: its entry has none")
-        bad += [f"beyond: it has a {k} that its entry has not" if ours.get(k) else f"beyond: its entry has a {k}: {was[k]!r}"
+            bad.append("beyond: its record says that something else moved" if was else "beyond: its record has none")
+        bad += [f"beyond: it has a {k} that its record has not" if ours.get(k) else f"beyond: its record has a {k}: {was[k]!r}"
                 for k in ("word", "because") if ours and was and bool(ours.get(k)) != bool(was.get(k))]
         if x.get("nothing_else") and not e.get("nothing_else"):
-            bad.append("says that nothing else moved, and its entry does not")
+            bad.append("says that nothing else moved, and its record does not")
     return bad
+
+
+def _given_numbers(given: dict) -> set[str]:
+    """The numbers a brief may use: those in the texts of the records, and the days. Not those of ids, sources and hours: nearly every small
+    number is in one of them."""
+    texts = (t for k in ("entries", "questions", "landings", "last_brief", "sessions") for label, t in words.shown(given[k], k)
+             if not label.endswith((" at", " written_at")))
+    days = {t[:10].replace("-", " ") for t in re.findall(r"\d{4}-\d\d-\d\d", json.dumps(given))}
+    return set().union(*map(_numbers, texts), *map(_numbers, days))
 
 
 def _list(x) -> list:
@@ -359,24 +433,33 @@ class Claude:
         self.log = open(cfg.writer_dir / "stream.jsonl", "w")
         self.lines: queue.Queue = queue.Queue()
         self.p = subprocess.Popen(_claude(cfg), cwd=room, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, text=True, errors="replace")
+                                  stderr=subprocess.STDOUT, text=True, errors="replace", start_new_session=True)
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
 
     def _read(self) -> None:
-        for line in self.p.stdout:
-            self.log.write(line)
-            self.log.flush()
-            self.lines.put(line)
-        self.lines.put(None)
+        try:
+            for line in self.p.stdout:
+                self.lines.put(line)
+                try:
+                    self.log.write(line)
+                    self.log.flush()
+                except OSError:  # a full disk: the log is for looking back, the brief does not need it
+                    pass
+        finally:
+            self.lines.put(None)
+
+    def _write(self, line: str) -> None:
+        try:
+            self.p.stdin.write(line)
+            self.p.stdin.flush()
+        except (OSError, ValueError):
+            pass  # it has ended: what it said last tells why
 
     def say(self, text: str) -> str:
         message = {"type": "user", "message": {"role": "user", "content": text}}
-        try:
-            self.p.stdin.write(json.dumps(message) + "\n")
-            self.p.stdin.flush()
-        except OSError:
-            pass  # it has ended: what it said last tells why
+        # In a thread: a message larger than the pipe waits for its reader, and one that hangs never reads it.
+        threading.Thread(target=self._write, args=(json.dumps(message) + "\n",), daemon=True).start()
         while True:
             d = self._event()
             if d.get("type") == "system" and d.get("subtype") == "init":
@@ -395,6 +478,8 @@ class Claude:
         while True:
             until = self.deadline if self.first_by is None else min(self.deadline, self.first_by)
             try:
+                if time.time() >= self.deadline:  # also when it never stops talking
+                    raise queue.Empty
                 line = self.lines.get(timeout=max(0.01, until - time.time()))
             except queue.Empty:
                 raise Failed(_too_long() if self.first_by is None or time.time() >= self.deadline else
@@ -414,10 +499,13 @@ class Claude:
                 return d
 
     def close(self) -> None:
-        self.p.kill()
+        try:
+            os.killpg(self.p.pid, signal.SIGKILL)  # what it started too
+        except ProcessLookupError:
+            pass
         self.p.wait()
-        self.reader.join(10)
-        for f in (self.p.stdin, self.p.stdout, self.log):
+        self.reader.join(2)
+        for f in (self.p.stdin, self.log, *([] if self.reader.is_alive() else [self.p.stdout])):
             try:
                 f.close()
             except OSError:
@@ -452,6 +540,7 @@ def write(cfg: Config, ident: str, deadline: float) -> dict:
         reply = claude.say(json.dumps(given, indent=1, ensure_ascii=False))
         for left in reversed(range(CORRECTIONS + 1)):
             said, settled, bad = _read_reply(reply)
+            _filled(said, {q["ask"]: _full(cfg).get(q["ask"], q) for q in given["questions"]})
             b = {"schema": briefs.SCHEMA, "written_at": _iso(time.time()),
                  "written_by": f"a fresh Claude Code session ({claude.model}), when the owner asked", "covers": given["period"], **said}
             if not bad:
@@ -460,6 +549,8 @@ def write(cfg: Config, ident: str, deadline: float) -> dict:
                     bad += [f for f in held(b, given, settled) if f not in bad]
             if not bad:
                 return b
+            if _changed(cfg, given):
+                raise Failed("A question or an entry was taken back while the brief was being written. Ask again.")
             if not left:
                 raise Failed(f"The brief still had {len(bad)} faults after {CORRECTIONS} corrections, so it was not stored. The "
                              f"first: {bad[0]}")
@@ -468,6 +559,14 @@ def write(cfg: Config, ident: str, deadline: float) -> dict:
     finally:
         claude.close()
     raise AssertionError("unreachable")
+
+
+def _changed(cfg: Config, given: dict) -> bool:
+    """A record the writer was given is not one any more, so no correction can make its brief right."""
+    there, asked = {e["id"] for e in entries.load_all(cfg)}, _full(cfg)
+    closed = lambda q: asked[q]["state"] if q in asked else questions.WITHDRAWN
+    return any(e["id"] not in there for e in given["entries"]) or any(
+        q["state"] not in SETTLED and closed(q["ask"]) in (questions.WITHDRAWN, questions.REPLACED) for q in given["questions"])
 
 
 def run(cfg: Config, ident: str) -> None:
@@ -481,6 +580,8 @@ def run(cfg: Config, ident: str) -> None:
         with _lock(cfg):
             if (_job(cfg) or {}).get("id") != ident:
                 return  # the owner has asked again since
+            if time.time() > job["deadline"] + LATE_S:  # it was told as failed: the machine slept, or the clock was put right
+                raise Failed(_too_long())
             at = briefs.when(b["written_at"]).timestamp()
             while briefs.name_of(b) in briefs.names(cfg):  # one a minute: a brief is named by it
                 at += 60

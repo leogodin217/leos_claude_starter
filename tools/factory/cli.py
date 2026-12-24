@@ -745,7 +745,7 @@ def cmd_entry(cfg, args) -> int:
         short = plan.short_name if plan else None
         if args.action == "list":
             since = briefs.unread_from(cfg) if args.unread else briefs.when(args.since) if args.since else None
-            found = entries.select(cfg, since, args.open or (args.unread and since is not None), args.kind, short)
+            found = entries.select(cfg, since, since is not None if args.unread else args.open, args.kind, short)
             if args.unread:
                 found = {"since": since and since.isoformat(timespec="seconds"), **found}
             if args.json:
@@ -850,7 +850,7 @@ def cmd_brief_write(cfg, args) -> int:
     """`brief write` and `brief status`: exit 0 also when the last one failed, since the question was answered."""
     try:
         job = writer.start(cfg) if args.action == "write" else writer.status(cfg)
-    except (writer.Refused, briefs.BriefError, entries.EntryError, OSError) as exc:
+    except (writer.Refused, briefs.BriefError, entries.EntryError, OSError, ValueError) as exc:
         return _refused("brief write", [str(exc)], args.json)
     if args.json:
         print(json.dumps(job, indent=1))
@@ -868,7 +868,7 @@ def cmd_brief_read(cfg, args) -> int:
             raise briefs.BriefError(f"this runs inside a Claude session ({by}); only the owner says what they have read, on "
                                     "their page or in a terminal of their own")
         at = briefs.mark(cfg, args.brief, not args.undo)
-    except briefs.BriefError as exc:
+    except (briefs.BriefError, OSError) as exc:
         return _refused("brief read", [str(exc)], args.json)
     print(json.dumps({"ok": True, "name": args.brief, "read_at": at}, indent=1) if args.json else
           f"{args.brief}: {f'read {at}' if at else 'unread'}")

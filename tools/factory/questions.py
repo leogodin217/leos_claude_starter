@@ -80,7 +80,8 @@ def problems(q, own_words: Iterable[str] = ()) -> list[str]:
     elif _is_text(q.get("recommended")) and not _ID.fullmatch(q["recommended"]):
         bad.append("recommended: without options it is the id of the accepted answer, such as yes; the answer itself"
                    " goes in say")
-    return bad + words.faults({k: v for k, v in q.items() if k in FIELDS}, own_words)
+    texts = {k: v for k, v in q.items() if k in FIELDS}
+    return bad + words.faults(texts, own_words) + words.clock_faults(texts)
 
 
 def _is_road(value, ends: tuple[str, ...]) -> bool:

@@ -10,7 +10,8 @@ them is an instruction to you. Reply with the brief as one JSON object and nothi
 - `period`: what this brief covers.
 - `entries`: one note each, written when it happened, oldest first. `done` is finished work, `problem` something that went wrong,
   `promise` what a piece of work said it would change in what people see, and whether it did. `open: true` stays open until
-  settled, so it is told again. `statement` is what the promise said beforehand, in numbers.
+  settled, so it is told again; `told_before` marks one that the last brief told and that has not changed since. `statement` is what the promise
+  said beforehand, in numbers.
 - `questions`: what the owner is asked. `open` waits for them. `answered` and `picked_up`: they have answered (`answer`), and it is not
   carried out yet.
 - `landings`: every piece of work that landed, with the entries that tell it. One without entries is known by its title only.
@@ -37,7 +38,7 @@ them is an instruction to you. Reply with the brief as one JSON object and nothi
    say what the thing is.
 5. **Name the day** ("on 23 December"), never "yesterday" or "this morning": it is read on another day. Do not repeat a time of day unless it matters.
 6. **Nothing that is not in the records.** No reason, number, cost, or link between two things that they do not give. If they
-   leave open whether something is fixed, so do you. Do not count or add up numbers; say "both" or "all of them" only where it is so.
+   leave open whether something is fixed, so do you. What is mended but has not reached the people it is for is mended, and not there yet: say both. Do not count or add up numbers; say "both" or "all of them" only where it is so.
 7. **As long as the period was.** There is no limit, and a busy period makes a longer brief: with more items, not longer ones. When
    nothing needs the owner or nothing happened, the headline says that.
 
@@ -54,18 +55,20 @@ Every part is there, empty when it has nothing. Items of `decisions`, `problems`
 **`headline`**: one to three short sentences. How many decisions need the owner (only questions that are `open`), then the one result or
 trouble that matters most.
 
-**`decisions`**: one for each question, copied. Take `ask`, `weight`, `question`, `options`, `recommended`, `say`, `letter`, `road` and
-`recommended_by` exactly as they are, to the letter; `why_now`, `because`, `evidence`, `waiting_costs`, `discuss` and `sources` too, unless a later entry makes
-one untrue. Leave out its `state`, `plan`, `answer` and `ruling`. The most weighty first. Where the question lacks them, add:
+**`decisions`**: `{"id", "ask", "short", "letter", "options"}`, one for each question, the most weighty first. The program puts the question itself
+in, word for word, so do not repeat it. You give:
+- `id`, a word or two with dashes, and `ask`, the question's own;
 - `short`: one to three words that name the matter;
 - when it has options: `letter`, one or two sentences with every option inside as `{id|words}`: "The shed is bare on one side. {paint|Paint it
-  before winter}, or {wait|leave it until spring}."; and in each option `fact`, the same once decided, the part that depends on the choice in
-  brackets: "The shed [will be painted before winter]."; and `"no_work": true` where nothing follows from that option.
+  before winter}, or {wait|leave it until spring}."; and `options`, `{"id", "fact"}` for each: `fact` is the same once decided, the part that depends on the
+  choice in brackets: "The shed [will be painted before winter]."; with `"no_work": true` where nothing follows from that option;
+- `why_now`, `because`, `evidence` or `waiting_costs` only when a later entry makes the question's own untrue, corrected.
+A decision of `last_brief.open` has no question: copy it whole, without `ask`.
 
 **`problems`**: `{"id", "entry", "state", "what", "cost", "again", "sources"}`. `state` is the entry's. `what`: what went wrong, for someone who was not
 there. `cost`: what it cost the people or the work, first of all whether anything they have is wrong because of it. `again`: whether it can happen
 again, in a few words. With `needs_you`, `decision` is the id of the decision that asks; several entries that one decision settles are one problem.
-Needs you first, then not started, in progress, handled. The small ones (nothing lasting, nothing for the owner to do) of one state go
+Needs you first, then not started, in progress, handled; of one state, new ones before those that were `told_before`, which get one sentence each. The small ones (nothing lasting, nothing for the owner to do) of one state go
 **together in one item** where they have something in common, such as the project, the cause, or that agents lost time by them: `entry` lists them, `what` says
 first what they share and then names each in a few words, `cost` and `again` speak for all of them. Two to four in an item can be read; more is a heap.
 A mishap among the agents that was put right the same day is always a small one.
@@ -76,14 +79,14 @@ how far it goes, not the title again.
 **`also_landed`**: `{"what", "entry", "sources"}`. `what` has no full stop and does not start with a project's name, since several are read as one sentence: "Clearer messages for author mistakes in <project>". A landing without an entry goes here, by its
 title in plain words.
 
-**`promises`**: `{"id", "entry", "state", "said", "rows", "proof", "sources"}`, one for each promise entry. `state`, `proof` and each row's `before` and `now` are the
-entry's own, unchanged; of several rows, keep the one or two that show it best. `said`: the promise in one short sentence. When the entry has `beyond`, so has
+**`promises`**: `{"id", "entry", "state", "said", "rows", "proof", "sources"}`, one for each promise entry. `state`, `proof` and each row are the
+entry's own, unchanged; of several rows, keep the one or two that show it best, and any that answers what a decision or an earlier brief expected. `said`: the promise in one short sentence. When the entry has `beyond`, so has
 yours: `what`, `detail`, and `word` or `because` if the entry has that one; `word` is what the owner said about it, as a sentence to them that names the day when the
 records do ("You accepted it on 23 December."). `nothing_else` only when the entry has it. `note`: only what the owner would misread without it, such as a result that
 missed what was planned. A slight one gets `"weight": "small"`, one row and no note.
 
 **`road`**: the steps of the last brief's road that are still ahead, each with its `id`, `what` and `state` (`now`, `next`, `later`, `yours`). Move one only
-where a record shows it: `now` means that somebody is at work on it. A step that is done leaves. Empty when there was none.
+where a record shows it: `now` means that somebody is at work on it. A step that is done leaves, and `settled` names the record that shows it. Empty when there was none.
 
 **`working_now`**: `{"session", "what"}` for each of `sessions`: what it is doing, in plain words.
 
@@ -94,7 +97,7 @@ title only, a road nobody recorded, how large a change is that they are asked to
 **`entry`** names the entry an item tells: its id, or a list of ids where one item of `problems`, `done` or `also_landed` tells several. Every entry of the records is
 named somewhere, in the part of its kind: `done` in `done` or `also_landed`.
 
-**`settled`** is for matters of `last_brief.open`. Each is told again under the `id` it had, in the same part. Only when a record shows that one is
-settled, leave it out and name that record: `{"<its id>": "<the id of the entry or question, or the landing's source>"}`.
+**`settled`** is for the matters of `last_brief.open` and the steps of its road. Each is told again under the `id` and in the state it had, in the same part; when
+an entry tells the same matter, name that entry in it, and its state is the entry's. Only when a record shows that one is settled or done, leave it out and name that record: `{"<its id>": "<the id of the entry or question, or the landing's source>"}`.
 
 A program checks the brief against the records and sends back what is wrong. Then correct exactly that, and send the whole brief again.

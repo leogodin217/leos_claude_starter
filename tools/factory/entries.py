@@ -34,7 +34,6 @@ SOURCES = {
 }
 SOURCE_FORMS = ("pr:<repo>#<n>, landing:<session>, ruling:<YYYY-MM-DD HH:MM>, finding:<slug>, report:<session> or "
                 "file:<path>")
-CLOCK = re.compile(r"\b(?:this (?:morning|afternoon|evening)|last night|tonight|yesterday|tomorrow)\b", re.I)
 
 
 class EntryError(Exception):
@@ -211,8 +210,7 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | 
     texts = {k: v for k, v in e.items() if k in FIELDS[kind]}
     bad += [f"{k} is still '...'" for k, v in texts.items() if v == "..."]
     bad += words.faults(texts, cfg.brief_words)
-    bad += [f"{label} says {m.group()!r}: name the day, it is read on another one"
-            for label, text in words.shown(texts) if (m := CLOCK.search(text))]
+    bad += words.clock_faults(texts)
     if "ask" in e:
         bad += briefs.text_faults(e, "ask")
     elif e.get("state") == "needs_you":
@@ -459,15 +457,16 @@ def _settle_one(cfg: Config, e: dict, landing: records.Record, pr: str, merged_a
             e["at"] = at
 
 
-def _as_landed(cfg: Config, found: list[dict], merged: dict[str, float]) -> None:
-    """Give the entries of a landing that is on main but between two steps of `land` the form its last steps will give
-    them. `merged`: each landing on main, `<repo>#<n>`, with its time."""
-    for p in (cfg.state_dir / "landings").glob("*.json"):
-        landing = records.load(cfg, p.stem)
-        number = ((state.read_json(p) or {}).get("data") or {}).get("pr")
-        if landing and (pr := f"{landing.repo}#{number}") in merged:
-            for e in found:
-                _settle_one(cfg, e, landing, f"pr:{pr}", merged[pr])
+def _as_landed(cfg: Config, found: list[dict], merged: dict[str, dict]) -> None:
+    """Give the entries of a landing that is on main but not in its entries yet (`land` is between two steps, or runs after a
+    merge by hand) the form they will get: their date will be the merge's, so a later brief would not look at them. `merged`:
+    briefs.landings. A merge from before the session started was other work on a branch of the same name."""
+    names = {s[len(LANDING):] for e in found for s in e["sources"] + e.get("on_landing", {}).get("sources", []) if s.startswith(LANDING)}
+    for landing in filter(None, (records.load(cfg, n) for n in sorted(names))):
+        for pr, m in merged.items():
+            if pr.split("#")[0] == landing.repo and m["branch"] == landing.branch and m["at"] >= landing.started:
+                for e in found:
+                    _settle_one(cfg, e, landing, f"pr:{pr}", m["at"])
 
 
 LANDED = ".landed"
@@ -530,10 +529,10 @@ def is_open(e: dict) -> bool:
 
 
 def select(cfg: Config, since: datetime | None = None, open_too: bool = False, kind: str | None = None,
-           plan: str | None = None, merged: dict[str, float] | None = None) -> dict[str, list[dict]]:
+           plan: str | None = None, until: datetime | None = None, merged: dict[str, dict] | None = None) -> dict[str, list[dict]]:
     """`entries`, newest first, and apart from them `waiting`: those whose landing has not happened. `since` keeps what
-    became true or changed from then on; `open_too` keeps, or adds to that, what is open whatever its age. `merged`: see
-    `_as_landed`."""
+    became true or changed from then on; `open_too` keeps, or adds to that, what is open whatever its age. `until` leaves
+    out what was settled after it. `merged`: see `_as_landed`."""
     stored = load_all(cfg)
     if merged:
         _as_landed(cfg, stored, merged)
@@ -544,6 +543,8 @@ def select(cfg: Config, since: datetime | None = None, open_too: bool = False, k
         if "ask" in e and (now := questions.current(asked, e["ask"])) != e["ask"]:
             e.update(ask=now, ask_was=e["ask"])
     found.sort(key=lambda e: (briefs.when(e["at"]), e["id"]), reverse=True)
+    if until is not None:
+        found = [e for e in found if e["open"] or briefs.when(e["at"]) <= until]
     keep = lambda e: (since is None and not open_too) or (since is not None and briefs.when(e["at"]) >= since) \
         or (open_too and e["open"])
     return {"entries": [e for e in found if not _landings(e["sources"]) and keep(e)],

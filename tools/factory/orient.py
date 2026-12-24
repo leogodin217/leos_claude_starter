@@ -177,8 +177,9 @@ def _copies(cfg: Config, short: str) -> list[str]:
     it any more."""
     try:
         plan_of = {e["id"]: e["plan"] for e in entries.load_all(cfg)}
+        open_plans = {p.short_name for p in cfg.controlled_plans()}  # a closed plan's copies are anybody's to remove
         found = [c for c in entries.kept_copies(cfg) if c["free"]
-                 and (not c["held_by"] or short in [plan_of[h["entry"]] for h in c["held_by"]])]
+                 and (not (of := {plan_of[h["entry"]] for h in c["held_by"]} & open_plans) or short in of)]
     except (entries.EntryError, copies.CopyError, briefs.BriefError) as exc:
         return [f"old copies: {exc}", ""]
     if not found:

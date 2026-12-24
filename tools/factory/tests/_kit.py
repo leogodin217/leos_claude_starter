@@ -145,14 +145,14 @@ class Kit(Project):
         self.git(main, "branch", "-q", "--set-upstream-to=origin/main", "main")
         return main
 
-    def merge(self, repo: str, number: int, at: str, title: str = "") -> None:
-        """A pull request merged on origin's main at a local time; `title` is where GitHub puts it."""
+    def merge(self, repo: str, number: int, at: str, title: str = "", branch: str = "b") -> None:
+        """A pull request merged on origin's main at a local time; `title` and `branch` are where GitHub puts them."""
         main = self.repos[repo]
         with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": at, "GIT_AUTHOR_DATE": at}):
             tree = self.git(main, "rev-parse", "HEAD^{tree}")
             side = self.git(main, "commit-tree", tree, "-p", "HEAD", "-m", "work")
             merge = self.git(main, "commit-tree", tree, "-p", "HEAD", "-p", side, "-m",
-                             f"Merge pull request #{number} from o/b" + (f"\n\n{title}" if title else ""))
+                             f"Merge pull request #{number} from o/{branch}" + (f"\n\n{title}" if title else ""))
         self.git(main, "reset", "-q", "--hard", merge)
         self.git(main, "push", "-q", "origin", "main")
 

@@ -234,7 +234,8 @@ a page, or in the conversation. Design and decisions: `docs/sprints/center/k2-qu
 | `short`, `letter`, `road`, `invented`; on an option `fact`, `also`, `no_work`, `road` | may | may | what the pages can use (the brief's `format-requests.md`) |
 
 Its texts are in plain words, by the same check as a brief's (`words.py`, and `[brief] words`): a question with a PR
-number, a hash, an item code or a record word in its text is refused. The short form is not checked.
+number, a hash, an item code or a record word in its text is refused, and so is "tonight", "this morning" or "tomorrow": it is read on
+another day, and a brief copies it word for word. The short form is not checked.
 
 **Half a character** (a lone surrogate: `"\ud83d"` is valid JSON, and no text) is refused, with its place, in every text of a
 question, an answer, a ruling, an entry and a brief, however it comes in: once stored, every command that prints it would crash.
@@ -417,9 +418,10 @@ fetches the main branch of every repo a brief tells.
 **What it is given:** the entries of the period and all open ones, the questions that are not settled, what landed, what the last brief had open that no
 entry or question holds, its road, and the sessions that run. The period starts where what the owner has read ends.
 
-**What it is held to**, beside `brief check`: every entry and question is told, under its own id; a problem has its entry's state, a promise its state,
-proof, rows and the owner's word; a number that is in no record is refused; so are a decision, a problem or a step of the road that
-no record holds. What is wrong goes back to the same session, three times at most.
+**What it is held to**, beside `brief check`: every entry and question is told once, under its own id; a problem has its entry's state, a promise its state,
+proof and rows; a number that is in no record is refused; so are a decision, a problem or a step of the road that
+no record holds; what the last brief had open is told again as it was, or a record is named that settles it. What is wrong goes back to the same session, three times at most.
+The questions' own words are put in by the kit, not by the writer. A question or entry that is taken back meanwhile ends the run as failed.
 
 `<state_dir>/writer/` keeps the last one: `records.json` (what it was given), `stream.jsonl` (what Claude Code said), `runner.log`.
 
