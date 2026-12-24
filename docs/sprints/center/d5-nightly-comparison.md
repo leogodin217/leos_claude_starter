@@ -84,11 +84,12 @@ missed or what else moved, and was compared: by a kept result, or by hand with `
 |---|---|---|
 | Command | `factory data check --plan P` | `factory data check --release TAG PACK...` |
 | Yes when | Every promise about data of the plan is finished, and no landing of it changed data without a word | Each pack, compared now with what readers have, holds nothing unsettled; so does the list of packs |
-| What makes sure | The note tool refuses to give the plan's note another status than an active one | The guard `release` refuses `gh release create` and `upload` for such a tag, unless these very files (by sha256) got a yes |
+| What makes sure | The note tool refuses to give the plan's note another status than an active one | The guard `release` refuses `gh release create` and `upload` for such a tag, unless these very files (by sha256) got a yes and nothing in the same command could change them first |
 | And if passed by | `factory check`, `status` and the page name the plan until it is settled | nothing |
 
 - **What readers have** is a record of the kit: `factory data released TAG PACK...`, after publishing, keeps the copies that went out and
   lets the ones before go. A release of other files than were checked is refused there too. The very first one is taken as it is.
+  It also keeps which promises' changes the release showed. The others still count at the next one, whenever they landed.
 - **Settings:** `close` and `release` are each `hold` or `warn`. With `warn` the reasons are told and nothing is refused; the guard still
   asks that the check was run, or nobody would see the warning.
 - **A way through** when it cannot be settled (the comparison itself is broken): `--ask ID`, the owner's word, recorded with the
@@ -104,8 +105,9 @@ it; whether the explanation is good is read, not checked. Exports are not compar
    landing time, which decides who counts, is the kit's.
 2. **`unit` is taken out before the call and put back into the result.** The program as it is refuses fields it does not know. Would
    change it: the program taking `unit`.
-3. **Compared as long as the plan is open, settled or not.** Lost: only what is undone or unsettled, as the brief has it: a later night could never
-   open a settled one again. It costs seconds.
+3. **Compared as long as the plan is open and the old copy kept, settled or not.** Lost: only what is undone or unsettled, as the brief has it: a later night could never
+   open a settled one again. It costs seconds. Also lost: keeping every old copy until its plan closes (up to 159 MB each); what comes after a brief told the promise is
+   found by the release's own check.
 4. **A surprise's key holds its counts and rows.** Lost: table and column only (a second renaming of all users would pass as the first).
 5. **Fixed is not something one can say.** Lost: a third word beside the others; it would open the gate on a promise to repair.
 6. **The owner's words are copied from the answer.** Lost: `--word "..."` (control would speak for the owner). The kit does not judge what the answer
@@ -118,3 +120,15 @@ it; whether the explanation is good is read, not checked. Exports are not compar
     (it would own the release's steps, notes and undo).
 11. **Release copies are compared again, always.** Lost: trusting last night's result by fingerprint: the file differs when the same data is published twice.
 12. **Outside the gate's queue.** At most 2.5 GB for seconds, after the heavy check ended. Lost: an exclusive slot for each.
+
+From the review of the whole diff (21 points; three it would have decided otherwise, taken):
+
+13. **What a release's check found is kept with that check.** Lost: one store for both; an older pack then hid what main had, and a forgotten pack stayed open for ever.
+14. **"Compared" holds from the time the data was made, against the last landing.** Lost: any result that ever named the promise.
+15. **The guard wants the release in a command of its own.** Lost: judging what runs before it (`make`, `cp`); it would have looked at files that are replaced a moment later.
+
+Kept against the review:
+
+- **An answer in the conversation still counts,** marked as control's quote. Asking for a stored answer only would shut out an owner who says yes in the terminal,
+  which every other question allows. Would change it: the owner.
+- **A night whose check ran out of time is still compared.** The check puts a copy in its place only when that world passed, so what is there is whole.

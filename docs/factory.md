@@ -556,8 +556,8 @@ The program is called as `<command> STATEMENT.json... --old DIR --new DIR --set 
 "data"}`. Exit 0 or 1 with a result of the form `comparison/1` in FILE; anything else is a failure, told with the last line of its stderr. The kit
 takes each `unit` out and puts it back into the result, and stops a program that takes longer than five minutes.
 
-**The night.** After `check`, each dataset is compared that has a landed promise which is not finished, or whose plan is still open. The old
-copy is the earliest that such a promise began with; every promise that landed after that copy was taken counts, and those left out are named
+**The night.** `check` puts a copy at `<published>/<dataset>/` only when it is whole. After it, each dataset is compared that has a landed promise which is not finished, or
+one whose plan is open and whose old copy is still kept. The old copy is the earliest that such a promise began with; every promise that landed after that copy was taken counts, and those left out are named
 with the reason. A dataset without a copy (its run failed, or the check does not make it) and a comparison that fails are told, in the
 night's record (`comparisons`) and by `data list`; they are no signal and do not change the night's status. A copy the check sets apart in a folder of
 its own (`<published>/<some name>/<dataset>/`) is never compared; `data list` says where it lies. Of what the night published only two things stay: the
@@ -569,9 +569,9 @@ pruned, a copy whose comparison failed.
 | `data list [--plan P] [--all] [--json]` | Per dataset, oldest trouble first: each unsettled surprise with its key, since when and under which promise; the promises that wait and for what; how the last try ended |
 | `data show DATASET\|ID [--json]` | A kept result: what each promise came to, every surprise, what was left out |
 | `data show DATASET --patch ENTRY` | The fields it proposes for that promise, for `entry set ENTRY --file -`. Control words them and decides |
-| `data compare DATASET --new DIR` | Compares now, by hand: after a failure, or without waiting for the night |
+| `data compare DATASET --new DIR` | Compares now, by hand, main's data: after a failure, or without waiting for the night. DIR counts as made when its oldest file was, so an old copy hides nothing |
 | `data settle ENTRY KEY... --because WHY` | Explains surprises, in plain words |
-| `data settle ENTRY KEY... --ask ID` | The owner accepted them: their words are copied from the answer to that question. It must be ruled on (`record --ask`), and answered by no session. The kit does not judge what the answer says |
+| `data settle ENTRY KEY... --ask ID` | The owner accepted them: their words are copied from the answer to that question, with where it came from. It must be ruled on (`record --ask`), and answered by no session. An answer given in the conversation is stored nowhere but in control's ruling; then that is copied, and `from` says that it is control who quotes them. The kit does not judge what the answer says |
 | `data check --plan P [--ask ID]` | May this plan close: YES or NO (exit 1) with every reason. `--ask`: the owner lets it close with what is open now |
 | `data check --release TAG PACK... [--ask ID]` | May this release go out (below) |
 | `data released TAG PACK...` | It is out: this is what readers have from now on |
@@ -580,28 +580,30 @@ pruned, a copy whose comparison failed.
 there), `moved` (nobody stated it), `answer` (a question has another one), `unstated` (published data changed without any statement).
 Its key is made from what was found, so the same one is the same every night and is asked about once; another count or another row is another
 surprise. There is no word for "fixed": the next comparison does not find it any more. It is settled on the promise it is told under; one that no
-promise states, on a problem that control writes. The entry keeps it in `settled`: `key`, `set`, `kind`, `text`, `result`, `because` or `ask` and `word`,
+promise states, on a problem that control writes. The entry keeps it in `settled`: `key`, `set`, `kind`, `text`, `result`, `because` or `ask`, `word` and `from`,
 `at`, `by`. A promise keeps `landed`, when its last pull request was merged.
 
-**A promise about data is finished** when it has landed, was compared (by a kept result, or by hand: `proof` `compared` and a `file:`
-source), has a state other than undone, waits for no word, and has no open surprise.
+**A promise about data is finished** when it has landed, each of its datasets was compared since (by a kept result on data made after its last landing, or by
+hand: `proof` `compared` and a `file:` source that is not the kit's own result, given after it), it has a state other than undone, waits for no word, and has no open
+surprise. Descriptions and other files that differ beside the rows are told by `data show` and held against no promise; where nobody stated anything they are a surprise.
 
 **The two gates**
 
 - **Closing a plan.** `note status <plan> complete` (and `wont-do`, and `note set <plan> status`) refuses while a promise about data of that
   plan is not finished, or landed work of it changed data without a statement. When the kit cannot say, it refuses too.
 - **A release.** `data check --release` holds each pack against what readers have, itself, now: a night's result is not enough. A
-  dataset that differs and has no promise, one that comes without a promise, and one that is missing are surprises. The answer is kept with the
-  sha256 of each pack, and the guard `release` lets `gh release create` and `upload` for such a tag run only with those files. It reads
-  variables set in the same command and globs; what only running would tell it refuses. After publishing, `data released` keeps the copies readers have now and
-  lets the ones before go. The first time there is nothing to hold it against: `data released` with the packs of the release that is out.
+  dataset that differs and has no promise, one that comes without a promise, and one that is missing are surprises. Each promise counts until a recorded release showed its change. The answer, all it
+  found and the sha256 of each pack are kept in `<state_dir>/releases/<tag>.json`; `data list` shows what is open in the last check until that release is recorded or checked
+  again, and no plan waits for it. The guard `release` lets `gh release create` and `upload` for such a tag run only with those files, while readers have what they were
+  checked against. It reads variables set in the same command and globs; what only running would tell it refuses, and so it does when a command that could change a file runs before in the
+  same text: run the release as a command of its own. After publishing, `data released` keeps the copies readers have now and lets the ones before go. The first time there is nothing to hold it against: `data released` with the packs of the release that is out.
 - **`warn`** tells the reasons and holds nothing; the guard still asks that the check was run.
 - **What they cannot stop:** an edit of the note by hand (`factory check`, `status` and the page then name the plan until it is settled); a
   release from the owner's own terminal, GitHub's page, `gh api` or a script; a session without the hooks. A yes says that the data
   did what was stated, or that somebody explained it, not that the explanation is good.
 
-**For a page.** `data list --json` is a list of `{"set", "since", "unsettled": [{"key", "kind", "text", "entries", "plans", "since", "by", "result"}],
-"waiting": [{"entry", "plan", "said", "code", "why"}], "result": {"id", "by", "first", "last", "times", "old", "promises", "left_out", "file"}, "new_copy",
+**For a page.** `data list --json` is a list of `{"set", "since", "unsettled": [{"key", "kind", "text", "entries", "plans", "since", "by", "result"}] (and `release`, the tag, on what a release's check found),
+"waiting": [{"entry", "plan", "said", "code", "why"}], "result": {"id", "by", "made", "first", "last", "times", "old", "promises", "left_out", "file"}, "new_copy",
 "last_attempt": {"at", "by", "how", "why"}}`; `since`, `result`, `new_copy` and `last_attempt` may be null. `data show ID --json` has the program's whole answer under
 `result`, null for a dataset that came or went with a release, and there each number its `unit`.
 
