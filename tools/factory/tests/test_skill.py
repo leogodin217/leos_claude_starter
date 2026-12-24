@@ -3,13 +3,14 @@ wrapper reaches the kit beside it from anywhere."""
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
 import unittest
 from pathlib import Path
 
-from factory import briefs, cli, entries
+from factory import briefs, cli, entries, questions
 from factory.tests._support import Project
 
 REPO = Path(__file__).resolve().parents[3]
@@ -81,6 +82,17 @@ class SkillTests(unittest.TestCase):
             self.assertLessEqual(set(re.findall(r'"(\w+)"', example)) - {"kind", kind, "sources"}, set(fields))
         for state in briefs.PROBLEM_STATES:
             self.assertIn(f"`{state}`", flat)
+
+    def test_questions_for_the_owner_are_registered_never_kept_as_prose(self):
+        flat = " ".join(TEXT.split())
+        for rule in ("**Questions for the owner.** Register each one the moment it arises",
+                     "STATE.md, the plan note and your messages may name it by its id; they never hold it as prose",
+                     "`factory ask --plan P --session control-P --file -`", "`--ask <id>`",
+                     "Do not write an answer in the owner's name",
+                     "STATE.md (operating state only: no history, no question for the owner)"):
+            self.assertIn(rule, flat)
+        example = json.loads(re.search(r"```json\n(.*?)```", TEXT, re.S).group(1))
+        self.assertEqual(questions.problems(example), [], "the example is a question the kit takes")
 
     def test_it_holds_no_fleet_names(self):
         for name in FLEET:

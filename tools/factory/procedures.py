@@ -7,11 +7,12 @@ and writes nothing.
 
 from __future__ import annotations
 
+import contextlib
 import re
 import time
 from pathlib import Path
 
-from . import plans, state
+from . import plans, questions, state
 from .config import Config
 
 
@@ -38,8 +39,9 @@ def decision_recorded(plan: plans.Plan, fragment: str) -> bool:
 
 
 def record(cfg: Config, plan_name: str | None, text: str | None, items: list[str], statuses: list[str],
-           dry_run: bool) -> int:
-    """Set Items rows' status cells, then append one DECISIONS line; all or nothing."""
+           dry_run: bool, asks: list[str] = ()) -> int:
+    """Set Items rows' status cells, mark the questions the ruling settles (`asks`), then append one DECISIONS line
+    that names them, "… (ask <id>)"; all or nothing."""
     print(f"record{'  (dry run: nothing is changed)' if dry_run else ''}")
     if len(items) != len(statuses):
         print("record: give one --status for each --item")
@@ -47,11 +49,42 @@ def record(cfg: Config, plan_name: str | None, text: str | None, items: list[str
     if not text and not items:
         print("record: give a text, or --item with --status")
         return 2
+    if asks and not text:
+        print("record: --ask needs the ruling's text")
+        return 2
     try:
         plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
     except plans.PlanError as exc:
         print(f"REFUSED: {exc}; nothing was written")
         return 1
+    with state.asks_lock(cfg) if asks and not dry_run else contextlib.nullcontext():
+        return _record(cfg, plan, text, items, statuses, dry_run, asks)
+
+
+def _ruled_on(cfg: Config, plan: plans.Plan, asks: list[str]) -> tuple[list[dict], list[str]]:
+    """The questions `asks` name, and why any of them cannot be ruled on."""
+    found, bad = [], []
+    sess = state.sessions(cfg, screens=False) if asks else []
+    for wanted in asks:
+        try:
+            v = state.find_ask(cfg, sess, wanted)
+            state.refuse_unread(v)
+        except state.AskError as exc:
+            bad.append(str(exc))
+            continue
+        if v["plan"] not in (None, plan.short_name):
+            bad.append(f"question {v['id']} belongs to plan {v['plan']}, not {plan.short_name}")
+        elif v["state"] in (questions.WITHDRAWN, questions.REPLACED):
+            bad.append(f"question {v['id']} was {v['state']}")
+        elif v["id"] in [f["id"] for f in found]:
+            bad.append(f"question {v['id']} is given twice")
+        else:
+            found.append(v)
+    return found, bad
+
+
+def _record(cfg: Config, plan: plans.Plan, text: str | None, items: list[str], statuses: list[str], dry_run: bool,
+            asks: list[str]) -> int:
     problems = []
     if text is not None and ("\n" in text or "\r" in text or not text.strip()):
         problems.append("the text must be one non-empty line")
@@ -67,6 +100,8 @@ def record(cfg: Config, plan_name: str | None, text: str | None, items: list[str
     decisions = plan.control / "DECISIONS.md"
     if text is not None and not decisions.is_file():
         problems.append(f"{decisions} does not exist")
+    ruled, bad = _ruled_on(cfg, plan, asks)
+    problems += bad
     if problems:
         for p in problems:
             print(f"check  FAIL  {p}")
@@ -82,15 +117,28 @@ def record(cfg: Config, plan_name: str | None, text: str | None, items: list[str
         if not dry_run:
             state.write_text(note, new_text)
     if text is not None:
-        line = decision_line(text.strip())
+        now = time.time()
+        line = decision_line(text.strip() + "".join(f" (ask {v['id']})" for v in ruled), now)
         print(f"{'would append' if dry_run else 'appended'} to {decisions}:\n   {line}")
+        for v in ruled:
+            print(f"{'would mark' if dry_run else 'marked'} as ruled: [{v['id']}] {v['question'][:120]}")
         if not dry_run:
-            try:
+            paths = [cfg.rulings_dir / f"{v['id']}.json" for v in ruled]
+            before = [state.read_json(p) for p in paths]
+            try:  # the line last: stopped before it, the same command again completes the record
+                for v, p in zip(ruled, paths):
+                    state.write_json(p, {"id": v["id"], "at": now, "text": text.strip(), "plan": plan.short_name,
+                                         "session": v["session"], "ask": v["question"]})
                 with open(decisions, "a") as f:
                     f.write(line + "\n")
-            except OSError as exc:  # all or nothing: the note goes back as it was
+            except OSError as exc:  # all or nothing: the note and the questions go back as they were
                 if old_text is not None:
                     state.write_text(note, old_text)
+                for p, was in zip(paths, before):
+                    if was is None:
+                        p.unlink(missing_ok=True)
+                    else:
+                        state.write_json(p, was)
                 print(f"FAILED: {decisions}: {exc}; the plan note is as it was")
                 return 1
     return 0

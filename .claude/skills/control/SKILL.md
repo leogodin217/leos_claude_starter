@@ -17,10 +17,10 @@ Below, `P` is the plan's short name. One control per plan: a newer control of P 
 it loads this skill (installed: `~/.claude/skills/control/factory`). Always pass `--plan P` to commands that take it.
 
 **Dry run.** When the arguments hold `--dry-run`, this is a trial: run only what reads (`orient` without `--mark-seen`,
-`status`, `report`, `finding`, `check-goldens`, `inbox` without `--mark-seen`, `entry list`, `brief list` and `show`,
-reading files) and the changing commands (`wake` among them) only with their own `--dry-run`. Do not start the watcher:
-print the exact command you would start. Send nothing to a session, answer nothing, record nothing, write no file or
-entry, push, kill or launch nothing. End with what you would do next.
+`status`, `report`, `finding`, `check-goldens`, `asks`, `inbox` without `--mark-seen`, `entry list`, `brief list` and
+`show`, reading files) and the changing commands (`wake` among them) only with their own `--dry-run`. Do not start the
+watcher: print the exact command you would start. Send nothing to a session, ask nothing, answer nothing, record nothing,
+write no file or entry, push, kill or launch nothing. End with what you would do next.
 
 ## Start-up
 
@@ -42,8 +42,11 @@ entry, push, kill or launch nothing. End with what you would do next.
    report and its status (phase, waiting on, ask), and ends with the command for the next watcher. Read each report
    it prints whole. Open a session's screen or transcript only when its status is stale, unclear or carries an ask.
 2. Write the entries each report calls for, straight after reading it (below, **Entries**).
-3. Act: answer the owner's answers and the sessions' asks, rule, accept.
-4. Record each ruling (`factory record`).
+3. Act: carry out the owner's answers, answer the sessions' asks, rule, accept. Each answer shows where it came from:
+   the owner's page, the status page, or the command line and which session ran it. An answer a session gave is that
+   session's word, not the owner's.
+4. Record each ruling (`factory record`). One that settles a question for the owner names it: `--ask <id>`. `wake` keeps
+   listing a registered question whose answer you picked up until its ruling is recorded.
 5. Start the new watcher it names before the turn ends while any session of P runs.
 
 The Stop hook enforces this: it blocks, once, a turn that ends after the watcher woke with no `factory wake` since, or
@@ -113,11 +116,36 @@ with no watcher while a session of P runs, and names the commands.
   briefs and allowed-move files at plan acceptance, the plan note's Status, STATE.md, findings.
 - **Watch without gaps.** One `factory watch --plan P` always runs while a session of P runs, started as a background
   task, never with `&`; `factory status --plan P` right after starting one.
+- **Questions for the owner.** Register each one the moment it arises, before you tell the owner about it, one question
+  each. STATE.md, the plan note and your messages may name it by its id; they never hold it as prose. What is not
+  registered has no answer button and is forgotten when your context ends.
+  - `factory ask --plan P --session control-P --file -` reads it as JSON; it prints the id, or refuses and names what is
+    missing. `large` needs thought:
+
+    ```json
+    {"weight": "large", "question": "Paint the shed before winter?",
+     "why_now": "The first frost is due in three weeks, and one side is bare.",
+     "options": [{"id": "paint", "label": "Paint it now", "result": "Two days of work, and the wood is safe."},
+                 {"id": "wait", "label": "Leave it until spring", "result": "One side takes a winter of rain."}],
+     "recommended": "paint", "because": "Bare wood rots, and the paint is already here.",
+     "evidence": ["Two boards were replaced last year."], "waiting_costs": "After the frost it cannot be done.",
+     "discuss": "control-P", "sources": ["file:~/shed/README.md"]}
+    ```
+
+    `small` has an answer to accept: `question`, `"recommended": "yes"`, `say` (that answer as a sentence), `because`,
+    `sources`. When the recommendation is somebody else's, say whose in `recommended_by`.
+  - Write for someone who has not followed the work: what is at stake for the people it is for, what each option leads
+    to. No pull request numbers, hashes, item codes or the fleet's inner words in the text; those go in `sources`.
+  - A session's ask that is the owner's to decide: register it in your own words. Its status line is addressed to you.
+  - It changed: `factory ask` again with `--replace <id>`. It is moot: `factory asks withdraw <id> --reason "<why>"`. What
+    is open, answered or waits for your ruling: `factory asks --plan P`.
+  - The owner answers in the conversation: record it with `factory record --plan P --ask <id> "<the owner's words, and
+    what follows>"`. Do not write an answer in the owner's name.
 - **Asks.** Answer a session's ask with `factory answer --plan P <id> "<ruling>"`, send the ruling to the session
   (`~/.claude/skills/remote-session/rsession send <name> "<text>"`), and record it.
 - **Kill only what you started**: a PID a tool returned, or `tmux kill-session -t claude-<name>` for a session the
   kit launched. Never `pkill -f`, `killall` or any kill by name or pattern.
 - **Never approve a permission prompt** inside a session; it declines itself. Check that the session goes on.
 - **Keep the plan's state current** at each acceptance, landing or ruling: the plan note's Status (rewrite, never
-  append) and Items, STATE.md (operating state only, no history), and close a finished session's status file
+  append) and Items, STATE.md (operating state only: no history, no question for the owner), and close a finished session's status file
   (`phase: done`, `waiting on: nothing`, `ask: none`) if it did not.
