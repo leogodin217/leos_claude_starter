@@ -101,8 +101,8 @@ that has neither the owner's `word` nor a `because`. Finished work is never open
 they add up**: `entry list --since <the read brief's covers.to> --open --json` is what the page shows and what a brief
 is written from. `waiting` is not filtered by time.
 
-`brief check --json`: `{"ok": true, "problems": [], "landings": 26}`. `brief add --json`: `{"ok": true, "name":
-"2026-12-23T0738", "landings": 2}`. `brief list --json`: `[{"name", "written_at", "written_by", "covers": {"from",
+`brief check --json`: `{"ok": true, "problems": [], "warnings": [], "landings": 26}`. `brief add --json`: `{"ok": true,
+"name": "2026-12-23T0738", "warnings": [], "landings": 2}`. A **warning** is what the writer should know and may leave. `brief list --json`: `[{"name", "written_at", "written_by", "covers": {"from",
 "to"}, "headline", "counts": {"decisions", "problems", "done", "promises"}}]`.
 
 ## The brief's check
@@ -114,6 +114,12 @@ Moved from the trial's `brief.py`, with the same text output. What is new:
 - Plain words are asked of every text a page shows, not of eleven fields. Record words of one project come from its
   configuration. Item codes are one capital and a digit (not Q, S or V: Q4, S3, V2 are ordinary words; and B2B passes).
 - `covers.from` before `covers.to`, and that not after `written_at`: a brief cannot claim a time it has not seen.
+- **A decision with an `ask` says what its registered question says:** the same `question`, `recommended`, options (each `id`
+  and `label`, in any order) and, for a small one, `say`. Otherwise a button would store something the owner did not read.
+  The question must be there, registered in full and not withdrawn. `why_now`, `because`, the options' results and the
+  rest may be put in other words: no button says them.
+- A decision without an `ask` passes, with a warning that names it: the page has no question to send its answer to. So
+  does one whose question takes no answer any more (picked up, or ruled).
 - A `pr:` source of a repo the configuration does not know is a fault, as is a `landing:` source: it has not landed.
 
 ```toml
@@ -152,3 +158,8 @@ main = "main"
    from `briefs.py` (a circle: briefs, state, questions). The short form of `ask` stays free: running sessions use it to
    ask control, in their own words.
 11. **`brief show` prints the text**, for a stored brief or a file. Lost: a separate `text` command.
+12. **A decision without an `ask` is a warning, not a fault.** Lost: a fault (the briefs from before K2 must still be
+   stored, and a brief that can only be read is better than none); silence (its writer would find out from the owner that
+   the buttons are missing). Would change it: the first brief written with K2 live that still has one.
+13. **A question that is ruled or picked up is a warning too.** Lost: a fault (control may rule while the brief is being
+   written, and a decision that is made but not carried out may belong in it). A withdrawn one is a fault: nobody asks it.

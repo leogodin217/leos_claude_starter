@@ -11,13 +11,18 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from factory import briefs
+from factory import briefs, state
 from factory.tests._kit import Kit
 
 FIXTURES = Path(__file__).parent / "fixtures"
 BAKERY = json.loads((FIXTURES / "brief-bakery.json").read_text())
 """Every state of a problem and three of a promise, a large and a small decision; it tells composite#4, forge#7 and
 eco#2."""
+
+
+RYE = {k: v for k, v in BAKERY["decisions"][0].items() if k not in ("id", "ask")}
+"""The bakery's large decision as the question it was registered as."""
+NAMES_UNASKED = "cannot be answered from the page, for want of an ask: names"
 
 
 class Briefs(Kit):
@@ -37,6 +42,12 @@ class Briefs(Kit):
         self.merge("eco", 2, "2030-01-03T06:00:00")
         self.merge("eco", 3, "2030-01-03T07:00:01")        # after it
         self.b = copy.deepcopy(BAKERY)
+        self.registered(BAKERY["decisions"][0]["ask"], RYE)
+
+    def registered(self, ask: str, question: dict) -> None:
+        """A stored question under an id the test chooses."""
+        state.write_json(self.cfg.asks_dir / f"{ask}.json",
+                         {"id": ask, **question, "session": "control-fin", "plan": "fin", "created": 1.0})
 
     def merge(self, repo: str, number: int, at: str) -> None:
         """A pull request merged on origin's main at a local time."""
@@ -76,8 +87,10 @@ class TextTests(Briefs):
 class CheckTests(Briefs):
     def test_a_whole_brief_passes_and_says_how_many_landings_it_tells(self):
         code, out = self.brief("check", "-", "--json")
-        self.assertEqual((code, json.loads(out)), (0, {"ok": True, "problems": [], "landings": 3}))
-        self.assertEqual(self.brief("check", "-")[1], "ok: 2 decisions, 3 promises, all 3 landings told\n")
+        self.assertEqual((code, json.loads(out)), (0, {"ok": True, "problems": [], "warnings": [NAMES_UNASKED],
+                                                       "landings": 3}))
+        self.assertEqual(self.brief("check", "-")[1], "ok: 2 decisions, 3 promises, all 3 landings told\n"
+                                                      f"  warning: {NAMES_UNASKED}\n")
 
     def test_what_landed_must_be_told_in_every_repo_the_configuration_names(self):
         self.b["also_landed"] = []
@@ -161,13 +174,83 @@ class CheckTests(Briefs):
         self.assertEqual(self.faults(), [])
 
 
+class QuestionTests(Briefs):
+    """A decision with an `ask` says and offers what its registered question does."""
+
+    RYE_ID = BAKERY["decisions"][0]["ask"]
+    SMALL_ID = "0123456789ab"
+
+    def setUp(self):
+        super().setUp()
+        self.rye, self.names = self.b["decisions"]
+        self.registered(self.SMALL_ID, {k: v for k, v in self.names.items() if k != "id"})
+        self.names["ask"] = self.SMALL_ID
+
+    def warnings(self) -> list[str]:
+        code, out = self.brief("check", "-", "--json")
+        self.assertEqual(code, 0, out)
+        return json.loads(out)["warnings"]
+
+    def test_the_same_question_passes_whatever_else_the_brief_adds(self):
+        self.rye.update(why_now="The mill has none.", because="Nobody can buy it.", short="No rye")
+        self.rye["options"][0]["result"] = "The list is right."
+        self.rye["options"].reverse()
+        self.names["because"] = "It weighs less."
+        self.assertEqual((self.faults(), self.warnings()), ([], []))
+
+    def test_what_a_button_says_must_be_what_is_stored(self):
+        self.rye.update(question="Drop rye?", recommended="wait")
+        self.rye["options"][0]["label"] = "Drop it"
+        self.names["say"] = "Call one the big loaf."
+        self.assertEqual(self.faults(), [
+            f"decision rye: question is 'Drop rye?', but question {self.RYE_ID} has 'Should rye bread stay on the list?'",
+            f"decision rye: recommended is 'wait', but question {self.RYE_ID} has 'drop'",
+            f"decision rye: it offers drop = Drop it; wait = Wait, but question {self.RYE_ID} offers drop = Leave it out; "
+            "wait = Wait",
+            f"decision names: say is 'Call one the big loaf.', but question {self.SMALL_ID} has 'Call one the small loaf.'"])
+
+    def test_an_option_more_or_less_is_a_fault_in_a_small_one_too(self):
+        self.rye["options"].append({"id": "both", "label": "Both", "result": "Two lists."})
+        self.names["options"] = [{"id": "yes", "label": "Yes", "result": "x"}]
+        found = self.faults()
+        self.assertEqual(len(found), 2, found)
+        self.assertIn("it offers both = Both; drop = Leave it out; wait = Wait, but", found[0])
+        self.assertTrue(found[1].endswith(f"it offers yes = Yes, but question {self.SMALL_ID} offers nothing"), found[1])
+
+    def test_a_question_that_is_not_there_or_cannot_be_answered(self):
+        for ask, words in (("3f2a", "ask '3f2a': there is no such question"), ([1], "ask [1]: there is no such question")):
+            self.rye["ask"] = ask
+            self.assertEqual([f for f in self.faults() if words in f], self.faults())
+        code, short = self.factory("ask", "--session", "control-fin", "--plan", "fin", "--question", self.rye["question"])
+        self.rye["ask"] = short.strip()
+        self.assertIn("is not registered in full (factory ask --file)", self.faults()[0])
+        self.rye["ask"] = self.RYE_ID
+        self.assertEqual(self.factory("asks", "withdraw", self.RYE_ID, "--reason", "The mill has rye.")[0], 0)
+        self.assertEqual(self.faults(), [f"decision rye: ask {self.RYE_ID}: that question was withdrawn: The mill has rye."])
+
+    def test_one_without_an_ask_passes_and_the_check_says_what_that_means(self):
+        self.rye["ask"] = None
+        del self.names["ask"]
+        self.assertEqual((self.faults(), self.warnings()),
+                         ([], ["cannot be answered from the page, for want of an ask: rye, names"]))
+
+    def test_one_that_takes_no_answer_any_more_is_named(self):
+        self.assertEqual(self.factory("answer", self.SMALL_ID, "--option", "yes")[0], 0)
+        self.assertEqual(self.warnings(), [], "the owner can still change it")
+        self.factory("inbox", "--plan", "fin", "--mark-seen")
+        self.assertEqual(self.factory("record", "--plan", "fin", "--ask", self.RYE_ID, "Drop it.")[0], 0)
+        self.assertEqual(self.warnings(), ["decision rye: its question is ruled, so it takes no answer any more",
+                                           "decision names: its question is picked up, so it takes no answer any more"])
+
+
 class StoreTests(Briefs):
     def add(self, **changes) -> tuple[int, dict]:
         code, out = self.brief("add", "-", "--json", given={**self.b, **changes})
         return code, json.loads(out)
 
     def test_a_brief_is_stored_by_the_time_it_was_written_and_read_back(self):
-        self.assertEqual(self.add(), (0, {"ok": True, "name": "2030-01-03T0730", "landings": 3}))
+        self.assertEqual(self.add(), (0, {"ok": True, "name": "2030-01-03T0730", "warnings": [NAMES_UNASKED],
+                                          "landings": 3}))
         self.assertTrue((self.cfg.state_dir / "briefs" / "2030-01-03T0730.json").is_file())
         self.assertEqual(self.add(written_at="2030-01-03T09:05", headline="Later.")[1]["name"], "2030-01-03T0905")
         code, out = self.brief("list", "--json")

@@ -12,7 +12,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from . import records, state, words
+from . import questions, records, state, words
 from .config import Config
 
 SCHEMA = "brief/1"
@@ -177,11 +177,54 @@ def faults(cfg: Config, b) -> list[str]:
     return bad + [f"source {x}: it has not landed" for x in sorted(waiting)]
 
 
+def _questions(cfg: Config) -> dict[str, dict]:
+    """Every registered question by its id. No running session is needed: its `ask:` line is not for a brief."""
+    return {q["id"]: q for q in state.asks(cfg, [], past=True)}
+
+
+def _ask_faults(d: dict, asked: dict[str, dict]) -> list[str]:
+    """What keeps the page from passing this decision's answer on: the question it names is not there, or it says or
+    offers something else, so that a button would store what the owner did not read."""
+    ask = d.get("ask")
+    if ask in (None, ""):
+        return []
+    q = asked.get(ask) if isinstance(ask, str) else None
+    if q is None:
+        return [f"ask {ask!r}: there is no such question (factory asks --all lists them)"]
+    if q["form"] != questions.FULL:
+        return [f"ask {ask}: that question is not registered in full (factory ask --file), so it has no answers to choose"]
+    if q["state"] == questions.WITHDRAWN:
+        return [f"ask {ask}: that question was withdrawn: {q['closed']['reason']}"]
+    same = ("question", "recommended", *(["say"] if d.get("weight") == "small" else []))
+    bad = [f"{k} is {d.get(k)!r}, but question {ask} has {q.get(k)!r}" for k in same if d.get(k) != q.get(k)]
+    here, there = _offers(d.get("options")), _offers(q["options"])
+    return bad + ([f"it offers {here}, but question {ask} offers {there}"] if here != there else [])
+
+
+def _offers(options) -> str:
+    """The options' ids and labels as one text, in the order of the ids: a page may show them in another."""
+    if not isinstance(options, list) or not all(isinstance(o, dict) for o in options):
+        return repr(options) if options else "nothing"
+    return "; ".join(sorted(f"{o.get('id')} = {o.get('label')}" for o in options)) or "nothing"
+
+
+def warnings(cfg: Config, b: dict) -> list[str]:
+    """What the writer of a brief without faults should know before storing it."""
+    asked = _questions(cfg)
+    unasked = [d["id"] for d in b["decisions"] if not d.get("ask")]
+    out = [f"cannot be answered from the page, for want of an ask: {', '.join(unasked)}"] if unasked else []
+    return out + [f"decision {d['id']}: its question is {asked[d['ask']]['state'].replace('_', ' ')}, so it takes no "
+                  "answer any more" for d in b["decisions"]
+                  if d.get("ask") and asked[d["ask"]]["state"] in (questions.PICKED_UP, questions.RULED)]
+
+
 def check(cfg: Config, b) -> tuple[list[str], int]:
     """Every fault of a brief, and how many landings its period had."""
     if bad := _shape(b):
         return bad, 0
     bad = faults(cfg, b)
+    asked = _questions(cfg)
+    bad += [f"decision {d.get('id')}: {f}" for d in b["decisions"] for f in _ask_faults(d, asked)]
     # Everything that landed in the period is somewhere in the brief (rule 2).
     landed, unread = landings(cfg, b)
     bad += unread + [f"landed but not told: {x}" for x in sorted(landed - _told(b))]

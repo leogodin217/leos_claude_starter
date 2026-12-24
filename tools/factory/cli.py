@@ -748,14 +748,17 @@ def cmd_brief(cfg, args) -> int:
         bad, landed = briefs.check(cfg, b)
         if bad:
             return _refused(f"brief {args.action}", bad, args.json)
+        warnings = briefs.warnings(cfg, b)
         name = briefs.add(cfg, b) if args.action == "add" else None
     except (briefs.BriefError, ValueError) as exc:
         return _refused(f"brief {args.action}", [str(exc)], args.json)
     if args.json:
-        print(json.dumps({"ok": True, **({"name": name} if name else {"problems": []}), "landings": landed}, indent=1))
+        print(json.dumps({"ok": True, **({"name": name} if name else {"problems": []}), "warnings": warnings,
+                          "landings": landed}, indent=1))
     else:
         print(f"{f'stored {name}' if name else 'ok'}: {len(b['decisions'])} decisions, {len(b['promises'])} promises, "
               f"all {landed} landings told")
+        print("".join(f"  warning: {w}\n" for w in warnings), end="")
     return 0
 
 

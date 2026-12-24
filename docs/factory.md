@@ -290,7 +290,7 @@ when the plan has no such question or it is settled.
 | `entry set ID [--file FILE] [--state S] [--source X]...` | Changes a problem or promise, or corrects an entry: a field in FILE replaces the old one (`null` removes it), `--source` adds. What was replaced is kept in `changes` |
 | `entry withdraw ID REASON` | Takes back an entry that should not be there; its file stays |
 | `entry list [--since T] [--open] [--kind K] [--plan P]` | What became true or changed from T on, and with `--open` also what is still open, whatever its age. Entries whose landing has not happened are listed apart |
-| `brief check FILE` | Every fault of a brief: plain words, complete decisions, no invented "after", every landing of its period told |
+| `brief check FILE` | Every fault of a brief: plain words, complete decisions that say what their registered questions say (`ask`), no invented "after", every landing of its period told. Then its warnings, such as a decision without an `ask`: it cannot be answered from the page |
 | `brief add FILE` | Checks it, then stores it by the time it was written. A stored brief is not edited |
 | `brief list`, `brief show [NAME\|FILE]` | The stored briefs, newest first; one as text (default: the newest) |
 
