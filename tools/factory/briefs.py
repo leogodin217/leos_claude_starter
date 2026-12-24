@@ -212,7 +212,17 @@ def warnings(cfg: Config, b: dict) -> list[str]:
     out = [f"cannot be answered from the page, for want of an ask: {', '.join(unasked)}"] if unasked else []
     return out + [f"decision {d['id']}: its question is {asked[d['ask']]['state'].replace('_', ' ')}, so it takes no "
                   "answer any more" for d in b["decisions"]
-                  if d.get("ask") and asked[d["ask"]]["state"] in (questions.PICKED_UP, questions.RULED)]
+                  if d.get("ask") and asked[d["ask"]]["state"] in (questions.PICKED_UP, questions.RULED)] + _gap(cfg, b)
+
+
+def _gap(cfg: Config, b: dict) -> list[str]:
+    """The time between the end of what the briefs written before this one cover, and its start."""
+    before = [load(cfg, n)["covers"]["to"] for n in names(cfg) if n < _name(b)]
+    end, start = max(before, key=when, default=None), b["covers"]["from"]
+    if end is None or when(start) <= when(end):
+        return []
+    return [f"a gap: the briefs before it end at {end}, this one starts at {start}, and what happened between is told in none "
+            f"(factory entry list --since {end})"]
 
 
 def check(cfg: Config, b) -> tuple[list[str], int]:
@@ -279,6 +289,10 @@ def text(b: dict) -> str:
 # ---------------------------------------------------------------- stored
 
 
+def _name(b: dict) -> str:
+    return f"{when(b['written_at']):%Y-%m-%dT%H%M}"
+
+
 def names(cfg: Config) -> list[str]:
     """The stored briefs' names (`2026-12-23T0738`), newest first."""
     return sorted((p.stem for p in cfg.briefs_dir.glob("*.json")), reverse=True)
@@ -296,7 +310,7 @@ def load(cfg: Config, name: str) -> dict:
 
 def add(cfg: Config, b: dict) -> str:
     """Store a brief that passed its check; its name, the time it was written."""
-    name = f"{when(b['written_at']):%Y-%m-%dT%H%M}"
+    name = _name(b)
     if name in names(cfg):
         if load(cfg, name) != b:
             raise BriefError(f"brief {name} is there already, and it differs: a brief is not edited; write a new one")

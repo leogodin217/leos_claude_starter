@@ -125,6 +125,8 @@ sentence, and `compared` names no session. What is new in the check:
   rest may be put in other words: no button says them.
 - A decision without an `ask` passes, with a warning that names it: the page has no question to send its answer to. So
   does one whose question takes no answer any more (picked up, or ruled).
+- A brief that starts later than the ones written before it end gets a warning with both times: what happened between is
+  told in none.
 - A `pr:` source of a repo the configuration does not know is a fault, as is a `landing:` source: it has not landed.
 
 ```toml
@@ -173,3 +175,7 @@ main = "main"
    question until control had changed each entry by hand); writing the new id into the entries (`ask` would need the
    entries' lock beside its own, and an entry would change that nobody changed). A brief's decision does not follow: it
    holds the question's words, and those are others now.
+15. **A gap between two briefs is a warning,** from `check` as well as `add`, so its writer reads it while the brief can
+   still be changed. Lost: a refusal (the owner may ask for the last day only, after a week away; then no brief at all
+   would be the worse answer, and what is still open is told again anyway). Would change it: a gap that nobody meant and
+   that was stored in spite of the warning.

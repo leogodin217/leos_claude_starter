@@ -294,6 +294,24 @@ class StoreTests(Briefs):
         self.assertIn("a brief is not edited; write a new one", out["problems"][0])
         self.assertEqual(json.loads(self.brief("show", "--json")[1])["headline"], BAKERY["headline"])
 
+    def test_a_gap_after_the_briefs_before_it_is_said_with_both_times(self):
+        gap = lambda out: [w for w in out["warnings"] if w.startswith("a gap")]
+        self.assertEqual(gap(self.add()[1]), [], "the first has none before it")
+        late = {"written_at": "2030-01-05T09:00", "covers": {"from": "2030-01-04T07:00", "to": "2030-01-05T08:00"},
+                "done": [], "also_landed": []}
+        said = ["a gap: the briefs before it end at 2030-01-03T07:00, this one starts at 2030-01-04T07:00, and what happened "
+                "between is told in none (factory entry list --since 2030-01-03T07:00)"]
+        code, out = self.brief("check", "-", "--json", given={**self.b, **late})
+        self.assertEqual((code, gap(json.loads(out))), (0, said), "before it is stored, while it can still be changed")
+        code, out = self.add(**late)
+        self.assertEqual((code, out["name"], gap(out)), (0, "2030-01-05T0900", said))
+        for start in ("2030-01-03T07:00", "2030-01-02T07:00"):
+            with self.subTest(start=start):
+                given = {**self.b, "written_at": "2030-01-04T09:00", "covers": {"from": start, "to": "2030-01-03T07:00:00.5"}}
+                given.update({} if start < "2030-01-03" else {"done": [], "also_landed": []})
+                code, out = self.brief("check", "-", "--json", given=given)
+                self.assertEqual((code, gap(json.loads(out))), (0, []), out)
+
     def test_a_faulty_brief_is_not_stored(self):
         code, out = self.add(also_landed=[])
         self.assertEqual((code, out), (1, {"ok": False, "problems": ["landed but not told: eco#2"]}))
