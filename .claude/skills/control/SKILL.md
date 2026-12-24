@@ -112,16 +112,16 @@ you to start one.
     happen again. State: `needs_you` (with `"ask"`, the id of the question), `not_started` (nobody is working on it),
     `in_progress`, `handled`. Write it when it breaks, not when it is fixed. `left`: what stays wrong after the repair,
     and for whom ("Exports made before 22 December are still an hour off."). It is told once; what somebody will still do
-    keeps the problem open.
+    keeps the problem open. It is not in `again`, which says only whether it can happen again.
   - `{"kind": "promise", "said", "rows", "state", "proof", "sources"}`: what a piece of work says it will do to what
     people see, written when it is promised (`not_done`), changed when it is proven. `rows`: one or two a reader
     recognises, `{"what", "before", "now"}`, each a value and not a sentence ("$129.99", "$1.89"); `proof`: `compared` only
     when someone other than the session looked. The owner's word on it (`beyond.word`) is a sentence to them, with its
     day: "You accepted it on 23 December."
   - `{"kind": "step", "what", "state", "sources"}`: one step of the plan's road to its goal, five or so in all, so the owner
-    sees what is ahead. State: `now` (with `"session"`, who works on it), `next`, `later`, `yours` (the owner's own),
-    `done`. A new one comes last, or `--after <id>`. `factory orient` shows the road: put it right when work starts, lands or
-    changes order. What a session does it says itself, in its status file; a problem that blocks a step names it (`"road"`).
+    sees what is ahead. `what` stands on a drawn road like a signpost: a few words ("The new till is in the shop"). State: `now` (with `"session"`, who works on it), `next`, `later`, `yours` (only the owner
+    can take it, such as the yes to a release; a question of theirs that a step waits for is its `"ask"`), `done`. A new one comes last, or `--after <id>`. `factory orient` shows the road: put it right when work starts, lands or
+    changes order. What a session does it says itself, in its status file; a problem that must be solved before a step can be done names it (`"road"`).
   A landing needs one: `factory land` refuses without. Before the merge there is no number, so the source is
   `landing:<session>`; the kit puts the number in. A repo you land in by hand has nothing to refuse you: write its
   entry after the merge, with `pr:<repo>#<n>`. When a problem, promise or step moves, change its entry, do not add a second:
@@ -181,11 +181,12 @@ you to start one.
 
     `small` has an answer to accept: `question`, `"decides": 1`, `"recommended": "yes"`, `say` (that answer as a sentence),
     `because`, `sources`.
-  - **How large it is.** `decides`: how many things it settles that the owner could want to answer differently. More than one
-    is never small: say where all are listed (`"whole_list": "file:<path>"`), and offer a part of them and none beside all.
-    `touches`: what else changes with it, other projects first; "Nothing else." when you have looked.
-  - **It recommends, it does not decide.** The recommendation is yours; when it is somebody else's, say whose in
-    `recommended_by`. No text says or implies that the owner has agreed.
+  - **How large it is.** `decides`: how many things it settles that the owner could want to answer differently. One rule for
+    four tables is one; a list of changes with a reason each is as many as it has lines. More than one is never small: say where all are listed (`"whole_list": "file:<path>"`), and offer a part of them and none beside all.
+    `touches`: what else changes with it, other projects first; say what you know and what nobody looked at. "Nothing else."
+    only after a look.
+  - **It recommends, it does not decide.** The recommendation is yours, also when you took it over after your own look; else say
+    whose in `recommended_by`. No text says or implies that the owner has agreed.
   - Write for someone who has not followed the work: what is at stake for the people it is for, what each option leads
     to. No pull request numbers, hashes, item codes or the fleet's inner words in the text (a refusal names each);
     those go in `sources`.

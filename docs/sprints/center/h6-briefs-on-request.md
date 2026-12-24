@@ -39,7 +39,7 @@ answered.
 
 | Case | Told as failed by |
 |---|---|
-| The kit's process died (kill, reboot, the host's service stopped) | whoever reads: its pid and start time are gone |
+| The kit's process died (kill, reboot, the host's service stopped) | whoever reads: its pid and start time are gone. Looked at first, so a shutdown is not told as too slow when the owner looks later |
 | Claude Code hangs or is slow | a limit of 15 minutes, and 2 minutes for its first sign of life; past the limit a reader says failed even if the kit's process is stuck |
 | Not logged in, limit reached, no network | Claude Code's own words |
 | The trust question | cannot come: `-p` never asks. If a later version does, there is no sign of life |

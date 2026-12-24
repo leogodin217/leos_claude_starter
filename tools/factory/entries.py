@@ -674,5 +674,6 @@ def as_text(e: dict) -> str:
                       f"    {', '.join(e['sources'])}"]
                      + ([f"    asks {e['ask']}, which took the place of {e['ask_was']}"] if "ask_was" in e else [])
                      + [f"    {line}" for line in (statements.text(e["data"]) if "data" in e else [])]
+                     + ([f"    blocks the step {e['road']}"] if "road" in e else [])
                      + ([f"    waits for {', '.join(_landings(waits['sources']))}: then {', '.join(sorted(waits))} change"]
                         if waits else []))

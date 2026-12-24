@@ -73,7 +73,7 @@ something left is not open:** it is told in the brief that tells the repair, and
 7. **`decides` is asked of every small question, and more than one is refused.** The kit cannot count the changes in a sentence; it can make control say the
    number. Lost: looking for numbers in the text ("eleven tables become one" is one thing; "all of them" is many and has none); a warning
    (the one who writes 26 as one yes does not see it as a mistake, so would not heed it); leaving it optional (then it is missing exactly where it matters).
-8. **What counts is what could be answered differently,** not files or rows. Two old folders deleted for one reason are one thing.
+8. **What counts is what could be answered differently,** not files or rows. One rule for four tables is one thing; 26 renames with a reason each are 26.
 9. **`touches` is needed in a large question.** Lost: optional (H6's question knew that the boards read the columns; nobody had asked it to say so). "Nothing else." is a
    right answer.
 10. **A handled problem with something left is not open.** Lost: open until `left` is taken away (exports made before a repair stay wrong for ever, so it would be

@@ -130,7 +130,7 @@ class SkillTests(unittest.TestCase):
     def test_what_a_brief_needs_of_the_texts_is_stated(self):
         flat = " ".join(TEXT.split())
         for rule in ("each a value and not a sentence", 'with its day: "You accepted it on 23 December."', "`left`: what stays wrong after the repair",
-                     "More than one is never small", "**It recommends, it does not decide.**", "say whose in `recommended_by`"):
+                     "More than one is never small", "One rule for four tables is one", "**It recommends, it does not decide.**", "else say whose in `recommended_by`"):
             self.assertIn(rule, flat)
 
     def test_it_holds_no_fleet_names(self):

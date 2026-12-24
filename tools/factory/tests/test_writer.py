@@ -305,6 +305,16 @@ class JobTests(Shed):
         self.assertFalse(state.pid_alive(job["pid"], job["pid_started"]))
         self.assertEqual(self.until("ready", "failed")["why"], None)
 
+    def test_one_that_died_is_told_as_stopped_also_when_its_time_has_long_passed(self):
+        self.plan(replies=[self.reply()], waits=True)
+        self.brief("write")
+        self.until("writing")
+        path = self.cfg.writer_dir / "job.json"
+        os.kill(state.read_json(path)["pid"], signal.SIGKILL)
+        self.until("failed")
+        state.write_json(path, {**state.read_json(path), "deadline": time.time() - 3600})
+        self.assertEqual(self.brief("status")[1]["why"], "The writer was stopped before it was done. Ask again.")
+
     def test_a_run_whose_place_was_taken_stores_nothing(self):
         def taken(cfg, ident, deadline):
             state.write_json(self.cfg.writer_dir / "job.json", {**state.read_json(self.cfg.writer_dir / "job.json"), "id": "k"})

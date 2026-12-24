@@ -93,10 +93,10 @@ def status(cfg: Config) -> dict:
     process is gone or whose time is up, has failed."""
     job = _job(cfg) or {"state": "none"}
     if job["state"] in AT_WORK:
-        if time.time() > job["deadline"] + LATE_S:
-            job = {**job, "state": "failed", "ended_at": _iso(job["deadline"]), "why": _too_long()}
-        elif not state.pid_alive(job["pid"], job["pid_started"]):
+        if not state.pid_alive(job["pid"], job["pid_started"]):  # first: after a shutdown the time is up too, and is not why
             job = {**job, "state": "failed", "why": "The writer was stopped before it was done. Ask again."}
+        elif time.time() > job["deadline"] + LATE_S:
+            job = {**job, "state": "failed", "ended_at": _iso(job["deadline"]), "why": _too_long()}
     return {k: job.get(k) for k in KEYS}
 
 
