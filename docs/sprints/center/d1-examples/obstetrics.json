@@ -1,0 +1,23 @@
+{"kind": "promise", "said": "Obstetric patients are women, and care fits the patient.", "state": "not_done", "proof": "reported",
+ "rows": [{"what": "Men among obstetric patients", "now": "526 of 1,049"}],
+ "sources": ["ruling:2026-12-22 20:19", "ruling:2026-12-22 22:39"],
+ "data": {
+  "sets": [{"name": "nhs", "old": "~/.cache/forge-control/emits/65e40fad5/nhs/bundle"}],
+  "changes": [
+   {"what": "Obstetric patients come in a stream of their own", "table": "records__patient", "how": "new",
+    "where": "prop__primary_condition = 'obstetric'", "rows": {"about": 1080}},
+   {"what": "Three obstetric consultants", "table": "records__consultant", "how": "new", "rows": {"is": 3}}],
+  "numbers": [
+   {"what": "Men among obstetric patients", "before": 526, "expect": {"is": 0},
+    "measure": "select count(*) from records__patient where prop__primary_condition = 'obstetric' and prop__gender_code = '1'"},
+   {"what": "Obstetric patients", "before": 1049, "expect": {"about": 1080},
+    "measure": "select count(*) from records__patient where prop__primary_condition = 'obstetric'"},
+   {"what": "Days a lung patient waits for a first appointment, asked for in the first year", "before": 38, "expect": {"about": 34},
+    "measure": "select median((b.prop__opening_at - b.prop__requested_at) / 86400e9) from records__engine__booking b join records__outpatient_clinic c on c.record_id = b.prop__supply where c.prop__main_specialty = '340' and b.prop__requested_at // 31536000000000000 = 0"},
+   {"what": "The same in the second year", "before": 74, "expect": {"about": 32},
+    "measure": "select median((b.prop__opening_at - b.prop__requested_at) / 86400e9) from records__engine__booking b join records__outpatient_clinic c on c.record_id = b.prop__supply where c.prop__main_specialty = '340' and b.prop__requested_at // 31536000000000000 = 1"},
+   {"what": "The same in the third year", "before": 132, "expect": {"about": 37},
+    "measure": "select median((b.prop__opening_at - b.prop__requested_at) / 86400e9) from records__engine__booking b join records__outpatient_clinic c on c.record_id = b.prop__supply where c.prop__main_specialty = '340' and b.prop__requested_at // 31536000000000000 = 2"}],
+  "same": [{"what": "The names of patients who are still there", "table": "records__patient", "columns": ["prop__forename", "prop__surname"]}],
+  "rest": "moves",
+  "because": "The whole hospital is run again, and every chance event after the first new patient falls differently."}}
