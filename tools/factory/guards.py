@@ -560,40 +560,69 @@ def _too_wide(w: Word, ctx: _Context) -> str | None:
 _KEYWORDS = {"if", "then", "elif", "else", "fi", "while", "until", "do", "done", "esac", "{", "}", "!"}
 
 
-def commands(command: str, assigned: dict[str, str | None] | None = None) -> Iterator[tuple[list[Word], dict[str, str | None]]]:
-    """Every simple command of a shell text, those in substitutions, `bash -c` and `eval` among them, each with the variables
-    set before it (None: a value that only running gives)."""
-    known, words, skip = dict(assigned or {}), [], False
+@dataclass
+class Command:
+    """One simple command of a shell text."""
+    name: str | None                 # its first word, without its folder; None when only running gives it
+    args: list[Word]
+    known: dict[str, str | None]     # the variables set before it; None: a value that only running gives
+    at: Path | None                  # where it runs; None when the text does not say
+    writes: bool                     # it sends its output into a file
+
+
+def commands(command: str, at: Path | None, assigned: dict[str, str | None] | None = None) -> Iterator[Command]:
+    """Every simple command of a shell text, in its order, those in substitutions, `bash -c` and `eval` among them."""
+    known, words, redir, writes, outside = dict(assigned or {}), [], "", False, []
     for kind, tok in lex(command) + [("op", "\n")]:
         if kind == "redir":
-            skip = True
-        elif kind == "word":
+            redir = tok
+            continue
+        if kind == "word":
             for body in tok.subs:
-                yield from commands(body, known)
-            if not skip and not (not words and tok.bare and tok.text in _KEYWORDS):
+                yield from commands(body, at, known)
+            if redir:
+                writes |= redir in (">", ">>", "&>", "&>>", ">|", "<>") and tok.text != "/dev/null"
+                redir = ""
+            elif tok.bare and tok.text == "{" and words and words[0].text == "function":
+                words = []
+            elif words or not (tok.bare and tok.text in _KEYWORDS):
                 words.append(tok)
-            skip = False
+            continue
+        if words and _assignments_only(words):
+            _assign(words[1:] if words[0].text in DECLARE else words, known)
         elif words:
-            if _assignments_only(words):
-                for w in words[1:] if words[0].text in DECLARE else words:
-                    (first, quote), *more = _pieces(w)
-                    name, _, value = first.partition("=")
-                    known[name] = literal(Word([(value, quote)] * bool(value) + more, w.subs), known)
-            else:
-                i = 0
-                while i < len(words) and _ASSIGN.match(words[i].text) and words[i].parts[0][1] == "":
-                    i += 1
-                run = words[_past_wrappers(words, i):]
-                if run:
-                    yield run, dict(known)
-                    name = os.path.basename(run[0].text)
-                    if name == "eval":
-                        yield from commands(" ".join(w.text for w in run[1:]), known)
-                    elif name in SHELLS:
-                        for flag, body in zip(run[1:], run[2:]):
-                            if re.fullmatch(r"-[a-z]*c", flag.text):
-                                yield from commands(body.text, known)
-            words = []
+            i = 0
+            while i < len(words) and _ASSIGN.match(words[i].text) and words[i].parts[0][1] == "":
+                i += 1
+            if run := words[_past_wrappers(words, i):]:
+                first = literal(run[0], known)
+                name, args = first and os.path.basename(first), run[1:]
+                yield Command(name, args, dict(known), at, writes)
+                if name in ("cd", "pushd"):
+                    to = literal(args[0], known) if args else None
+                    at = Path(to) if to and os.path.isabs(to) else at / to if at and to else None
+                elif name == "eval":
+                    yield from commands(" ".join(w.text for w in args), at, known)
+                elif name in SHELLS:
+                    for flag, body in zip(args, args[1:]):
+                        if re.fullmatch(r"-[a-z]*c", flag.text):
+                            yield from commands(body.text, at, known)
+        words, writes = [], False
+        if tok == "(":
+            outside.append(at)
+        elif tok == ")" and outside:
+            at = outside.pop()  # a `cd` in a subshell ends with it
+
+
+def _assign(words: list[Word], known: dict[str, str | None]) -> None:
+    for w in words:
+        (first, quote), *more = _pieces(w)
+        name, _, value = first.partition("=")
+        now = literal(Word([(value, quote)] * bool(value) + more, w.subs), known)
+        if name.endswith("+"):
+            name = name[:-1]
+            now = None if now is None or known.get(name) is None else known[name] + now
+        known[name] = now
 
 
 def _pieces(w: Word) -> list[tuple[str, str]]:
@@ -602,16 +631,18 @@ def _pieces(w: Word) -> list[tuple[str, str]]:
 
 
 def literal(w: Word, known: dict[str, str | None]) -> str | None:
-    """The text a word stands for, its variables filled in; None when only running gives it."""
+    """The one text a word stands for, its variables filled in; None when only running gives it, or when it is several."""
     if w.subs:
         return None
     out = ""
     for n, (text, quote) in enumerate(_pieces(w)):
+        if quote == "" and _BRACES.search(text):
+            return None
         if quote != "'":
             for m in reversed(list(_EXPANSION.finditer(text))):
                 var = _var(m)
                 value = known[var] if var in known else str(Path.home()) if var == "HOME" else None
-                if value is None:
+                if value is None or (quote == "" and re.search(r"\s", value)):
                     return None
                 text = text[:m.start()] + value + text[m.end():]
             if n == 0 and quote == "" and re.match(r"~(/|$)", text):
@@ -620,8 +651,32 @@ def literal(w: Word, known: dict[str, str | None]) -> str | None:
     return out
 
 
-GH_VALUED = {"-R", "--repo", "-n", "--notes", "-F", "--notes-file", "-t", "--title", "--target", "--discussion-category", "--notes-start-tag"}
-"""Flags of `gh release` whose value is the next word."""
+GH_LONG = {"--repo", "--notes", "--notes-file", "--title", "--target", "--discussion-category", "--notes-start-tag", "--tag"}
+GH_SHORT = "RnFt"
+"""Flags of `gh release` that take a value: the rest of their own word, or the next one."""
+READS = {"cd", "pushd", "popd", "echo", "printf", "ls", "pwd", "date", "sha256sum", "cat", "test", "[", "true", ":", "set", "basename", "dirname"}
+"""Commands that change no file, unless they send their output into one."""
+_RELEASING = re.compile(r"\bgh\b.*\brelease\b.*\b(?:create|new|upload)\b", re.S)
+
+
+def _gh_words(c: Command) -> tuple[list[str | None], dict[str, str | None]]:
+    """What a `gh` command says beside its flags, and the values of its long flags."""
+    said, flags, i = [], {}, 0
+    while i < len(c.args):
+        text = c.args[i].text
+        i += 1
+        if not text.startswith("-") or text == "-":
+            said.append(literal(c.args[i - 1], c.known))
+        elif text.startswith("--"):
+            name, eq, value = text.partition("=")
+            if eq or name not in GH_LONG:
+                flags[name] = value
+            elif i < len(c.args):
+                flags[name] = literal(c.args[i], c.known)
+                i += 1
+        elif (letter := next((n for n, x in enumerate(text) if n and x in GH_SHORT), None)) and letter == len(text) - 1:
+            i += 1
+    return said, flags
 
 
 def release_check(cfg, command: str, cwd: str | os.PathLike | None = None) -> str | None:
@@ -630,24 +685,22 @@ def release_check(cfg, command: str, cwd: str | os.PathLike | None = None) -> st
     from . import gates
     if cfg.comparison is None or not re.search(r"\bgh\b", command):
         return None
-    at = Path(cwd) if cwd else None
+    before: list[str] = []  # what ran by then and could have changed a file
     try:
-        for words, known in commands(command):
-            if words[0].text in ("cd", "pushd"):  # where the files of a later command lie
-                to = literal(words[1], known) if words[1:] else None
-                at = at / to if at and to else None
-            if os.path.basename(words[0].text) != "gh":
-                continue
-            said, i = [], 1
-            while i < len(words):
-                if words[i].text.startswith("-") and words[i].text != "-":
-                    i += 2 if words[i].text in GH_VALUED else 1
-                else:
-                    said.append(literal(words[i], known))
-                    i += 1
+        for c in commands(command, Path(cwd) if cwd else None):
+            text = " ".join(w.text for w in c.args)
+            if (c.name in ("xargs", "parallel", "find") and _RELEASING.search(text)) or (c.name in SHELLS and " -c " not in f" {text} " and _RELEASING.search(command)):
+                return f"a release through {c.name}: what goes out cannot be read from the command, run gh itself"
+            if c.name is None and _RELEASING.search(f"gh {text}"):
+                return "the name of the command cannot be read: write gh itself"
+            said, flags = _gh_words(c) if c.name == "gh" else ([], {})
             if said[:1] == ["release"] and said[1:2] and said[1] in ("create", "new", "upload"):
-                if reason := gates.may_go_out(cfg, said[1], said[2] if said[2:] else None, said[3:], at):
+                if reason := gates.may_go_out(cfg, said[2] if said[2:] else None, said[3:], c.at, before):
                     return reason
+            elif said[:2] == ["release", "edit"] and "--tag" in flags and gates.is_dataset_tag(cfg, flags["--tag"]):
+                return "a release does not become a dataset release by a new tag: create it under its own, once its data was checked"
+            if c.writes or c.name not in READS and (c.name != "gh" or "download" in said):
+                before.append(c.name or "a command whose name cannot be read")
     except Exception as exc:  # not foreseen: a release that nobody could read does not pass as one that was checked
         if re.search(r"\bgh\b.*\brelease\b", command, re.S):
             return f"the release command could not be read ({type(exc).__name__}: {exc}); write it plainly"

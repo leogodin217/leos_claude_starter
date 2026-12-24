@@ -329,9 +329,20 @@ def _note_landing(cfg: Config, e: dict, before: list[str], merged_at: str | None
     if not _prs(e["sources"]):
         e.pop("landed", None)
         return
-    times = [merged_at] if merged_at else [t for s in _prs(e["sources"]) if s not in before and (t := _merged(cfg, s))]
-    if times := [*times, *([e["landed"]] if "landed" in e else [])]:
+    if any(s in before for s in _prs(e["sources"])) and "landed" not in e:
+        return  # one before is not dated either: `landed` looks again
+    times = [merged_at] if merged_at else [_merged(cfg, s) for s in _prs(e["sources"]) if s not in before]
+    if None in times:  # half of the dates would be a wrong one
+        e.pop("landed", None)
+    elif times := [*times, *([e["landed"]] if "landed" in e else [])]:
         e["landed"] = max(times, key=briefs.when)
+
+
+def landed(cfg: Config, e: dict) -> str | None:
+    """When a promise's last pull request was merged; looked up again while it is not on record, since main may not have been
+    fetched when it was named. None when one of them cannot be found."""
+    times = [e["landed"]] if "landed" in e else [_merged(cfg, s) for s in _prs(e["sources"])]
+    return None if None in times or not times else max(times, key=briefs.when)
 
 
 def _merged(cfg: Config, source: str) -> str | None:
@@ -562,16 +573,16 @@ def unsettled(cfg: Config) -> dict[str, list[dict]]:
     is nobody's, and any control's to settle."""
     found = load_all(cfg)
     plan_of, done = {e["id"]: e["plan"] for e in found}, {s["key"] for e in found for s in e.get("settled", [])}
-    out: dict[str, list[dict]] = {}
-    for name in surprises.names(cfg):
-        try:
-            standing = surprises.standing(cfg, name, set(plan_of))
-        except surprises.StoreError as exc:
-            raise EntryError(str(exc)) from None
-        out[name] = [{**s, "plans": sorted({plan_of[i] for i in s["entries"]})} for s in standing]
-    for s in _unstated_landings(cfg, found):
-        out.setdefault(s["set"], []).append(s)
-    return {name: left for name, all_ in sorted(out.items()) if (left := [s for s in all_ if s["key"] not in done])}
+    out: dict[str, dict[str, dict]] = {}
+    try:
+        there = [s for name in surprises.names(cfg) for s in surprises.standing(cfg, name, set(plan_of))] + surprises.of_release(cfg, set(plan_of))
+    except (surprises.StoreError, copies.CopyError) as exc:
+        raise EntryError(str(exc)) from None
+    there = [{**s, "plans": sorted({plan_of[i] for i in s["entries"]})} for s in there] + _unstated_landings(cfg, found)
+    for s in there:
+        if s["key"] not in done:
+            out.setdefault(s["set"], {}).setdefault(s["key"], s)  # found on main and in a release: once
+    return {name: list(found.values()) for name, found in sorted(out.items())}
 
 
 def _unstated_landings(cfg: Config, found: list[dict]) -> list[dict]:
@@ -594,8 +605,8 @@ def _unstated_landings(cfg: Config, found: list[dict]) -> list[dict]:
 
 
 def owners_word(cfg: Config, ask: str, plan: str | None) -> dict:
-    """What the owner said to a question, `{"ask", "word"}`, copied from the answer, or from the ruling when they answered in
-    the conversation. `plan`: whose question it must be."""
+    """What the owner said to a question, `{"ask", "word", "from"}`, copied from the answer. When they answered in the conversation there
+    is no answer to copy, only the ruling in which control quotes them, and `from` says that. `plan`: whose question it must be."""
     q = next((q for q in state.asks(cfg, [], past=True) if q["id"] == ask), None)
     if q is None or (plan and q["plan"] != plan):
         raise EntryError(f"ask {ask}: " + (f"plan {plan} has" if plan else "there is") + " no question of that id (factory asks --all lists them)")
@@ -604,7 +615,9 @@ def owners_word(cfg: Config, ask: str, plan: str | None) -> dict:
                          f"(factory record --ask {q['id']} \"<ruling>\"), first")
     if q["answer"] and q["answer"]["by"]:
         raise EntryError(f"ask {q['id']}: {q['answer']['by']} answered it, and that is not the owner's word")
-    return {"ask": q["id"], "word": q["answer"]["text"] if q["answer"] else q["ruling"]["text"]}
+    if q["answer"]:
+        return {"ask": q["id"], "word": q["answer"]["text"], "from": questions.origin(q["answer"])}
+    return {"ask": q["id"], "word": q["ruling"]["text"], "from": "control's ruling: no answer is stored, so control says that the owner said it"}
 
 
 def explain(cfg: Config, ident: str, keys: list[str], because: str | None, ask: str | None, by: str | None) -> dict:
@@ -638,9 +651,8 @@ def explain(cfg: Config, ident: str, keys: list[str], because: str | None, ask: 
         e["settled"] = [*e.get("settled", []), *({k: s[k] for k in ("key", "set", "kind", "text", "result")} | how | {"at": _iso(), "by": by}
                                                  for s in found)]
         _save(cfg, e)
-    left = unsettled(cfg)
-    for name in {s["set"] for s in found} - set(left):
-        surprises.drop_copy(cfg, name)  # nobody has to look into it any more
+    for name in {s["set"] for s in found}:  # nobody has to look into it any more
+        surprises.drop_copy(cfg, name, unless=lambda: name in unsettled(cfg))
     return e
 
 

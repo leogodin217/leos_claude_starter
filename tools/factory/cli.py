@@ -858,8 +858,8 @@ def _data(cfg, args, say) -> tuple[int, object, list[str]]:
 
 def _answer(what: str, reasons: list[str], ok: bool, said: dict | None) -> tuple[int, object, list[str]]:
     """A gate's yes or no, with its reasons either way."""
-    how = f" by the owner's word ({said['ask']}): {said['word']}" if said else ", with a warning" if ok and reasons else ""
-    return 0 if ok else 1, {"ok": ok, "problems": reasons, "owner": said and {k: said[k] for k in ("ask", "word")}}, [
+    how = f" by the owner's word ({said['ask']}, from {said['from']}): {said['word']}" if said else ", with a warning" if ok and reasons else ""
+    return 0 if ok else 1, {"ok": ok, "problems": reasons, "owner": said and {k: said[k] for k in ("ask", "word", "from")}}, [
         f"{'YES' if ok else 'NO'}: {what}{how}", *(f"  {r}" for r in reasons)]
 
 

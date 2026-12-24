@@ -16,9 +16,12 @@ The configuration names a program. The kit calls it with files and never opens a
 Exit 0 or 1 with a result of the form `comparison/1` in FILE; anything else is "could not be compared", with what it said on
 stderr. The kit decides which promises count, because it knows when each landed; the program does not ask the kit back.
 
-**Which old copy, which promises.** Of the dataset's promises that have landed and are not finished (unsettled, or their plan
-is still open), the one that began with the earliest copy names the old copy. With it come all that landed after that copy was
+**Which old copy, which promises.** Main is held against a promise that has landed while it is not finished, and after that while its
+plan is open and its old copy is kept. Of these the one that began with the earliest copy names the old copy. With it come all that landed after that copy was
 taken. The others are left out, each with the reason. A promise that has not landed is never held against main.
+
+**Compared, and since when.** A result keeps when its new data was made: for a night, when the night began; by hand, the time of the
+copy's oldest file. It counts for a promise only when that is after the promise's last landing, and of two results the one on newer data speaks.
 
 ## 2. What the kit takes in
 
@@ -29,7 +32,7 @@ taken. The others are left out, each with the reason. A promise that has not lan
 | `unit` | on a number in `data` | `cents` (told as $129.99), `percent`, or any word put behind the number |
 | `landed` | on a promise, kept by the kit | When its last pull request was merged |
 | `settled` | on a promise or problem, kept by the kit | Section 4 |
-| results | `<state_dir>/comparisons/<dataset>/<id>.json` | The whole result with its surprises, who held it and since when. An entry names it as `file:<path>` |
+| results | `<state_dir>/comparisons/<dataset>/<id>.json` | The whole result with its surprises, who held it and since when. An entry names it as `file:<path>`. What the check of a release found stands in `<state_dir>/releases/<tag>.json` instead: these packs against what readers have is another question, and neither may hide what the other found |
 
 What is stored today reads as before; every new field is optional. **In a brief** a missed promise stands under "Done, but not
 as it said", with `missed` told like `beyond`. A page that does not know the state yet must not draw it as kept (finding 1).
@@ -47,6 +50,7 @@ whose comparison failed, which stays as long as the night does.
 
 **A copy of a world that did not pass** (the check sets it apart, in a folder of its own) is never compared: its failed check is a
 signal of its own already, and its data may be half made. The kit says that there is no copy, and where that one lies until the night is pruned.
+The check has to put a copy in its place only when it is whole; then those of a check that ran out of time are good too.
 
 ## 4. A surprise, and when it is settled
 
@@ -64,7 +68,8 @@ It is settled in one of three ways:
 
 - **Explained:** `factory data settle ENTRY KEY... --because "<why>"`. Control's word, in plain words, with who wrote it.
 - **Accepted by the owner:** `... --ask ID`. The question must be ruled on, and its answer must not be a session's. The kit copies the
-  owner's words from the answer; control cannot type them here.
+  owner's words from the answer, and says where it came from. When the owner answered in the conversation there is only control's ruling that quotes
+  them, as for every question; the record says that it is control who says so.
 - **Fixed:** nobody says so. The next comparison no longer finds it.
 
 The record goes on the promise it is told under. Where no promise states it, on a problem that control writes for it. The state and the words for

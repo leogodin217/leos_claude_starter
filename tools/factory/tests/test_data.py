@@ -67,7 +67,7 @@ class Data(test_questions.Asked, test_statements.Shop):
         self.new = self.root / "new" / "shop"
         self.merged = 0
 
-    def landed(self, said: str = "A price fits its product.", data: dict | None = None, at: str = "2030-01-02T10:00:00", **fields) -> str:
+    def landed(self, said: str = "A price fits its product.", data: dict | None = None, at: str = "2026-01-02T10:00:00", **fields) -> str:
         """The id of a promise whose work was merged at `at`."""
         ident = self.ok("add", given=self.promise(data, said=said, **fields))["id"]
         self.merged += 1
@@ -205,11 +205,11 @@ class HeldTests(Data):
         path.write_text(json.dumps({**json.loads(path.read_text()), "taken": f"{taken}+00:00"}))
 
     def test_the_earliest_unfinished_promise_names_the_old_copy_and_the_later_ones_come_along(self):
-        first = self.landed("First.", at="2030-01-10T00:00:00")
+        first = self.landed("First.", at="2026-01-10T00:00:00")
         self.make_shop(self.data, 5)
-        second = self.landed("Second.", at="2030-02-10T00:00:00")
-        self.copy_at(first, "2030-01-01T00:00:00")
-        self.copy_at(second, "2030-02-01T00:00:00")
+        second = self.landed("Second.", at="2026-02-10T00:00:00")
+        self.copy_at(first, "2026-01-01T00:00:00")
+        self.copy_at(second, "2026-02-01T00:00:00")
         self.ok("add", given=self.promise(said="Not landed."))
         base, held, left = self.held()
         self.assertEqual((held, left), (["First.", "Second."], {"Not landed.": "it has not landed"}))
@@ -222,25 +222,31 @@ class HeldTests(Data):
         self.assertIn("it landed before the old copy was taken", left["First."])
 
     def test_one_that_landed_after_the_copy_was_taken_counts_though_it_began_earlier(self):
-        early = self.landed("Early.", at="2030-03-01T00:00:00")
+        early = self.landed("Early.", at="2026-03-01T00:00:00")
         self.make_shop(self.data, 5)
-        late = self.landed("Late.", at="2030-02-10T00:00:00")
-        self.copy_at(early, "2030-01-01T00:00:00")
-        self.copy_at(late, "2030-02-01T00:00:00")
+        late = self.landed("Late.", at="2026-02-10T00:00:00")
+        self.copy_at(early, "2026-01-01T00:00:00")
+        self.copy_at(late, "2026-02-01T00:00:00")
         r = comparing.Records(self.cfg)
         base = r.old(next(e for e in r.promises if e["id"] == late), "shop")
         self.assertEqual([e["said"] for e in comparing.held_against(r, "shop", base)[1]], ["Early.", "Late."])
         path = self.cfg.entries_dir / f"{early}.json"
-        path.write_text(json.dumps({k: v for k, v in json.loads(path.read_text()).items() if k != "landed"}))
-        left = comparing.held_against(comparing.Records(self.cfg), "shop", base)[2]
-        self.assertEqual([x["why"] for x in left], ["it began with an earlier copy, and nothing says when it landed"])
+        undated = {k: v for k, v in json.loads(path.read_text()).items() if k != "landed"}
+        path.write_text(json.dumps(undated))
+        self.assertEqual(comparing.held_against(comparing.Records(self.cfg), "shop", base)[2], [], "it is looked up")
+        path.write_text(json.dumps({**undated, "sources": ["pr:composite#99"]}))
+        r = comparing.Records(self.cfg)
+        self.assertEqual([x["why"] for x in comparing.held_against(r, "shop", base)[2]], ["it began with an earlier copy, and nothing says when it landed"])
+        why = {e["id"]: comparing.why_open(r, e) for e in r.promises}[early]
+        self.assertEqual(why[0], "not compared")
+        self.assertIn("nothing says when its work was merged", why[1])
 
     def test_without_a_copy_or_a_landed_promise_nothing_is_compared(self):
         self.no("compare", "shop", "--new", str(self.data), words="no promise about shop that has landed still has its old copy")
         ident = self.landed()
         copies._delete(self.cfg.copies_dir / next(iter(self.copies()))["id"])
         self.no("compare", "shop", "--new", str(self.data), words="is not whole any more")
-        self.no("compare", "shop", "--new", str(self.root / "none"), words="no folder is at")
+        self.no("compare", "shop", "--new", str(self.root / "none"), words="no folder with files is at")
         self.assertEqual(comparing.Records(self.cfg).wanted(), ["shop"], ident)
 
 
@@ -274,8 +280,9 @@ class CompareTests(Data):
             ("missed", "Prices: 3 rows, should be 2"), ("missed", "Sizes: two changes cover them"), ("missed", "The dearest pasta: no such table"),
             ("missed", "Shelves: should stay, and 1,200 moved"), ("answer", "What sells best? Pasta, now Pans"),
             ("answer", "When? May, and it cannot be asked any more (no such column)"), ("moved", "40 of 40 people have another first name")])
-        k = self.compared(promises={"A price fits its product.": {"state": "not_done", "why": ["x"]}})
-        self.assertEqual([s["text"] for s in k["surprises"]], ["Nothing of what it said would change has changed"])
+        k = self.compared(promises={"A price fits its product.": {**wrong, "state": "not_done"}})
+        self.assertEqual([s["text"].split(":")[0] for s in k["surprises"]], [
+            "Nothing of what it said would change has changed", "The dearest pasta", "Shelves", "What sells best? Pasta, now Pans", "When? May, and it cannot be asked any more (no such column)"])
         self.assertEqual(self.compared({**RENAMED, "told_under": []})["surprises"], [], "a promise lets the rest move")
 
     def test_the_same_finding_is_one_and_another_count_or_row_is_another(self):
@@ -383,11 +390,13 @@ class SettleTests(Data):
         said = self.yes_of_the_owner()
         code, out = self.data_cmd("settle", self.id, key, "--ask", said)
         self.assertEqual(code, 0, out)
-        self.assertEqual({k: out["entry"]["settled"][0].get(k) for k in ("ask", "word", "because")}, {"ask": said, "word": "Leave the names.", "because": None})
+        self.assertEqual({k: out["entry"]["settled"][0].get(k) for k in ("ask", "word", "from", "because")},
+                         {"ask": said, "word": "Leave the names.", "from": "the status page", "because": None})
 
     def test_an_answer_in_the_conversation_is_the_ruling_that_quotes_it(self):
         i = self.yes_of_the_owner(source=None)
-        self.assertEqual(entries.owners_word(self.cfg, i, "fin"), {"ask": i, "word": "The owner keeps the names."})
+        said = entries.owners_word(self.cfg, i, "fin")
+        self.assertEqual((said["word"], said["from"][:17]), ("The owner keeps the names.", "control's ruling:"), "it does not pass for an answer")
         with self.assertRaisesRegex(entries.EntryError, "plan oth has no question"):
             entries.owners_word(self.cfg, i, "oth")
 
@@ -398,9 +407,12 @@ class SettleTests(Data):
         self.assertEqual(self.open(), {"shop": []})
 
     def test_an_older_result_speaks_for_a_promise_that_no_newer_one_was_asked_about(self):
-        surprises.store(self.cfg, "shop", "x", None, ["other"], [], [], None)
+        store = lambda made, *ids: surprises.store(self.cfg, surprises.record("shop", "x", made, None, list(ids), [], [], {"promises": []}))
+        store("2030-01-01T00:00:00+00:00", "other")
         self.assertEqual(len(self.open()["shop"]), 1)
-        surprises.store(self.cfg, "shop", "x", None, [self.id], [], [], None)
+        store("2020-01-01T00:00:00+00:00", self.id)
+        self.assertEqual(len(self.open()["shop"]), 1, "one on older data says nothing about today's")
+        store("2030-01-01T00:00:00+00:00", self.id)
         self.assertEqual(self.open()["shop"], [])
 
     def test_the_old_copy_stays_until_it_is_settled(self):
@@ -420,6 +432,19 @@ class SettleTests(Data):
         self.no("settle", other, *keys, "--because", "It was stated twice.", words="write the problem")
         self.assertEqual(self.data_cmd("settle", problem, *keys, "--because", "It was stated twice.")[0], 0)
         self.assertNotIn("shop", self.open())
+
+    def test_two_promises_of_one_landing_taken_back_are_one_surprise(self):
+        other = self.ok("add", given=self.promise(said="Orders follow.", sources=["report:x"]))["id"]
+        self.ok("set", other, "--source", "pr:composite#1")
+        for ident in (self.id, other):
+            self.ok("withdraw", ident, "not needed")
+        self.assertEqual(len(self.open()["shop"]), 2, "the names, and the landing once")
+
+    def test_the_kept_copy_stays_when_something_else_was_found_meanwhile(self):
+        surprises.take_copy(self.cfg, "shop", self.new, "shop-x")
+        surprises.drop_copy(self.cfg, "shop", unless=lambda: "shop" in entries.unsettled(self.cfg))
+        self.assertIsNotNone(surprises.new_copy(self.cfg, "shop"))
+        self.assertIsNone(surprises.new_copy(self.cfg, "shop", "shop-y"), "it belongs to one result")
 
     def test_control_is_told_at_its_next_look(self):
         for command in ("orient", "wake"):
@@ -561,13 +586,13 @@ class ClosingTests(Data):
         return self.data_cmd("check", "--plan", "fin", *argv)
 
     def codes(self) -> list[str]:
-        return [code.split(":")[-1] for code, _ in gates.closing(self.cfg, "fin")]
+        return [code.split(":")[1] if ":" in code else code for code, _ in gates.closing(self.cfg, "fin")]
 
     def test_from_no_to_yes(self):
         self.assertEqual(self.check_plan()[0], 0, "no data, nothing to ask")
         ident = self.ok("add", given=self.promise())["id"]
         self.assertEqual(self.codes(), ["not landed"])
-        self.merge("composite", 1, "2030-01-02T10:00:00")
+        self.merge("composite", 1, "2026-01-02T10:00:00")
         self.ok("set", ident, "--source", "pr:composite#1")
         self.assertEqual(self.codes(), ["not compared"])
         self.compared(RENAMED)
@@ -588,6 +613,60 @@ class ClosingTests(Data):
         self.ok("set", ident, "--source", "file:/compared/by/forge.txt")
         self.assertEqual(self.codes(), [])
 
+    def finished(self) -> str:
+        ident = self.landed()
+        self.compared()
+        self.ok("set", ident, "--state", "kept", "--file", "-", given={"proof": "compared"})
+        self.assertEqual(self.codes(), [])
+        return ident
+
+    def test_work_that_lands_after_the_comparison_opens_it_again(self):
+        ident = self.finished()
+        self.merge("composite", 9, "2030-01-01T10:00:00")
+        self.ok("set", ident, "--source", "pr:composite#9")
+        self.assertEqual(self.codes(), ["not compared"])
+        self.compared()
+        self.assertEqual(self.codes(), ["not compared"], "the copy is older than the work")
+        for p in [self.new, *self.new.rglob("*")]:
+            os.utime(p, (2_000_000_000, 2_000_000_000))
+        self.assertEqual(self.data_cmd("compare", "shop", "--new", str(self.new))[0], 0)
+        self.assertEqual(self.codes(), [])
+
+    def test_a_result_of_the_kit_shows_its_own_dataset_only(self):
+        data = but(sets=[{"name": "shop", "old": str(self.data)}, {"name": "till", "old": str(self.data)}], numbers=None)
+        ident = self.landed(data=data)
+        k = self.compared()
+        self.ok("set", ident, "--state", "kept", "--source", f"file:{surprises.path(self.cfg, k)}", "--file", "-", given={"proof": "compared"})
+        self.assertEqual(self.codes(), ["not compared"])
+        self.assertIn("nobody compared till", self.check_plan()[1]["problems"][0])
+
+    def test_a_comparison_by_hand_counts_from_before_no_later_landing(self):
+        ident = self.landed()
+        self.ok("set", ident, "--state", "kept", "--source", "file:/compared/by/forge.txt", "--file", "-", given={"proof": "compared"})
+        self.assertEqual(self.codes(), [])
+        self.merge("composite", 9, "2030-01-01T10:00:00")
+        self.ok("set", ident, "--source", "pr:composite#9")
+        self.assertEqual(self.codes(), ["not compared"])
+
+    def test_a_release_check_or_an_older_copy_hides_nothing_of_main(self):
+        ident = self.landed()
+        self.compared(RENAMED)
+        older = self.finds(at=self.root / "older")
+        for p in older.rglob("*"):
+            os.utime(p, (1_000_000_000, 1_000_000_000))
+        self.assertEqual(self.data_cmd("compare", "shop", "--new", str(older))[0], 0)
+        self.assertEqual(self.codes(), ["undecided", self.key()])
+        self.data_cmd("released", "sets-v1", f"shop={self.data}")
+        self.assertEqual(self.data_cmd("check", "--release", "sets-v2", f"shop={older}")[0], 0)
+        self.assertEqual(self.codes(), ["undecided", self.key()], ident)
+
+    def test_a_night_that_failed_is_told_though_nothing_was_open(self):
+        self.finished()
+        self.assertEqual(self.open(), {})
+        self.no("compare", "shop", "--new", str(self.finds(error="DuckDB is not there")), words="DuckDB is not there")
+        self.assertEqual(self.open(), {"shop": []})
+        self.assertIn("not compared by hand: failed, DuckDB is not there", self.factory("orient", "--plan", "fin")[1])
+
     def test_a_new_dataset_has_nothing_to_be_compared_with(self):
         ident = self.landed(data=but(sets=[{"name": "till"}]))
         self.assertEqual(self.codes(), ["undecided"])
@@ -599,7 +678,7 @@ class ClosingTests(Data):
         self.compared(RENAMED)
         said = self.yes_of_the_owner()
         code, out = self.check_plan("--ask", said)
-        self.assertEqual((code, out["owner"], len(out["problems"])), (0, {"ask": said, "word": "Leave the names."}, 2))
+        self.assertEqual((code, out["owner"], len(out["problems"])), (0, {"ask": said, "word": "Leave the names.", "from": "the status page"}, 2))
         self.assertEqual(self.check_plan()[0], 0)
         self.compared({**RENAMED, "rows": 5})
         self.assertEqual(self.check_plan()[1]["problems"], [f"[{self.key()}] shop: 40 of 40 people have another first name"], "what came later is not covered")
@@ -757,11 +836,15 @@ class ReleaseTests(Data):
         self.assertEqual(self.check_it(*self.v1.values())[0], 0)
 
     def test_other_descriptions_that_nobody_stated_are_a_surprise(self):
-        found = {"besides": {"texts": {"changed": 3, "new": 0, "gone": 1, "of": 9}, "facts": {"changed": 2}}}
+        found = {"besides": {"texts": {"changed": 3, "new": 0, "gone": 1, "of": 9}, "facts": {"changed": 2}, "files": {"ATLAS.md": "other", "x": "same"}}}
         self.pack("shop", "shop", found=found)
-        self.assertIn("Its descriptions differ (3 changed, 1 gone; 2 other facts about its columns)", self.check_it(*self.v1.values())[1]["problems"][0])
+        said = "3 descriptions changed; 1 descriptions are gone; 2 other facts about its columns; the file ATLAS.md is other"
+        self.assertIn(f"Beside its rows it differs: {said}", self.check_it(*self.v1.values())[1]["problems"][0])
         self.landed(at="2035-01-01T10:00:00")
-        self.assertEqual(self.check_it(*self.v1.values())[0], 0, "with a promise they are told, and held against nobody")
+        code, out = self.factory("data", "check", "--release", "sets-v2", *self.v1.values())
+        self.assertEqual(code, 0, "with a promise they are told, and held against nobody")
+        self.assertIn(f"told and held against nobody: {said}", out)
+        self.assertIn(f"told and held against nobody: {said}", self.factory("data", "show", "sets-v2-shop")[1])
 
     def test_a_promise_that_landed_since_speaks_for_it(self):
         ident = self.landed(at="2035-01-01T10:00:00")
@@ -775,9 +858,36 @@ class ReleaseTests(Data):
         pans = self.pack("pans", "p")
         code, out = self.check_it(self.v1["shop"], pans)
         self.assertEqual([p.split("] ", 1)[1].split("  [")[0] for p in out["problems"]], [
-            "pans: pans is new in this release, and no promise says that it comes", "till: till is not in this release, and readers have it from sets-v1"])
+            "pans: pans is new in sets-v2, and no promise says that it comes", "till: till is not in sets-v2, and readers have it from sets-v1"])
         self.landed("Pans can be bought.", but(sets=[{"name": "pans"}]))
         self.assertEqual(len(self.check_it(self.v1["shop"], pans)[1]["problems"]), 1)
+
+    def test_a_corrected_check_leaves_nothing_behind(self):
+        self.assertEqual(self.check_it(self.v1["shop"])[0], 1)
+        self.assertEqual(self.open(), {"till": ["till is not in sets-v2, and readers have it from sets-v1"]})
+        self.assertIn("sets-v2-till", self.factory("data", "show", "sets-v2-till")[1])
+        self.assertEqual(self.data_cmd("settle", self.problem(), self.key(name="till"), "--because", "It was forgotten.")[0], 0)
+        self.assertEqual(self.check_it(*self.v1.values())[0], 0)
+        self.assertEqual(self.open(), {})
+        self.assertEqual(self.check_it(self.v1["shop"], tag="sets-v3")[0], 1, "the next release is asked again")
+
+    def test_a_promise_counts_until_a_release_showed_it(self):
+        ident = self.landed(at="2035-01-01T10:00:00")
+        said = "A price fits its product."
+        self.pack("shop", "early", found={"promises": {said: {"state": "not_done", "why": ["x"]}}})
+        self.assertEqual(self.check_it(*self.v1.values())[0], 1)
+        self.data_cmd("settle", ident, self.key(), "--because", "It comes with the next release.")
+        self.assertEqual(self.check_it(*self.v1.values())[0], 0)
+        self.assertEqual(self.data_cmd("released", "sets-v2", *self.v1.values())[0], 0)
+        self.pack("shop", "late", found={"promises": {said: MISS}})
+        self.assertEqual(self.check_it(*self.v1.values(), tag="sets-v3")[0], 1, "that release did not carry it, so it counts now")
+        self.data_cmd("settle", ident, self.key(), "--because", "Seven is what it costs.")
+        self.assertEqual(self.check_it(*self.v1.values(), tag="sets-v3")[0], 0)
+        self.data_cmd("released", "sets-v3", *self.v1.values())
+        self.assertEqual(copies.readers_have(self.cfg)["carries"], {"shop": [ident], "till": []})
+        self.pack("shop", "later")
+        self.check_it(*self.v1.values(), tag="sets-v4")
+        self.assertNotIn("id", self.calls("compare")[-1][4][0], "and it is in what readers have from then on")
 
     def test_what_cannot_be_compared_is_a_no(self):
         self.pack("shop", "new", found={"error": "DuckDB is not there"})
@@ -814,7 +924,7 @@ class ReleaseTests(Data):
 
     def test_once_it_is_out_readers_have_the_new_ones(self):
         self.pack("shop", "new")
-        self.no("released", "sets-v2", *self.v1.values(), words="sets-v2 was not checked, or the check said no")
+        self.no("released", "sets-v2", *self.v1.values(), words="sets-v2 was not checked against sets-v1, or the check said no")
         self.assertEqual(self.check_it(*self.v1.values())[0], 0)
         self.assertIn("sets-v2 may go out since", self.factory("orient", "--plan", "fin")[1])
         self.no("released", "sets-v2", self.v1["shop"], words="was about other datasets: till")
@@ -837,11 +947,23 @@ class ReleaseTests(Data):
         shop = self.v1["shop"]
         for fine in (create, f"P={self.packs}; T=sets-v2\ngh release create $T --title x \"$P\"/shop.tar.gz", "gh release upload sets-v2 --clobber packs/till.tar.gz",
                      f"cd /x && gh release create 'sets-v2' '{shop}#The shop'", "gh release create v9 anything.zip", "gh release view sets-v3", "gh release edit sets-v3 --latest",
-                     "gh release delete sets-v3 --yes", "echo gh release create sets-v3", "gh pr list"):
+                     "gh release delete sets-v3 --yes", "echo gh release create sets-v3", "gh pr list", f"ls {self.packs} 2>/dev/null && {create}",
+                     f"(cd /x && ls); gh release upload sets-v2 packs/shop.tar.gz", "gh release create -dF n.md sets-v2 packs/shop.tar.gz",
+                     "make packs && gh release create v9 x.zip", "gh release edit v9 --tag v10"):
             with self.subTest(fine=fine):
                 self.assertIsNone(self.guard(fine))
         (self.packs / "extra.tar.gz").write_text("x")
-        for bad, why in ((create, "extra.tar.gz is not a file that the check of sets-v2 said yes to"), ("gh release create $TAG x.tar.gz", "the tag of the release cannot be read"),
+        fine = "gh release upload sets-v2 packs/shop.tar.gz"
+        for bad, why in ((f"make packs && {fine}", "make runs first in the same command"), (f"cp new.tgz packs/shop.tar.gz; {fine}", "cp runs first"),
+                         (f"echo x > packs/shop.tar.gz && {fine}", "echo runs first"), (f"gh release download sets-v1 -D packs && {fine}", "gh runs first"),
+                         ("ls packs/* | xargs gh release upload sets-v2", "a release through xargs"), ("find packs -name '*.gz' -exec gh release upload sets-v2 {} +", "a release through find"),
+                         ("bash <<'EOF'\ngh release create sets-v3 x\nEOF", "a release through bash"), ("GH=gh; $GH release create sets-v3 x", "was not checked"),
+                         ("$(which gh) release create sets-v3 x", "the name of the command cannot be read"), ("gh release create -dF notes.md sets-v3 x", "of sets-v3 was not checked"),
+                         ("T=sets; T+=-v3; gh release create $T x", "of sets-v3 was not checked"), ("function pub { gh release create sets-v3 x; }; pub", "was not checked"),
+                         ("gh release edit v9 --tag sets-v3", "does not become a dataset release by a new tag"),
+                         ("gh release upload sets-v2 packs/{shop,till}.tar.gz", "a file of the release cannot be read"),
+                         ("F='packs/shop.tar.gz packs/till.tar.gz'; gh release upload sets-v2 $F", "a file of the release cannot be read"),
+                         (create, "extra.tar.gz is not a file that the check of sets-v2 said yes to"), ("gh release create $TAG x.tar.gz", "the tag of the release cannot be read"),
                          ("gh release upload sets-v2 $(ls packs/*)", "a file of the release cannot be read"), ("gh release upload sets-v2 none.tar.gz", "nothing is at none.tar.gz"),
                          ("bash -c 'gh release create sets-v3 a.tar.gz'", "the data of sets-v3 was not checked"), ("if true; then gh release create sets-v3; fi", "was not checked"),
                          ("X=$(gh release create sets-v3)", "was not checked"), ("GH_TOKEN=\"x y\" gh release create sets-v3", "was not checked"),
@@ -849,6 +971,11 @@ class ReleaseTests(Data):
                          ("cd packs && gh release upload sets-v2 packs/shop.tar.gz", "nothing is at packs/shop.tar.gz"), ("GH_TOKEN=x timeout 60 gh release -R o/r create sets-v3", "was not checked")):
             with self.subTest(bad=bad):
                 self.assertIn(why, self.guard(bad) or "")
+        self.data_cmd("released", "sets-v2", *self.v1.values())
+        self.assertIsNone(self.guard(fine), "one that broke off can be sent again")
+        self.check_it(*self.v1.values(), tag="sets-v3")
+        self.data_cmd("released", "sets-v3", *self.v1.values())
+        self.assertIn("the check of sets-v2 was made against sets-v1, and readers have something else now", self.guard(fine))
         with mock.patch.object(guards, "commands", side_effect=ValueError("odd")):
             self.assertIn("could not be read (ValueError: odd)", self.guard(create))
             self.assertIsNone(self.guard("gh pr list"))

@@ -17,7 +17,7 @@ import tempfile
 from contextlib import contextmanager
 from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Iterator
+from typing import Callable, Iterator
 
 from . import briefs, comparing, copies, entries, plans, state, statements, surprises
 from .config import Config
@@ -39,9 +39,10 @@ Reason = tuple[str, str]
 def closing(cfg: Config, plan: str) -> list[Reason]:
     """Everything about a plan's data that is not settled, whatever the owner let it close with."""
     r = comparing.Records(cfg)
-    out = [(f"{e['id']}:{why[0]}", f"{e['id']}: {why[1]}") for e in r.promises
+    out = [(f"{e['id']}:{why[0]}:{entries.landed(cfg, e)}", f"{e['id']}: {why[1]}") for e in r.promises
            if e["plan"] == plan and (why := comparing.why_open(r, e)) and why[0] != "surprises"]
-    return out + [(s["key"], f"[{s['key']}] {name}: {s['text']}") for name, found in r.unsettled.items() for s in found if plan in s["plans"]]
+    return out + [(s["key"], f"[{s['key']}] {name}: {s['text']}") for name, found in r.unsettled.items() for s in found
+                  if plan in s["plans"] and "release" not in s]
 
 
 def _let_through(cfg: Config, plan: str) -> dict:
@@ -178,45 +179,64 @@ def check_release(cfg: Config, tag: str, given: list[str], ask: str | None = Non
     has = copies.readers_have(cfg)
     if has is None:
         raise GateError("the kit does not know what readers have: record the release that is out now, once (factory data released TAG PACK...)")
-    kept = {c["id"]: c for c in entries.kept_copies(cfg)}
-    reasons: list[Reason] = []
+    r = comparing.Records(cfg)
+    reasons: list[str] = []
     files, results = {}, []
+
+    def comes_or_goes(name: str, text: str) -> None:
+        s = {"key": surprises.key(surprises.UNSTATED, name, text), "kind": surprises.UNSTATED, "text": text, "entries": []}
+        results.append(surprises.record(name, by, surprises.iso(), None, [], [], [s], None))
+
     for name, path in going.items():
         sha = _sha(path) if path.is_file() else None
         with _copy_in(cfg, path) as folder:
             files[name] = {"path": str(path), "sha256": sha, "files": _files(folder)}
             if name not in has["sets"]:
-                if not any(comparing.has_landed(e) and s["name"] == name and "old" not in s
-                           for e in comparing.Records(cfg).promises for s in e["data"]["sets"]):
-                    results.append(_note(cfg, name, by, "new", f"{name} is new in this release, and no promise says that it comes"))
+                if not any(map(_says_new(name), r.promises)):
+                    comes_or_goes(name, f"{name} is new in {tag}, and no promise says that it comes")
                 say(f"{name}: new")
                 continue
-            base = kept.get(has["sets"][name])
+            base = r.copies.get(has["sets"][name])
             if base is None:
-                reasons.append((f"{name}:failed", f"{name}: the copy that readers have is gone from the kit"))
+                reasons.append(f"{name}: the copy that readers have is gone from the kit")
             elif base["files"] == files[name]["files"]:
                 say(f"{name}: the same files as in {has['tag']}")
             else:
                 try:
-                    results.append(comparing.compare(cfg, name, folder, by, base)[0])
+                    held = comparing.held_against(r, name, base, carried=lambda e: _carried(cfg, has, name, e))
+                    results.append(comparing.compare_pair(cfg, name, folder, by, surprises.iso(), *held))
                     say(f"{name}: compared, {len(results[-1]['surprises'])} surprise(s)")
+                    if beside := results[-1]["promises"] and surprises.beside_the_rows(results[-1]["result"]["besides"]):
+                        say(f"  beside its rows, told and held against nobody: {'; '.join(beside)}")
                 except comparing.CompareError as exc:
-                    reasons.append((f"{name}:failed", f"{name}: could not be compared: {exc}"))
-    results += [_note(cfg, name, by, "gone", f"{name} is not in this release, and readers have it from {has['tag']}")
-                for name in sorted(set(has["sets"]) - set(going))]
-    open_ = {s["key"] for found in entries.unsettled(cfg).values() for s in found}
-    reasons += [(s["key"], f"[{s['key']}] {r['set']}: {s['text']}" + (f"  [{', '.join(s['entries'])}]" if s["entries"] else "  [no promise states it]"))
-                for r in results for s in r["surprises"] if s["key"] in open_]
+                    reasons.append(f"{name}: could not be compared: {exc}")
+    for name in sorted(set(has["sets"]) - set(going)):
+        comes_or_goes(name, f"{name} is not in {tag}, and readers have it from {has['tag']}")
+
+    earlier = {s["key"]: s["since"] for x in (_record(cfg, tag) or {}).get("results", []) for s in x["surprises"]}
+    done = {s["key"] for e in entries.load_all(cfg) for s in e.get("settled", [])}
+    for x in results:
+        x["id"] = f"{tag}-{x['set']}"
+        for s in x["surprises"]:
+            s["since"] = earlier.get(s["key"], x["first"])
+            if s["key"] not in done:
+                reasons.append(f"[{s['key']}] {x['set']}: {s['text']}" + (f"  [{', '.join(s['entries'])}]" if s["entries"] else "  [no promise states it]"))
     rec = {"tag": tag, "at": surprises.iso(), "against": has["tag"], "ok": not reasons or said is not None or cfg.comparison.release == "warn",
-           "reasons": [text for _, text in reasons], "owner": said, "files": files, "results": [r["id"] for r in results]}
+           "reasons": reasons, "owner": said, "files": files, "results": results}
     state.write_json(cfg.releases_dir / f"{tag}.json", rec)
     return rec
 
 
-def _note(cfg: Config, name: str, by: str, what: str, text: str) -> dict:
-    """Keep that a dataset comes or goes: a surprise no program has to find."""
-    s = {"key": surprises.key(surprises.UNSTATED, name, what), "kind": surprises.UNSTATED, "text": text, "entries": []}
-    return surprises.store(cfg, name, by, None, [], [], [s], None)[0]
+def _says_new(name: str) -> Callable[[dict], bool]:
+    """Whether a promise that landed says that this dataset is a new one."""
+    return lambda e: comparing.has_landed(e) and any(s["name"] == name and "old" not in s for s in e["data"]["sets"])
+
+
+def _carried(cfg: Config, has: dict, name: str, e: dict) -> bool:
+    """What readers have holds this promise's change already: its release was checked and showed it, or it landed before the first
+    release that the kit has on record."""
+    landed = entries.landed(cfg, e)
+    return e["id"] in has["carries"].get(name, []) or (landed is not None and briefs.when(landed) <= briefs.when(has["since"]))
 
 
 def released(cfg: Config, tag: str, given: list[str]) -> dict:
@@ -224,12 +244,15 @@ def released(cfg: Config, tag: str, given: list[str]) -> dict:
     said yes to; the first one there is has nothing to be held against."""
     _needs(cfg)
     _tag(cfg, tag)
-    going, rec = packs(given), _record(cfg, tag)
-    first = copies.readers_have(cfg) is None
-    if not first and not (rec and rec["ok"]):
-        raise GateError(f"{tag} was not checked, or the check said no: factory data check --release {tag} PACK...")
+    going, rec, has = packs(given), _record(cfg, tag), copies.readers_have(cfg)
+    first = has is None
+    if not first and not (rec and rec["ok"] and _against_now(rec, has)):
+        raise GateError(f"{tag} was not checked against {has['tag']}, or the check said no: factory data check --release {tag} PACK...")
     if not first and (other := sorted(set(going) ^ set(rec["files"]))):
         raise GateError(f"the check of {tag} was about other datasets: {', '.join(other)}")
+    shown = {} if first else {x["set"]: [i for i, p in zip(x["promises"], x["result"]["promises"]) if p["state"] != "not_done"]
+                              for x in rec["results"] if x["result"]}
+    before = {} if first else has["carries"]
     sets = {}
     with entries._lock(cfg):  # copies are taken under it (copies._sweep)
         for name, path in going.items():
@@ -237,9 +260,16 @@ def released(cfg: Config, tag: str, given: list[str]) -> dict:
                 if not first and _files(folder) != rec["files"][name]["files"]:
                     raise GateError(f"{path} is not the {name} that was checked")
                 sets[name] = copies.keep(cfg, name, str(folder), origin=str(path))
-        now = {"tag": tag, "at": surprises.iso(), "sets": sets}
+        at = surprises.iso()
+        now = {"tag": tag, "at": at, "since": at if first else has["since"], "sets": sets,
+               "carries": {name: sorted({*before.get(name, []), *shown.get(name, [])}) for name in sets}}
         state.write_json(cfg.state_dir / copies.READERS, now)
     return now
+
+
+def _against_now(rec: dict, has: dict) -> bool:
+    """A check speaks while readers have what it was made against, or have this very release."""
+    return rec["against"] == has["tag"] or rec["tag"] == has["tag"]
 
 
 def to_record(cfg: Config) -> list[str]:
@@ -247,31 +277,41 @@ def to_record(cfg: Config) -> list[str]:
     has = copies.readers_have(cfg)
     if cfg.comparison is None or has is None:
         return []
-    found = [r for p in cfg.releases_dir.glob("*.json") if (r := state.read_json(p)) and r["ok"] and r["tag"] != has["tag"]
-             and briefs.when(r["at"]) >= briefs.when(has["at"])]
     return [f"{r['tag']} may go out since {r['at'][:16].replace('T', ' ')}: once it is public, factory data released {r['tag']} "
-            + " ".join(f"{n}={f['path']}" for n, f in r["files"].items()) for r in sorted(found, key=lambda r: briefs.when(r["at"]))]
+            + " ".join(f"{n}={f['path']}" for n, f in r["files"].items()) for r in surprises.checks(cfg)
+            if r["ok"] and r["against"] == has["tag"] and r["tag"] != has["tag"]]
 
 
 # ---------------------------------------------------------------- the guard's question
 
 
-def may_go_out(cfg: Config, verb: str, tag: str | None, given: list[str | None], cwd: Path | None) -> str | None:
-    """Why `gh release <verb> <tag> <files>` may not run; None when it may. What only running the command would tell is refused."""
+def is_dataset_tag(cfg: Config, tag: str | None) -> bool:
+    """A tag that cannot be read may be one."""
+    return tag is None or fnmatchcase(tag, cfg.comparison.tags)
+
+
+def may_go_out(cfg: Config, tag: str | None, given: list[str | None], cwd: Path | None, before: list[str]) -> str | None:
+    """Why `gh release create` or `upload <tag> <files>` may not run; None when it may. What only running the command would tell is
+    refused. `before`: the commands that the same text runs first, which could change the files after this look at them."""
     ask = "factory data check --release TAG PACK... says whether it may go out"
     if tag is None:
         return f"the tag of the release cannot be read from the command: write it out ({ask})"
-    if not fnmatchcase(tag, cfg.comparison.tags):
+    if not is_dataset_tag(cfg, tag):
         return None
     rec = _record(cfg, tag)
     if rec is None:
         return f"the data of {tag} was not checked: {ask}"
     if not rec["ok"]:
         return f"the check of {tag} said no, for {len(rec['reasons'])} reason(s): {rec['reasons'][0]}"
-    good = {f["sha256"]: name for name, f in rec["files"].items() if f["sha256"]}
+    has = copies.readers_have(cfg)
+    if has is None or not _against_now(rec, has):
+        return f"the check of {tag} was made against {rec['against']}, and readers have something else now: {ask}"
+    if before:
+        return f"{before[0]} runs first in the same command, and could change the files that were checked: run the release as a command of its own"
+    good = {f["sha256"] for f in rec["files"].values()}
     for g in given:
         if g is None:
-            return "a file of the release cannot be read from the command: write its path out, or set the variable in the same command"
+            return "a file of the release cannot be read from the command: write each path out, or set the variable in the same command"
         if cwd is None and not os.path.isabs(g):
             return f"where {g} lies cannot be read from the command: write its whole path"
         at = os.path.join(cwd or "/", g)

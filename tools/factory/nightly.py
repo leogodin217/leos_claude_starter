@@ -696,7 +696,7 @@ class Night:
         if self._publishes(check):
             out = night_dir / f"{check.repo}-{check.name}"
             rec["comparisons"] = comparing.night(self.cfg, Path(template(self.cfg.comparison.published, self.tree(check.repo), out)),
-                                                 rec["night"], say=self.say)
+                                                 rec["night"], rec["start"], say=self.say)
 
     def _write(self, rec: dict) -> None:
         state.write_json(runs_dir(self.store) / f"{rec['night']}.json", rec)

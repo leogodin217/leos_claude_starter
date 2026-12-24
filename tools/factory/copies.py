@@ -116,7 +116,8 @@ def fault(cfg: Config, name: str, old: str) -> str | None:
 
 
 READERS = "readers.json"
-"""In the state folder: what readers have, `{"tag", "at", "sets": {"<dataset>": "<copy id>"}}` (gates.py writes it)."""
+"""In the state folder: what readers have, `{"tag", "at", "since", "sets": {"<dataset>": "<copy id>"}, "carries": {"<dataset>": ["<promise>"]}}`
+(gates.py writes it). `since`: when the first release was recorded; `carries`: the promises whose change is in it."""
 
 
 def readers_have(cfg: Config) -> dict | None:

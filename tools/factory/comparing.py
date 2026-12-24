@@ -14,6 +14,7 @@ import signal
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import Callable
 
 from . import briefs, entries, state, statements, surprises
 from .config import Config
@@ -50,13 +51,17 @@ class Records:
         return [e for e in self.promises if name in datasets(e)]
 
     def open_of(self, e: dict) -> list[dict]:
-        """The surprises told under this promise that are not settled."""
-        return [s for found in self.unsettled.values() for s in found if e["id"] in s["entries"]]
+        """The surprises on main told under this promise that are not settled."""
+        return [s for found in self.unsettled.values() for s in found if e["id"] in s["entries"] and "release" not in s]
+
+    def watched(self, e: dict, name: str) -> bool:
+        """Main is held against this promise: it has landed and is not finished, or its plan is open and its old copy still kept."""
+        return has_landed(e) and any("old" in s for s in e["data"]["sets"] if s["name"] == name) and bool(
+            why_open(self, e) or (e["plan"] in self.plans and self.old(e, name)))
 
     def wanted(self) -> list[str]:
-        """The datasets to compare tonight: those with a promise that has landed and is not finished, or whose plan is still open."""
-        return sorted({s["name"] for e in self.promises if has_landed(e) for s in e["data"]["sets"]
-                       if "old" in s and (e["plan"] in self.plans or why_open(self, e))})
+        """The datasets to compare tonight."""
+        return sorted({name for e in self.promises for name in datasets(e) if self.watched(e, name)})
 
 
 def datasets(e: dict) -> list[str]:
@@ -67,12 +72,13 @@ def has_landed(e: dict) -> bool:
     return any(s.startswith("pr:") for s in e["sources"]) and not any(s.startswith(entries.LANDING) for s in e["sources"])
 
 
-def held_against(r: Records, name: str, base: dict | None = None) -> tuple[dict, list[dict], list[dict]]:
+def held_against(r: Records, name: str, base: dict | None = None, carried: Callable[[dict], bool] | None = None) -> tuple[dict, list[dict], list[dict]]:
     """The old copy, the promises that are held against the new one, and those left out, each with the reason. `base`: the old
-    copy, when it is given (what readers have); else the earliest that a promise which is not finished began with."""
+    copy, when it is given (what readers have, and `carried` says of a promise whether its change is in it); else the earliest that a
+    promise main is held against began with."""
     mine = r.about(name)
     if base is None:
-        began = [c for e in mine if has_landed(e) and (e["plan"] in r.plans or why_open(r, e)) and (c := r.old(e, name))]
+        began = [c for e in mine if r.watched(e, name) and (c := r.old(e, name))]
         if not began:
             raise CompareError(f"no promise about {name} that has landed still has its old copy")
         base = min(began, key=lambda c: (briefs.when(c["taken"]), c["id"]))
@@ -80,25 +86,27 @@ def held_against(r: Records, name: str, base: dict | None = None) -> tuple[dict,
         raise CompareError(f"the old copy {base['id']} is not whole any more")
     held, left = [], []
     for e in mine:
-        if why := _why_not(r, e, name, base):
+        if why := _why_not(r, e, name, base, carried):
             left.append({"entry": e["id"], "said": e["said"], "why": why})
         else:
             held.append(e)
     return base, held, left
 
 
-def _why_not(r: Records, e: dict, name: str, base: dict) -> str | None:
+def _why_not(r: Records, e: dict, name: str, base: dict, carried: Callable[[dict], bool] | None) -> str | None:
     """Why a promise does not count between `base` and today's data; None when it does."""
     if not has_landed(e):
         return "it has not landed"
     if not any("old" in s for s in e["data"]["sets"] if s["name"] == name):
         return "it says that the dataset is new"
+    if carried:
+        return "its change is in the copy that readers have" if carried(e) else None
     began, taken = r.old(e, name), briefs.when(base["taken"])
     if began and briefs.when(began["taken"]) >= taken:
         return None
-    if "landed" not in e:
+    if (landed := entries.landed(r.cfg, e)) is None:
         return "it began with an earlier copy, and nothing says when it landed"
-    return None if briefs.when(e["landed"]) > taken else "it landed before the old copy was taken, so its change is in both"
+    return None if briefs.when(landed) > taken else "it landed before the old copy was taken, so its change is in both"
 
 
 # ---------------------------------------------------------------- one comparison
@@ -162,21 +170,28 @@ def _put_units(p: dict, units: list[str | None]) -> None:
             row.update({k: v for k, v in said.get(row.get("what"), {}).items() if k in row})
 
 
-def compare(cfg: Config, name: str, new: Path, by: str, base: dict | None = None) -> tuple[dict, bool]:
-    """Compare a dataset with the copy at `new` and keep what comes out; the kept result, and whether it is another one than before.
-    CompareError when nothing was compared, which is noted too."""
+def compare_pair(cfg: Config, name: str, new: Path, by: str, made: str, base: dict, held: list[dict], left: list[dict]) -> dict:
+    """One comparison, as it is kept. It stores nothing."""
+    result = ask(cfg, name, Path(base["path"]), held, new)
+    try:
+        found = surprises.read(result, held)
+    except surprises.BadResult as exc:
+        raise CompareError(f"its answer cannot be read: {exc}") from None
+    return surprises.record(name, by, made, base["id"], [e["id"] for e in held], left, found, result)
+
+
+def compare(cfg: Config, name: str, new: Path, by: str, made: str | None = None) -> tuple[dict, bool]:
+    """Compare a dataset of main with the copy at `new` and keep what comes out; the kept result, and whether it is another one than
+    before. `made`: when that copy was made, at the earliest; by its oldest file when nobody says. CompareError when nothing was
+    compared, which is noted too."""
     try:
         if cfg.comparison is None:
             raise CompareError(f"{cfg.path} names no comparison ([comparison])")
-        if not new.is_dir():
-            raise CompareError(f"no folder is at {new}")
-        base, held, left = held_against(Records(cfg), name, base)
-        result = ask(cfg, name, Path(base["path"]), held, new)
-        try:
-            found = surprises.read(result, held)
-        except surprises.BadResult as exc:
-            raise CompareError(f"its answer cannot be read: {exc}") from None
-        return surprises.store(cfg, name, by, base["id"], [e["id"] for e in held], left, found, result)
+        files = [p for p in new.rglob("*") if p.is_file()]
+        if not files:
+            raise CompareError(f"no folder with files is at {new}")
+        made = made or surprises.iso(min(p.stat().st_mtime for p in files))
+        return surprises.store(cfg, compare_pair(cfg, name, new, by, made, *held_against(Records(cfg), name)))
     except CompareError as exc:
         surprises.attempt(cfg, name, by, surprises.FAILED, str(exc))
         raise
@@ -185,9 +200,10 @@ def compare(cfg: Config, name: str, new: Path, by: str, base: dict | None = None
 # ---------------------------------------------------------------- the night
 
 
-def night(cfg: Config, published: Path, label: str, say=print) -> list[dict]:
+def night(cfg: Config, published: Path, label: str, began: float, say=print) -> list[dict]:
     """Compare every dataset that is wanted with the copy the night published, `<published>/<dataset>/`. What each gave, or why nothing.
-    It keeps the new copy of a dataset with something to explain, and clears the others away. It raises nothing."""
+    It keeps the new copy of a dataset with something to explain, and clears the others away. It raises nothing. `began`: from
+    before the night looked at main, so work that landed later is not taken for compared."""
     by, out = f"the night of {label}", []
     try:
         wanted = Records(cfg).wanted()
@@ -203,12 +219,12 @@ def night(cfg: Config, published: Path, label: str, say=print) -> list[dict]:
                 why = f"its run failed (what it left is in {aside})" if aside else "its run failed, or this check does not make it"
                 one = surprises.attempt(cfg, name, by, surprises.NO_COPY, why)
             else:
-                r, another = compare(cfg, name, new, by)
-                left = entries.unsettled(cfg).get(name, [])
+                r, another = compare(cfg, name, new, by, surprises.iso(began))
+                left = [s for s in entries.unsettled(cfg).get(name, []) if "release" not in s]
                 if not left:
                     surprises.drop_copy(cfg, name)
                 elif another or not surprises.new_copy(cfg, name):
-                    surprises.take_copy(cfg, name, new)
+                    surprises.take_copy(cfg, name, new, r["id"])
                 one = {"set": name, "how": surprises.COMPARED, "why": None, "result": r["id"], "unsettled": len(left)}
         except CompareError as exc:
             one = {"set": name, "how": surprises.FAILED, "why": str(exc)}
@@ -218,9 +234,12 @@ def night(cfg: Config, published: Path, label: str, say=print) -> list[dict]:
         out.append(one)
         say(f"nightly [comparison] {name}: " + (f"{one['unsettled']} unsettled ({one['result']})" if one["how"] == surprises.COMPARED else f"{one['how']}: {one['why']}"))
     keep = {x["set"] for x in out if x["how"] == surprises.FAILED}
-    for p in published.iterdir() if published.is_dir() else []:
-        if p.is_dir() and p.name not in keep and any(x.is_file() for x in p.iterdir()):  # a folder of folders is what the check set apart
-            shutil.rmtree(p, ignore_errors=True)
+    try:
+        for p in published.iterdir() if published.is_dir() else []:
+            if p.is_dir() and p.name not in keep and any(x.is_file() for x in p.iterdir()):  # a folder of folders is what the check set apart
+                shutil.rmtree(p, ignore_errors=True)
+    except OSError as exc:  # what stays goes with the night's folder
+        say(f"nightly [comparison] {published} was not cleared: {exc}")
     return out
 
 
@@ -230,13 +249,16 @@ def night(cfg: Config, published: Path, label: str, say=print) -> list[dict]:
 def why_open(r: Records, e: dict) -> tuple[str, str] | None:
     """Why a promise about data is not finished: a short code that stays the same, and the reason. None when it is."""
     if not has_landed(e):
-        return "not landed", "it has not landed: take it back (factory entry withdraw), or give it to another plan (factory entry set, plan)"
+        return "not landed", "its work has not landed (to close the plan without it, take it back or give it to another plan)"
+    if (landed := entries.landed(r.cfg, e)) is None:
+        return "not compared", "nothing says when its work was merged, so nobody knows whether it was compared since: fetch the main branch of its repo"
     for name in (s["name"] for s in e["data"]["sets"] if "old" in s):
-        if surprises.judged_in(r.cfg, name, e["id"]) is None and not _by_hand(e):
+        k = surprises.judged_in(r.cfg, name, e["id"])
+        if (k is None or briefs.when(k["made"]) < briefs.when(landed)) and not _by_hand(r.cfg, e, landed):
             last = surprises.last_attempt(r.cfg, name)
-            tried = f"; {last['by']}: {last['how']}{', ' + last['why'] if last['why'] else ''}" if last and last["how"] != surprises.COMPARED else ""
-            return "not compared", (f"nobody compared {name}{tried} (the next night does, or factory data compare {name} --new DIR; by hand: proof "
-                                    "compared, and a file: source that shows it)")
+            tried = f"; {last['by']}: {last['how']}, {last['why']}" if last and last["how"] != surprises.COMPARED else ""
+            return "not compared", (f"nobody compared {name}{' since its work landed last' if k else ''}{tried} (the night does when it makes that "
+                                    f"data, or factory data compare {name} --new DIR; by hand: proof compared, and a file: source that shows it)")
     if e["state"] in briefs.UNDONE:
         return "undecided", f"its state is still {e['state'].replace('_', ' ')} (factory data show {datasets(e)[0]} --patch {e['id']})"
     if part := briefs.waiting(e):
@@ -246,25 +268,44 @@ def why_open(r: Records, e: dict) -> tuple[str, str] | None:
     return None
 
 
-def _by_hand(e: dict) -> bool:
-    return e["state"] not in briefs.UNDONE and e["proof"] == "compared" and any(s.startswith("file:") for s in e["sources"])
+def _by_hand(cfg: Config, e: dict, landed: str) -> bool:
+    """Somebody compared it outside the kit since it landed, and says what shows it. A result of the kit's own shows one dataset,
+    and is found there."""
+    ours = (f"file:{cfg.comparisons_dir}/", f"file:{cfg.releases_dir}/")
+    shown = [s for s in e["sources"] if s.startswith("file:") and not s.startswith(ours)]
+    return e["state"] not in briefs.UNDONE and e["proof"] == "compared" and bool(shown) and briefs.when(_decided(e)) >= briefs.when(landed)
+
+
+def _decided(e: dict) -> str:
+    """When the entry last got a state, a proof or a file that shows it."""
+    now = e["sources"]
+    for c in reversed(e["changes"]):
+        before = c["was"].get("sources", now) or []
+        if {"state", "proof"} & set(c["was"]) or any(s.startswith("file:") and s not in before for s in now):
+            return c["at"]
+        now = before
+    return e["written"]
 
 
 def overview(cfg: Config, plan: str | None = None, all_: bool = False) -> list[dict]:
     """One object per dataset that something is open about (`all_`: every one), oldest trouble first: its unsettled surprises, the
     promises that wait and why, the last result and the last attempt. `plan`: what is that plan's or nobody's."""
     r, out = Records(cfg), []
+    wanted = r.wanted()
     for name in sorted({*r.unsettled, *surprises.names(cfg), *(n for e in r.promises for n in datasets(e))}):
         found = [s for s in r.unsettled.get(name, []) if plan is None or not s["plans"] or plan in s["plans"]]
         waiting = [{"entry": e["id"], "plan": e["plan"], "said": e["said"], "code": why[0], "why": why[1]} for e in r.about(name)
                    if (plan is None or e["plan"] == plan) and (why := why_open(r, e))]
-        if not (found or waiting or all_):
+        newest, new, last = next(iter(surprises.kept(cfg, name)), None), surprises.new_copy(cfg, name), surprises.last_attempt(cfg, name)
+        # A night that could not look, although nothing was open: not for data that no night ever made (its promise was compared by hand).
+        blind = (name in wanted and last and last["how"] != surprises.COMPARED and (last["how"] == surprises.FAILED or newest)
+                 and (plan is None or plan in {e["plan"] for e in r.about(name)}))
+        if not (found or waiting or blind or all_):
             continue
-        newest, new = next(iter(surprises.kept(cfg, name)), None), surprises.new_copy(cfg, name)
         out.append({"set": name, "since": min((s["since"] for s in found), key=briefs.when, default=None), "unsettled": found, "waiting": waiting,
-                    "result": newest and {k: newest[k] for k in ("id", "by", "first", "last", "times", "old", "promises", "left_out")}
+                    "result": newest and {k: newest[k] for k in ("id", "by", "made", "first", "last", "times", "old", "promises", "left_out")}
                     | {"file": str(surprises.path(cfg, newest))},
-                    "new_copy": new and str(new), "last_attempt": surprises.last_attempt(cfg, name)})
+                    "new_copy": new and str(new), "last_attempt": last})
     return sorted(out, key=lambda x: (x["since"] is None, briefs.when(x["since"]) if x["since"] else 0, x["set"]))
 
 
@@ -278,8 +319,8 @@ def overview_lines(found: list[dict]) -> list[str]:
         r = x["result"]
         out.append(f"{x['set']}: " + (f"{len(x['unsettled'])} unsettled since {_day(x['since'])}" if x["unsettled"] else "nothing unsettled")
                    + (f"  (compared by {r['by']}: {r['id']})" if r else ""))
-        out += [f"  [{s['key']}] {s['kind']}: {s['text']}" + (f"  [{', '.join(s['entries'])}]" if s["entries"] else "  [no promise states it]")
-                for s in x["unsettled"]]
+        out += [f"  [{s['key']}] {s['kind']}{' in ' + s['release'] if 'release' in s else ''}: {s['text']}"
+                + (f"  [{', '.join(s['entries'])}]" if s["entries"] else "  [no promise states it]") for s in x["unsettled"]]
         out += [f"  {w['entry']}: {w['why']}" for w in x["waiting"]]
         if (a := x["last_attempt"]) and a["how"] != surprises.COMPARED:
             out.append(f"  {a['by']} ({_day(a['at'])}): {a['how']}, {a['why']}")
@@ -307,7 +348,9 @@ def for_control(cfg: Config, plan: str) -> list[str]:
 
 
 def find(cfg: Config, wanted: str) -> dict:
-    """A kept result by its id, or the newest of a dataset."""
+    """A kept result by its id, those of the checks of releases among them, or the newest of a dataset on main."""
+    if one := next((r for c in surprises.checks(cfg) for r in c["results"] if r["id"] == wanted), None):
+        return one
     for name in surprises.names(cfg):
         found = surprises.kept(cfg, name)
         if one := next((r for r in found if wanted == r["id"]), None) or (found[0] if found and wanted == name else None):
@@ -336,7 +379,7 @@ def proposal(cfg: Config, ident: str) -> dict:
         out["state"] = "not_done" if set(states) == {"not_done"} else next(s for s in WORST if s in ["missed" if x == "not_done" else x for x in states])
         if out["state"] == "not_done":
             return {"state": "not_done"}
-    if missed := [s["text"] for k, _ in found for s in k["surprises"] if ident in s["entries"] and s["kind"] == surprises.MISSED]:
+    if out.get("state") == "missed" and (missed := [s["text"] for k, _ in found for s in k["surprises"] if ident in s["entries"] and s["kind"] == surprises.MISSED]):
         out["missed"] = {"what": missed[0], "detail": f"Also: {'; '.join(missed[1:])}." if missed[1:] else "Everything else came as it said."}
     if beyond := [p["beyond"] for p in patches if p.get("beyond")]:
         out["beyond"] = {**beyond[0], "detail": " ".join([beyond[0]["detail"], *(f"{b['what']} {b['detail']}" for b in beyond[1:])])}
@@ -351,9 +394,9 @@ def result_lines(cfg: Config, k: dict) -> list[str]:
     """One kept result as text for control."""
     r, done = k["result"], {s["key"]: s for e in entries.load_all(cfg) for s in e.get("settled", [])}
     out = [f"{k['set']}, compared by {k['by']}  [{k['id']}]", f"found from {_day(k['first'])} to {_day(k['last'])}, {k['times']} time(s)",
-           f"file: {surprises.path(cfg, k)}"]
+           *([f"file: {at}"] if (at := surprises.path(cfg, k)).is_file() else [])]  # a release's stands in its check
     if r:
-        out += [f"old copy: {r['old']['path']}", f"new copy: {surprises.new_copy(cfg, k['set']) or r['new']['path'] + ' (may be gone)'}"]
+        out += [f"old copy: {r['old']['path']}", f"new copy: {surprises.new_copy(cfg, k['set'], k['id']) or r['new']['path'] + ' (may be gone)'}"]
     for ident, p in zip(k["promises"], r["promises"] if r else []):
         out += ["", f"{p['said']}  [{ident}]", f"  proposed: {p['state']}" + (f", because {'; '.join(p['why'])}" if p["why"] else "")]
         out += [f"  {x['what']}: {x.get('before', 'not there')} -> {x['now']}" for x in p["rows"]]
@@ -362,6 +405,8 @@ def result_lines(cfg: Config, k: dict) -> list[str]:
         out.append(f"  [{s['key']}] {s['kind']}: {s['text']}")
         if s["key"] in done:
             out.append(f"      settled {_day(done[s['key']]['at'])}: {done[s['key']].get('word') or done[s['key']]['because']}")
+    if k["promises"] and (said := surprises.beside_the_rows(r["besides"])):
+        out.append(f"  beside the rows, told and held against nobody: {'; '.join(said)}")
     out += [f"  not held against it: {x['said']} [{x['entry']}]: {x['why']}" for x in k["left_out"]]
     out += [f"\nwhat to write: factory data show {k['set']} --patch {i}" for i in k["promises"]]
     return out
