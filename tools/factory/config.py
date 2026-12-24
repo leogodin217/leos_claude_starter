@@ -218,6 +218,11 @@ class Config:
         return self.state_dir / "asks"
 
     @property
+    def rulings_dir(self) -> Path:
+        """Per question ruled on: the ruling `factory record --ask` wrote."""
+        return self.state_dir / "rulings"
+
+    @property
     def watchers_dir(self) -> Path:
         return self.state_dir / "watchers"
 

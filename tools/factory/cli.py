@@ -4,8 +4,9 @@
   check     validate the config and guard patterns; report hook failures (exit 1 if any)
   watch     block until something needs control, then print only that (for a background task)
   inbox     owner answers control has not picked up yet
-  ask       raise a structured decision for the owner (question, options, recommendation, impact)
-  answer    answer an open ask from the command line
+  ask       register a question for the owner: JSON from a file or stdin, or flags; --replace an earlier one
+  asks      the questions and where each stands (open, answered, picked up, ruled); show or withdraw one
+  answer    answer a question: an option, words, or both
   ui        serve the status page on localhost
   snapshot  the whole state as JSON (what the page reads)
   quiet     the owner needs the machine: on, off, status (the gate reads it; running suites finish)
@@ -36,8 +37,8 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import (config, goldens, landing, launching, orient, plans, procedures, pytest_runs, records, report, signals,
-               state, timing, waking)
+from . import (config, goldens, landing, launching, orient, plans, procedures, pytest_runs, questions, records, report,
+               signals, state, timing, waking)
 
 
 class PlanArgError(Exception):
@@ -206,7 +207,9 @@ def cmd_status(cfg, args) -> int:
     open_asks = [a for a in snap["asks"] if not a["answered"]]
     print(f"\ndecisions needed: {len(open_asks)}")
     for a in open_asks:
-        print(f"   [{a['id']}] {a['session']}: {a['question'][:140]}")
+        print(f"   [{a['id']}] {a['session']}: {a['question'] if a['form'] == questions.FULL else a['question'][:140]}")
+        for line in questions.short_lines(a):
+            print(f"       {line}")
     nightly = snap.get("nightly")
     if nightly:
         print("\nnightly")
@@ -306,7 +309,7 @@ def _watch(cfg, args, short, deadline, view) -> int:
         changes += [f"problem: {pr}" for pr in new_problems]
         problems_before.update(new_problems)
         new_answers = [a for a in state.inbox(cfg, plan=short) if a["id"] not in seen_answers]
-        changes += [f"answer for {a['session']}: {a['answer']}" for a in new_answers]
+        changes += [f"answer for {a['session']}: {a['answer']} (from {questions.origin(a)})" for a in new_answers]
         if changes:
             if long_keys:
                 now = time.time()
@@ -333,38 +336,145 @@ def cmd_inbox(cfg, args) -> int:
         print(json.dumps(items, indent=1))
     else:
         for a in items:
-            print(f"[{a['id']}] {a['session']}: {a['answer']}\n    asked: {a['ask']}")
+            print(f"[{a['id']}] {a['session']}: {a['answer']}\n    asked: {a['ask']}\n    from: {questions.origin(a)}")
         if not items:
             print("inbox empty")
     return 0
 
 
-def cmd_ask(cfg, args) -> int:
-    plan = plan_arg(cfg, args.plan)
-    own = next((s.plan for s in state.sessions(cfg, screens=False) if s.name == args.session), None)
+def _json_input(path: str) -> dict:
+    """The JSON object in the file `path`, or on stdin for "-"."""
+    try:
+        data = json.loads(sys.stdin.read() if path == "-" else Path(path).expanduser().read_text())
+    except OSError as exc:
+        raise state.AskError(f"--file: {exc}") from None
+    except ValueError as exc:
+        raise state.AskError(f"--file: not JSON: {exc}") from None
+    if not isinstance(data, dict):
+        raise state.AskError("--file: must hold one JSON object")
+    return data
+
+
+def _ask_plan(cfg, sess, session: str, named: str | None) -> str | None:
+    """A question's plan: its session's (a control's, from its name), else the one named; two that differ refuse."""
+    plan = plan_arg(cfg, named)
+    own = next((s.plan for s in sess if s.name == session), None)
+    if own is None and session.startswith(state.CONTROL_PREFIX):
+        own = session[len(state.CONTROL_PREFIX):]
     if plan and own and own != plan.short_name:
-        print(f"ask: session {args.session} belongs to plan {own}, not {plan.short_name}", file=sys.stderr)
+        raise state.AskError(f"session {session} belongs to plan {own}, not {plan.short_name}")
+    return plan.short_name if plan else own
+
+
+def cmd_ask(cfg, args) -> int:
+    flags = {"--question": args.question, "--option": args.option, "--recommendation": args.recommendation,
+             "--impact": args.impact}
+    given = [f for f, value in flags.items() if value is not None]
+    if args.file and given:
+        print(f"ask: {', '.join(given)}: with --file the question is in the file", file=sys.stderr)
+        return 2
+    if not args.file and not args.question:
+        print("ask: give --file (JSON; - for stdin), or --question", file=sys.stderr)
+        return 2
+    try:
+        content = _json_input(args.file) if args.file else {
+            "question": args.question, "options": args.option or [], "recommendation": args.recommendation or "",
+            "impact": args.impact or ""}
+        named = {}
+        for key in ("session", "plan"):
+            named[key] = content.pop(key, None) or getattr(args, key)
+            if getattr(args, key) not in (None, named[key]):
+                raise state.AskError(f"{key}: the file says {named[key]}, --{key} {getattr(args, key)}")
+        if not named["session"]:
+            raise state.AskError("session: missing; give --session (control of plan P is control-P)")
+        sess = state.sessions(cfg, screens=False)
+        plan = _ask_plan(cfg, sess, named["session"], named["plan"])
+        if args.file:
+            bad = questions.problems(content)
+            if plan is None:
+                bad.append("plan: missing, so an answer would reach no control; give --plan")
+            if bad:
+                raise state.AskError("not registered:\n" + "\n".join(f"  {b}" for b in bad))
+            content = questions.given(content)
+            if not content.get("recommended_by") and not state.is_control(cfg, named["session"]):
+                content["recommended_by"] = named["session"]
+        i = state.register_ask(cfg, sess, content, named["session"], plan, args.replace)
+    except state.AskError as exc:
+        print(f"ask: {exc}", file=sys.stderr)
         return 1
-    ask = {
-        "session": args.session, "question": args.question, "options": args.option or [],
-        "recommendation": args.recommendation or "", "impact": args.impact or "",
-        "created": time.time(), "plan": plan.short_name if plan else own,
-    }
-    ask["id"] = state.ask_id(args.session, args.question)
-    state.write_json(cfg.asks_dir / f"{ask['id']}.json", ask)  # same ask twice: same file
-    print(ask["id"])
+    print(json.dumps(state.find_ask(cfg, sess, i), indent=1) if args.json else i)
     return 0
+
+
+def cmd_asks(cfg, args) -> int:
+    plan = plan_arg(cfg, args.plan)
+    short = plan.short_name if plan else None
+    if (args.action == "list") != (args.id is None):
+        print(f"asks: {'list takes no id' if args.id else args.action + ' needs the id of a question'}", file=sys.stderr)
+        return 2
+    if args.action == "withdraw" and not (args.reason or "").strip():
+        print("asks: withdraw needs --reason: the owner sees why the question is gone", file=sys.stderr)
+        return 2
+    sess = state.sessions(cfg, screens=False)
+    try:
+        if args.action == "withdraw":
+            print(f"withdrawn {state.withdraw_ask(cfg, sess, args.id, short, args.reason.strip())}")
+            return 0
+        if args.action == "show":
+            v = state.find_ask(cfg, sess, args.id, short)
+            print(json.dumps(v, indent=1) if args.json else "\n".join([f"{v['state']}", *_ask_lines(v)]))
+            return 0
+    except state.AskError as exc:
+        print(f"asks: {exc}", file=sys.stderr)
+        return 1
+    unsettled = (questions.OPEN, questions.ANSWERED, questions.PICKED_UP)
+    found = [v for v in state.asks(cfg, sess, past=args.all)
+             if (short is None or v["plan"] == short) and (args.all or v["state"] in unsettled)]
+    if args.json:
+        print(json.dumps(found, indent=1))
+        return 0
+    for name in (*unsettled, questions.RULED, questions.WITHDRAWN, questions.REPLACED):
+        group = [v for v in found if v["state"] == name]
+        if group:
+            print(f"{name.replace('_', ' ')}: {len(group)}")
+            print("\n".join(line for v in group for line in _ask_lines(v)))
+    if not found:
+        print("no questions" + ("" if args.all else " open, answered or waiting for a ruling"))
+    return 0
+
+
+def _ask_lines(v: dict) -> list[str]:
+    about = ", ".join(x for x in (v["session"], v["plan"] and f"plan {v['plan']}", v["weight"],
+                                  v["created"] and f"asked {_ago(v['created'], time.time())} ago") if x)
+    return [f"  [{v['id']}] {v['question']}  ({about})", *(f"      {line}" for line in questions.lines(v))]
 
 
 def cmd_answer(cfg, args) -> int:
     plan = plan_arg(cfg, args.plan)
-    asks = state.open_asks(cfg, state.sessions(cfg, screens=False))
-    match = [a for a in asks if a["id"].startswith(args.id) and (plan is None or a["plan"] == plan.short_name)]
-    if len(match) != 1:
-        print(f"no single open ask matches {args.id!r}", file=sys.stderr)
+    if args.file and (args.text is not None or args.option is not None):
+        print("answer: with --file the option and the words are in the file", file=sys.stderr)
+        return 2
+    try:
+        by = state.calling_session(cfg)
+        if args.source == questions.OWNER_PAGE and by:
+            raise state.AskError(f"--from {questions.OWNER_PAGE}: this runs inside a Claude session ({by}), which is not"
+                                 " the owner's page; leave --from out, or start the page's host outside any session")
+        given = _json_input(args.file) if args.file else {"option": args.option, "words": args.text}
+        unknown = sorted(set(given) - {"option", "words"})
+        if unknown:
+            raise state.AskError(f"{', '.join(unknown)}: an answer has an option and words")
+        if not all(x is None or isinstance(x, str) for x in given.values()):
+            raise state.AskError("the option and the words must be texts")
+        sess = state.sessions(cfg, screens=False)
+        rec = state.answer_ask(cfg, sess, args.id, plan.short_name if plan else None, given.get("words") or "",
+                               given.get("option"), args.source, by)
+    except state.AskError as exc:
+        if args.json:
+            print(json.dumps({"refused": str(exc), "state": exc.state}, indent=1))
+        else:
+            print(f"answer: {exc}", file=sys.stderr)
         return 1
-    state.write_answer(cfg, match[0], args.text)
-    print(f"answered {match[0]['id']}")
+    print(json.dumps(state.find_ask(cfg, sess, rec["id"]), indent=1) if args.json else f"answered {rec['id']}")
     return 0
 
 
@@ -585,19 +695,37 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.set_defaults(fn=cmd_inbox)
 
-    p = sub.add_parser("ask")
-    p.add_argument("--session", required=True)
-    p.add_argument("--question", required=True)
+    p = sub.add_parser("ask", help="register a question for the owner")
+    p.add_argument("--file", help="the question as JSON (docs/factory.md § Questions for the owner); - for stdin")
+    p.add_argument("--session", help="the session that asks; control of plan P is control-P")
+    p.add_argument("--plan", help="the question's plan: short name, slug or unique slug prefix")
+    p.add_argument("--replace", metavar="ID", help="the earlier question this one takes the place of")
+    p.add_argument("--json", action="store_true", help="print the question instead of its id")
+    p.add_argument("--question", help="the short form, without --file")
     p.add_argument("--option", action="append")
     p.add_argument("--recommendation")
     p.add_argument("--impact")
-    p.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
     p.set_defaults(fn=cmd_ask)
 
-    p = sub.add_parser("answer")
-    p.add_argument("id")
-    p.add_argument("text")
+    p = sub.add_parser("asks", help="the questions for the owner and where each stands")
+    p.add_argument("action", nargs="?", default="list", choices=["list", "show", "withdraw"])
+    p.add_argument("id", nargs="?")
     p.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
+    p.add_argument("--all", action="store_true", help="list settled questions too (ruled, withdrawn, replaced)")
+    p.add_argument("--reason", help="withdraw: why, for the owner")
+    p.add_argument("--json", action="store_true")
+    p.set_defaults(fn=cmd_asks)
+
+    p = sub.add_parser("answer", help="answer a question for the owner")
+    p.add_argument("id")
+    p.add_argument("text", nargs="?", help="the owner's own words")
+    p.add_argument("--option", metavar="ID", help="the option chosen")
+    p.add_argument("--file", help='the answer as JSON, {"option": ..., "words": ...}; - for stdin')
+    p.add_argument("--from", dest="source", default=questions.COMMAND_LINE,
+                   choices=[questions.COMMAND_LINE, questions.OWNER_PAGE],
+                   help="owner-page: only for the page's host; refused inside a Claude session")
+    p.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
+    p.add_argument("--json", action="store_true", help="print the answered question, or why it was refused")
     p.set_defaults(fn=cmd_answer)
 
     p = sub.add_parser("quiet")
@@ -638,10 +766,11 @@ def parser() -> argparse.ArgumentParser:
     p = sub.add_parser("record", help="append a DECISIONS line; set Items rows' status (all or nothing)")
     p.add_argument("text", nargs="?", help="the ruling, one line")
     p.add_argument("--plan", help="short name, slug or unique slug prefix (needed when several plans are controlled)")
+    p.add_argument("--ask", action="append", default=[], metavar="ID", help="a question this ruling settles")
     p.add_argument("--item", action="append", default=[], help="an Items id; give --status after it")
     p.add_argument("--status", action="append", default=[], choices=list(plans.ITEM_STATUSES))
     p.add_argument("--dry-run", action="store_true")
-    p.set_defaults(fn=lambda c, a: procedures.record(c, a.plan, a.text, a.item, a.status, a.dry_run))
+    p.set_defaults(fn=lambda c, a: procedures.record(c, a.plan, a.text, a.item, a.status, a.dry_run, a.ask))
 
     p = sub.add_parser("report", help="a session's last \"Control session:\" text")
     p.add_argument("name")

@@ -12,7 +12,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from . import plans, records, report, state
+from . import plans, questions, records, report, state
 from .config import Config
 
 KIT = Path(__file__).resolve().parent.parent
@@ -211,20 +211,27 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
                    f"in {prev.get('cwd')}); the owner may close it")
     out.append("")
 
+    asks = [a for a in state.asks(cfg, state.sessions(cfg, now, screens=False)) if a["plan"] == short]
     answers = state.inbox(cfg, mark_seen=mark_seen, plan=short)
-    out.append(f"inbox: {len(answers)} answer(s) from the owner not yet picked up"
+    out.append(f"inbox: {len(answers)} answer(s) not yet picked up"
                + (" (now marked seen)" if answers and mark_seen else ""))
-    out += [f"  [{a['id']}] {a['session']}: {a['answer']}\n      asked: {a['ask']}" for a in answers]
-    asks = [a for a in state.open_asks(cfg, state.sessions(cfg, now, screens=False))
-            if a["plan"] == short and not a["answered"]]
-    out += [f"  open ask [{a['id']}] {a['session']}: {a['question'][:140]}" for a in asks]
+    out += [f"  [{a['id']}] {a['session']}: {a['answer']}\n      asked: {a['ask']}\n      from: {questions.origin(a)}"
+            for a in answers]
+    for a in (a for a in asks if a["state"] == questions.OPEN):
+        out.append(f"  open ask [{a['id']}] {a['session']}: "
+                   f"{a['question'] if a['form'] == questions.FULL else a['question'][:140]}")
+        out += [f"      {line}" for line in questions.short_lines(a)]
+    for a in (a for a in asks if a["state"] == questions.PICKED_UP and a["form"] != questions.LINE):
+        out += [f"  picked up, no ruling yet [{a['id']}] {a['session']}: {a['question']}",
+                f"      answer: {a['answer']['text']} (from {questions.origin(a['answer'])})",
+                f"      once you ruled: record --plan {short} --ask {a['id']} \"<ruling>\""]
     out.append("")
 
     if cfg.vault_path is not None:
-        questions = plans.open_questions(cfg.vault_path, p.repos, now)
-        out.append(f"open questions for the owner: {len(questions)} in the vault for "
+        in_vault = plans.open_questions(cfg.vault_path, p.repos, now)
+        out.append(f"open questions for the owner: {len(in_vault)} in the vault for "
                    f"{', '.join(p.repos) or '(the plan names no repos)'} (answered in one sitting)")
-        out += [f"  {_days(q['age_days']):>6}  {q['title'][:110]}  ({q['slug']})" for q in questions]
+        out += [f"  {_days(q['age_days']):>6}  {q['title'][:110]}  ({q['slug']})" for q in in_vault]
         out.append("")
 
     running = records.running_workers(cfg)

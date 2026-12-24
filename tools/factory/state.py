@@ -9,6 +9,8 @@ Everything here is a read or an atomic rewrite, so any step can be repeated safe
 
 from __future__ import annotations
 
+import contextlib
+import fcntl
 import hashlib
 import json
 import os
@@ -21,6 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import plans as _plans
+from . import questions
 from .config import Config
 
 # ---------------------------------------------------------------- files
@@ -119,7 +122,7 @@ def identify(cfg: Config, session_id: str | None) -> Identity | None:
     ident = None
     if name:
         role = env_role or (
-            "control" if name in cfg.control_sessions or name.startswith(CONTROL_PREFIX) else "worker"
+            "control" if is_control(cfg, name) else "worker"
         )
         ident = Identity(name, role)
 
@@ -191,17 +194,29 @@ def claude_pid(start: int | None = None) -> tuple[int | None, str | None]:
         if st is None:
             return None, None
         comm = st[0]
-        try:
-            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace")
-        except OSError:
-            cmdline = ""
-        if comm == "claude" or re.search(r"(^|/)claude(\s|$)", cmdline):
+        if comm.startswith("tmux"):
+            return None, None  # the server keeps the command line it was started with, often a session's
+        if comm == "claude" or re.search(r"(^|/)claude(\s|$)", _cmdline(pid)):
             return pid, st[20]  # field 22 of /proc/pid/stat: start time
         ppid = int(st[2])
         if ppid <= 1:
             return None, None
         pid = ppid
     return None, None
+
+
+def calling_session(cfg: Config) -> str | None:
+    """The Claude session this command runs in, from the processes above it: its name by heartbeat, environment or
+    tmux, or "unnamed session"; None when no Claude process is above."""
+    pid, started = claude_pid()
+    if pid is None:
+        return None
+    for p in cfg.beats_dir.glob("*.json"):
+        beat = read_json(p) or {}
+        if beat.get("pid") == pid and beat.get("pid_started") == started:
+            return p.stem
+    ident = identify(cfg, None)
+    return ident.name if ident else "unnamed session"
 
 
 def pid_alive(pid: int | None, started: str | None) -> bool | None:
@@ -674,7 +689,7 @@ def decisions(cfg: Config, limit: int = 50) -> list[dict]:
     for a in answers(cfg):
         out.append({
             "at": datetime.fromtimestamp(a["at"]).strftime("%Y-%m-%d %H:%M"),
-            "text": f"Owner answered {a['session']}: {a['answer']} (asked: {a['ask']})",
+            "text": f"{questions.answered_by(a)} {a['session']}: {a['answer']} (asked: {a['ask']})",
             "source": "answer", "plan": a.get("plan"),
         })
     out.sort(key=lambda d: d["at"], reverse=True)
@@ -684,61 +699,201 @@ def decisions(cfg: Config, limit: int = 50) -> list[dict]:
 # ---------------------------------------------------------------- asks and answers
 
 
+class AskError(Exception):
+    """A question that cannot be asked, answered or closed; `state` is the question's, None when there is none."""
+
+    def __init__(self, message: str, state: str | None = None):
+        super().__init__(message)
+        self.state = state
+
+
+@contextlib.contextmanager
+def asks_lock(cfg: Config):
+    """Held around every read-then-write of asks, answers and rulings, so an answer written meanwhile is not
+    overwritten. Not re-entrant."""
+    cfg.state_dir.mkdir(parents=True, exist_ok=True)
+    with open(cfg.state_dir / "asks.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def is_control(cfg: Config, session: str) -> bool:
+    return session in cfg.control_sessions or session.startswith(CONTROL_PREFIX)
+
+
 def ask_id(session: str, ask: str) -> str:
     return hashlib.sha1(f"{session}\n{ask}".encode()).hexdigest()[:12]
 
 
+def _records(folder: Path) -> list[dict]:
+    out = [read_json(p) for p in sorted(folder.glob("*.json"))] if folder.is_dir() else []
+    return [r for r in out if r]
+
+
 def answers(cfg: Config) -> list[dict]:
-    if not cfg.answers_dir.is_dir():
-        return []
-    out = [read_json(p) for p in sorted(cfg.answers_dir.glob("*.json"))]
-    return [a for a in out if a]
+    return _records(cfg.answers_dir)
 
 
 _NO_ASK = re.compile(r"^(none|no|n/a|-)\b", re.I)
 
 
-def open_asks(cfg: Config, sess: list[Session], now: float | None = None) -> list[dict]:
-    """Decisions needed: the `ask:` field of each current session, plus structured asks in asks_dir. Each
-    carries its plan: the session's, or the one a structured ask was raised with."""
-    now = time.time() if now is None else now
+def asks(cfg: Config, sess: list[Session], past: bool = False) -> list[dict]:
+    """Every question with its state, as `questions.view` gives it: the `ask:` field of each running session, then
+    the stored asks, oldest first. Each carries its plan: the session's, or the one it was raised with. With `past`,
+    also the answered status lines whose session has moved on, from their answers."""
     plan_of = {s.name: s.plan for s in sess}
-    answered = {a["id"] for a in answers(cfg)}
-    out = []
-    seen = {a["id"] for a in answers(cfg) if a.get("seen")}
+    answer_of = {a["id"]: a for a in answers(cfg)}
+    ruling_of = {r["id"]: r for r in _records(cfg.rulings_dir)}
+    stored = []
+    for p in cfg.asks_dir.glob("*.json") if cfg.asks_dir.is_dir() else []:
+        if a := read_json(p):
+            stored.append({**a, "id": a.get("id", p.stem), "plan": a.get("plan") or plan_of.get(a.get("session", ""))})
+    stored.sort(key=lambda a: (a.get("created") or 0, a["id"]))
+    known = {a["id"] for a in stored}
+    in_status = []
     for s in sess:
         # A finished session's ask is history: control ruled on it or the session moved on.
-        if not is_running(s):
-            continue
-        text = s.status.get("ask", "").strip()
-        if text and not _NO_ASK.match(text):
-            i = ask_id(s.name, text)
-            out.append({
-                "id": i, "session": s.name, "question": text, "options": [],
-                "recommendation": "", "impact": "", "answered": i in answered, "plan": s.plan,
-            })
-    if cfg.asks_dir.is_dir():
-        for p in sorted(cfg.asks_dir.glob("*.json")):
-            a = read_json(p)
-            if not a or a.get("closed") or a.get("id", p.stem) in seen:
-                continue
-            out.append({
-                "id": a.get("id", p.stem), "session": a.get("session", ""),
-                "question": a.get("question", ""), "options": a.get("options", []),
-                "recommendation": a.get("recommendation", ""), "impact": a.get("impact", ""),
-                "answered": a.get("id", p.stem) in answered,
-                "plan": a.get("plan") or plan_of.get(a.get("session", "")),
-            })
-    return out
+        text = s.status.get("ask", "").strip() if is_running(s) else ""
+        if text and not _NO_ASK.match(text) and ask_id(s.name, text) not in known:
+            in_status.append({"id": ask_id(s.name, text), "session": s.name, "question": text, "plan": s.plan})
+    known |= {a["id"] for a in in_status}
+    if past:
+        in_status += [{"id": a["id"], "session": a["session"], "question": a["ask"], "plan": a.get("plan")}
+                      for a in answer_of.values() if a["id"] not in known]
+    forms = [(a, questions.LINE) for a in in_status]
+    forms += [(a, questions.FULL if a.get("weight") else questions.SHORT) for a in stored]
+    return [questions.view(a, form, answer_of.get(a["id"]), ruling_of.get(a["id"])) for a, form in forms]
 
 
-def write_answer(cfg: Config, ask: dict, answer: str, now: float | None = None) -> dict:
-    """Record the owner's answer, stamped with the ask's plan (design D12: it holds after the session's record
-    is gone). Re-answering the same ask replaces the earlier answer."""
+def _answerable(v: dict) -> bool:
+    """A page may still answer it. A worker's status line stays until the worker rewrites it, read or not."""
+    return v["state"] in (questions.OPEN, questions.ANSWERED) or (
+        v["form"] == questions.LINE and v["state"] == questions.PICKED_UP)
+
+
+def open_asks(cfg: Config, sess: list[Session]) -> list[dict]:
+    """Decisions needed: the questions the owner can still answer."""
+    return [v for v in asks(cfg, sess) if _answerable(v)]
+
+
+def find_ask(cfg: Config, sess: list[Session], wanted: str, plan: str | None = None) -> dict:
+    """The question `wanted` names: its id, or a prefix that only one question has (of several, the only one still
+    open). With `plan`, among that plan's."""
+    found = [v for v in asks(cfg, sess, past=True)
+             if wanted and v["id"].startswith(wanted) and (plan is None or v["plan"] == plan)]
+    for narrower in ([v for v in found if v["id"] == wanted], [v for v in found if _answerable(v)]):
+        if len(found) > 1 and len(narrower) == 1:
+            found = narrower
+    if len(found) != 1:
+        raise AskError(f"no single question matches {wanted!r}" + (f" in plan {plan}" if plan else ""))
+    return found[0]
+
+
+def _why_closed(v: dict) -> str:
+    at = lambda t: f" {datetime.fromtimestamp(t):%Y-%m-%d %H:%M}" if t else ""
+    if v["state"] == questions.RULED:
+        return f"a ruling was recorded{at(v['ruling']['at'])}: {v['ruling']['text']}"
+    if v["state"] == questions.PICKED_UP:
+        return f"control picked up the answer{at(v['answer']['picked_up_at'])}: {v['answer']['text']}"
+    if v["state"] == questions.REPLACED:
+        return f"it was replaced{at(v['closed']['at'])} by {v['closed']['replaced_by']}"
+    return f"it was withdrawn{at(v['closed']['at'])}: {v['closed']['reason'] or '-'}"
+
+
+def refuse_unread(v: dict) -> None:
+    """No question is closed over an answer control has not read."""
+    if v["state"] == questions.ANSWERED:
+        raise AskError(f"question {v['id']} has an answer nobody has read yet: `factory inbox"
+                       f"{' --plan ' + v['plan'] if v['plan'] else ''} --mark-seen`, then again", v["state"])
+
+
+def register_ask(cfg: Config, sess: list[Session], content: dict, session: str, plan: str | None,
+                 replace: str | None = None, now: float | None = None) -> str:
+    """Store a question and return its id. A stored question's content never changes (design D2): the same content
+    again is the same question, other content under the same open question replaces it, and so does `replace`."""
     now = time.time() if now is None else now
+    content = {**content, "session": session, "plan": plan}
+    with asks_lock(cfg):
+        by_id = {v["id"]: v for v in asks(cfg, sess, past=True)}
+        live, new, n = None, None, 1
+        while new is None:  # the same words asked again after they were settled are a new question
+            i = ask_id(session, content["question"] + (f"\n#{n}" if n > 1 else ""))
+            v = by_id.get(i)
+            if v is None or (v["form"] == questions.LINE and v["state"] == questions.OPEN):
+                new = i
+            elif v["state"] in (questions.OPEN, questions.ANSWERED):
+                live = v
+            n += 1
+        if live:
+            stored = read_json(cfg.asks_dir / f"{live['id']}.json") or {}
+            if {k: x for k, x in stored.items() if k not in ("id", "created", "replaces")} == content:
+                return live["id"]
+        old = find_ask(cfg, sess, replace, plan) if replace else live
+        if old:
+            if live and live["id"] != old["id"]:
+                raise AskError(f"the same question is open as {live['id']}; withdraw it first", live["state"])
+            _closable(old)
+        write_json(cfg.asks_dir / f"{new}.json", {"id": new, **content, "created": now,
+                                                  **({"replaces": old["id"]} if old else {})})
+        if old:
+            _close(cfg, old, {"at": now, "how": questions.REPLACED, "replaced_by": new})
+    return new
+
+
+def _closable(v: dict) -> None:
+    if v["form"] == questions.LINE:
+        raise AskError(f"question {v['id']} is the `ask:` line of {v['session']}'s status file; the session rewrites it",
+                       v["state"])
+    refuse_unread(v)
+    if v["state"] not in (questions.OPEN, questions.PICKED_UP):
+        raise AskError(f"question {v['id']} is closed: {_why_closed(v)}", v["state"])
+
+
+def _close(cfg: Config, v: dict, closed: dict) -> None:
+    path = cfg.asks_dir / f"{v['id']}.json"
+    write_json(path, {**(read_json(path) or {}), "closed": closed})
+
+
+def withdraw_ask(cfg: Config, sess: list[Session], wanted: str, plan: str | None, reason: str,
+                 now: float | None = None) -> str:
+    now = time.time() if now is None else now
+    with asks_lock(cfg):
+        v = find_ask(cfg, sess, wanted, plan)
+        _closable(v)
+        _close(cfg, v, {"at": now, "how": questions.WITHDRAWN, "reason": reason})
+    return v["id"]
+
+
+def answer_ask(cfg: Config, sess: list[Session], wanted: str, plan: str | None = None, words: str = "",
+               option: str | None = None, source: str | None = None, by: str | None = None) -> dict:
+    """Answer the question `wanted` names and return the answer; AskError, with the question's state, when it
+    cannot be answered."""
+    words = words.strip()
+    with asks_lock(cfg):
+        v = find_ask(cfg, sess, wanted, plan)
+        if not _answerable(v):
+            raise AskError(f"question {v['id']} takes no answer any more: {_why_closed(v)}", v["state"])
+        if option is None and not words:
+            raise AskError("an answer needs an option, words, or both", v["state"])
+        if option is not None and option not in questions.choices(v):
+            raise AskError(f"question {v['id']} has no option {option!r}"
+                           f" (it has: {', '.join(questions.choices(v)) or 'none'})", v["state"])
+        if by and v["state"] == questions.ANSWERED and v["answer"]["from"] in questions.PAGES:
+            raise AskError(f"the owner answered question {v['id']} on {questions.origin(v['answer'])} and nobody has read"
+                           f" it yet: {v['answer']['text']}", v["state"])
+        return write_answer(cfg, v, words, option=option, source=source, by=by)
+
+
+def write_answer(cfg: Config, ask: dict, words: str, now: float | None = None, option: str | None = None,
+                 source: str | None = None, by: str | None = None) -> dict:
+    """Record an answer, stamped with the ask's plan (design D12: it holds after the session's record is gone) and
+    with where it came from. Re-answering the same ask replaces the earlier answer."""
+    now = time.time() if now is None else now
+    words = words.strip()
     rec = {
         "id": ask["id"], "session": ask["session"], "ask": ask["question"],
-        "answer": answer.strip(), "at": now, "seen": False, "plan": ask.get("plan"),
+        "answer": questions.answer_text(ask, option, words), "option": option, "words": words or None,
+        "from": source, "by": by, "at": now, "seen": False, "plan": ask.get("plan"),
     }
     write_json(cfg.answers_dir / f"{ask['id']}.json", rec)
     return rec
@@ -747,14 +902,11 @@ def write_answer(cfg: Config, ask: dict, answer: str, now: float | None = None) 
 def inbox(cfg: Config, mark_seen: bool = False, plan: str | None = None) -> list[dict]:
     """Answers control has not picked up yet; with `plan`, only that plan's (an answer without a plan shows
     only in an unfiltered inbox)."""
-    out = []
-    for p in sorted(cfg.answers_dir.glob("*.json")) if cfg.answers_dir.is_dir() else []:
-        a = read_json(p)
-        if a and not a.get("seen") and (plan is None or a.get("plan") == plan):
-            out.append(a)
-            if mark_seen:
-                a["seen"] = True
-                write_json(p, a)
+    with asks_lock(cfg) if mark_seen else contextlib.nullcontext():
+        out = [a for a in answers(cfg) if not a.get("seen") and (plan is None or a.get("plan") == plan)]
+        for a in out if mark_seen else []:
+            a.update(seen=True, seen_at=time.time())
+            write_json(cfg.answers_dir / f"{a['id']}.json", a)
     return out
 
 

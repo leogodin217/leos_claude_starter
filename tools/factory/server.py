@@ -2,7 +2,8 @@
 
 GET  /            the page (ui.html)
 GET  /api/state   the snapshot as JSON
-POST /api/answer  {"id": ..., "answer": ...} -> writes the answer to disk for control's inbox
+POST /api/answer  {"id": ..., "option": ..., "answer": ...} (an option, words, or both) -> writes the answer to disk
+                  for control's inbox, as given on the status page
 
 It holds no state of its own; every request reads the files again (the plans too: `Config.fresh`).
 """
@@ -13,7 +14,7 @@ import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import config, state
+from . import config, questions, state
 
 PAGE = Path(__file__).with_name("ui.html")
 
@@ -55,17 +56,18 @@ def make_handler(cfg: config.Config):
             try:
                 n = int(self.headers.get("Content-Length", "0"))
                 body = json.loads(self.rfile.read(min(n, 65536)) or b"{}")
-                ask_id, text = str(body["id"]), str(body["answer"]).strip()
-            except (ValueError, KeyError):
-                return self._json(400, {"error": "need id and answer"})
-            if not text:
+                ask_id, words, option = str(body["id"]), str(body.get("answer") or ""), body.get("option")
+            except (ValueError, KeyError, AttributeError, TypeError):
+                return self._json(400, {"error": "need id, and an option or an answer"})
+            if not words.strip() and option is None:
                 return self._json(400, {"error": "empty answer"})
             view = cfg.fresh()
-            asks = state.open_asks(view, state.sessions(view, screens=False))
-            match = [a for a in asks if a["id"] == ask_id]
-            if not match:
-                return self._json(404, {"error": "no open ask with that id"})
-            self._json(200, state.write_answer(view, match[0], text))
+            try:
+                rec = state.answer_ask(view, state.sessions(view, screens=False), ask_id, words=words,
+                                       option=None if option is None else str(option), source=questions.STATUS_PAGE)
+            except state.AskError as exc:
+                return self._json(409 if exc.state else 404, {"error": str(exc), "state": exc.state})
+            self._json(200, rec)
 
     return Handler
 

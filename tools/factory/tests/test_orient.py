@@ -63,7 +63,7 @@ class OrientTests(Kit):
         state.write_answer(self.cfg, {"id": "a1", "session": "tst-a", "question": "Q?", "plan": "fin"}, "yes")
         state.write_answer(self.cfg, {"id": "o1", "session": "tst-o", "question": "Q?", "plan": "oth"}, "no")
         out = self.orient()[1]
-        self.assertIn("inbox: 1 answer(s) from the owner not yet picked up\n  [a1] tst-a: yes", out)
+        self.assertIn("inbox: 1 answer(s) not yet picked up\n  [a1] tst-a: yes", out)
         self.assertEqual(len(state.inbox(self.cfg, plan="fin")), 1, "not marked without --mark-seen")
         out = self.orient("--mark-seen")[1]
         self.assertIn("(now marked seen)", out)

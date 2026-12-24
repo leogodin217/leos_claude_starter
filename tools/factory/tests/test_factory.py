@@ -336,7 +336,7 @@ class AskTests(Tmp):
             cli.main(args); cli.main(args)
         asks = state.open_asks(self.cfg, [])
         self.assertEqual(len(asks), 1)
-        self.assertEqual(asks[0]["options"], ["a", "b"])
+        self.assertEqual([o["label"] for o in asks[0]["options"]], ["a", "b"])
 
     def test_decisions_newest_first_from_several_files(self):
         (self.root / "DECISIONS.md").write_text(

@@ -43,7 +43,7 @@ class WakeTests(Kit):
         state.write_answer(self.cfg, {"id": "a1", "session": "tst-a", "question": "Q?", "plan": "fin"}, "yes, go")
         code, out = self.wake()
         self.assertEqual(code, 0, out)
-        for words in ("plan fin: A plan", "items: 3", "inbox: 1 answer(s) from the owner not yet picked up "
+        for words in ("plan fin: A plan", "items: 3", "inbox: 1 answer(s) not yet picked up "
                       "(now marked seen)\n  [a1] tst-a: yes, go", "sessions of fin: 1",
                       "no wake recorded for fin yet: every session is shown (1)"):
             self.assertIn(words, out)

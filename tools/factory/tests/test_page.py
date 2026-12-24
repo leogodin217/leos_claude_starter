@@ -43,13 +43,15 @@ const snap = JSON.parse(fs.readFileSync(snapPath, "utf8"));
 const els = {};
 const el = id => els[id] || (els[id] = {id, innerHTML: "", textContent: "", hidden: false, className: "",
   value: "", style: {}, addEventListener() {}, contains: () => false});
-globalThis.document = {getElementById: el, querySelector: () => null, addEventListener() {}, activeElement: null,
-                       title: ""};
-globalThis.fetch = async () => ({ok: true, json: async () => snap});
+const listeners = {click: [], input: []}, posted = [];
+globalThis.document = {getElementById: el, querySelector: () => null, activeElement: null, title: "",
+                       addEventListener(kind, fn) { listeners[kind].push(fn); }};
+globalThis.fetch = async (url, init) => { if (init) posted.push(JSON.parse(init.body)); return {ok: true, json: async () => snap}; };
 globalThis.setInterval = () => 0;
 new Function(fs.readFileSync(script, "utf8"))();
-setTimeout(() => {
+setTimeout(async () => {
   const out = {};
+  /*AFTER*/
   for (const [id, e] of Object.entries(els)) out[id] = {html: e.innerHTML, text: e.textContent, hidden: e.hidden,
                                                         cls: e.className};
   out.title = document.title;
@@ -199,7 +201,9 @@ class PageTests(VaultKit):
         self.assertTrue(by["fin"]["asks"][0]["answered"] and by["oth"]["asks"][0]["answered"],
                         "the page shows each answered, waiting for control")
 
-    def test_the_page_renders_every_section_from_the_served_snapshot(self):
+    def render(self, after: str = "") -> dict:
+        """The page's elements after its script ran on the served snapshot, then `after` (JavaScript that may use
+        `listeners`, `posted` and `out`)."""
         node = shutil.which("node") or shutil.which("nodejs")
         if node is None:
             self.skipTest("no node to run the page's script")
@@ -207,12 +211,15 @@ class PageTests(VaultKit):
         script = self.root / "page.js"
         script.write_text(page.split("<script>", 1)[1].split("</script>", 1)[0])
         harness, snap_path, out_path = self.root / "harness.js", self.root / "snap.json", self.root / "out.json"
-        harness.write_text(HARNESS)
+        harness.write_text(HARNESS.replace("/*AFTER*/", after))
         snap_path.write_text(json.dumps(self.get("/api/state")))
         r = subprocess.run([node, str(harness), str(script), str(snap_path), str(out_path)],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        el = json.loads(out_path.read_text())
+        return json.loads(out_path.read_text())
+
+    def test_the_page_renders_every_section_from_the_served_snapshot(self):
+        el = self.render()
         html = lambda i: el[i]["html"]
         for p in ("fin", "oth"):
             self.assertIn(f'id="plan-{p}-box"', html("controlled"), f"plan {p} gets a section")
@@ -253,6 +260,68 @@ class PageTests(VaultKit):
         self.assertIn("make test", html("timings"))
         self.assertEqual(el["machine"]["text"], "full use")
         self.assertTrue(el["night-sec"]["hidden"], "no [nightly] section: the card stays hidden")
+
+    FULL = {"weight": "large", "question": "Paint the shed?", "why_now": "Frost is due.",
+            "options": [{"id": "paint", "label": "Paint it", "result": "Two days of work."},
+                        {"id": "wait", "label": "Wait", "result": "A wet winter."}],
+            "recommended": "paint", "because": "Bare wood rots.", "recommended_by": "the neighbour",
+            "evidence": ["Two boards went last year."], "waiting_costs": "Too late after the frost.",
+            "discuss": "control-fin", "sources": ["file:~/shed.md"]}
+    SMALL = {"weight": "small", "question": "Bin the brushes?", "recommended": "yes", "say": "Yes, today.",
+             "because": "Nobody uses them.", "sources": ["file:~/shed.md"]}
+
+    def ask(self, q: dict) -> str:
+        path = self.root / "q.json"
+        path.write_text(json.dumps(q))
+        code, out = self.factory("ask", "--plan", "fin", "--session", "control-fin", "--file", str(path))
+        self.assertEqual(code, 0, out)
+        return out.strip()
+
+    def test_a_full_question_shows_its_reasons_and_a_button_per_option(self):
+        i = self.ask(self.FULL)
+        self.ask(self.SMALL)
+        html = self.render()["plan-fin-asks"]["html"]
+        for words in ("Paint the shed?", "Why now: Frost is due.", "Paint it (recommended)<small>Two days of work.</small>",
+                      'data-opt="wait"', "Why (recommended by the neighbour): Bare wood rots.",
+                      "Evidence: Two boards went last year.", "If you wait: Too late after the frost.",
+                      "Discuss with: control-fin", 'data-opt="yes"', "Yes, today. (recommended)"):
+            self.assertIn(words, html)
+        self.assertIn('data-opt="1"', html, "the short form's options are buttons too")
+        self.assertEqual(self.post({"id": i, "option": "paint", "answer": "in green"}), 200)
+        html = self.render()["plan-fin-asks"]["html"]
+        self.assertIn("Answer: Paint it. in green", html)
+        self.assertIn("(the status page)", html)
+
+    def test_a_posted_option_is_stamped_as_the_status_pages(self):
+        i = self.ask(self.FULL)
+        self.assertEqual(self.post({"id": i, "option": "burn"}), 409, "no such option")
+        self.assertEqual(self.post({"id": i, "answer": " "}), 400)
+        self.assertEqual(self.post({"id": "nope", "answer": "x"}), 404)
+        self.assertEqual(self.post({"id": i, "option": "wait"}), 200)
+        a = next(a for a in state.inbox(self.cfg, plan="fin") if a["id"] == i)
+        self.assertEqual((a["option"], a["answer"], a["from"], a["by"]), ("wait", "Wait", "status-page", None))
+        state.inbox(self.cfg, mark_seen=True)
+        self.assertEqual(self.post({"id": i, "option": "paint"}), 409, "control has read the first answer")
+
+    def test_a_pressed_option_and_the_words_are_sent_together(self):
+        el = self.render("""
+          const ta = {value: "in green", blur() {}}, msg = {}, dataset = {id: "x"};
+          const button = {dataset: {opt: "paint"}, set: {}, setAttribute(k, v) { this.set[k] = v; }};
+          const card = {dataset, querySelector: q => q === "textarea" ? ta : q === ".msg" ? msg : button,
+                        querySelectorAll: () => [button]};
+          button.closest = q => q === ".ask" ? card : q === "[data-opt]" ? button : null;
+          const send = {dataset: {send: ""}, closest: q => q === ".ask" ? card : null};
+          const click = async target => { for (const fn of listeners.click) await fn({target}); };
+          await click(button); out.pressed = button.set["aria-pressed"];
+          await click(send);
+          ta.value = ""; await click(send); out.empty = msg.textContent;
+          await click(button); await click(button); await click(send); out.takenBack = posted.length;
+          out.posted = posted;
+        """)
+        self.assertEqual(el["pressed"], "true")
+        self.assertEqual(el["posted"], [{"id": "x", "option": "paint", "answer": "in green"}])
+        self.assertEqual(el["empty"], "Choose or write an answer first.")
+        self.assertEqual(el["takenBack"], 1, "pressed twice is not chosen")
 
 
 if __name__ == "__main__":
