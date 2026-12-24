@@ -76,6 +76,8 @@ class InstalledTests(Kit):
                 hooks["Stop"][0] = json.loads(text)
             return change
         self.assertEqual(self.found(at("/old/kit")), ["hook factory_heartbeat.py runs from another copy of the kit on Stop: /old/kit"])
+        self.assertEqual(self.found(at("${NOT_SET}/{x}")), ["hook factory_heartbeat.py runs from another copy of the kit on Stop: "
+                                                            "${NOT_SET}/{x}"])
         self.assertEqual(self.found(at(installed.KIT.parent)), [])
 
     def test_hooks_switched_off_and_settings_that_cannot_be_read(self):

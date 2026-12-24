@@ -46,30 +46,31 @@ def problems(settings_file: Path | None = None) -> list[str]:
     except (OSError, ValueError, AttributeError, TypeError) as exc:
         return [f"no hook of the kit runs: cannot read {path} ({type(exc).__name__}: {exc})"]
     want = _hooks(block())
-    faults: dict[tuple[str, str], list[str]] = {}
+    faults: dict[tuple[str, tuple[str, str]], list[str]] = {}
     for key in [*want, *(k for k in have if k not in want)]:
         event, script = key
         for fault in _faults(want.get(key), have.get(key, [])):
             faults.setdefault((script, fault), []).append(event)
-    out = [f"hook {script} {fault.format(on=', '.join(events))} ({path}; the block: docs/factory.md, Installing the hooks)"
-           for (script, fault), events in faults.items()]
+    out = [f"hook {script} {what} on {', '.join(events)}{more} ({path}; the block: docs/factory.md, Installing the hooks)"
+           for (script, (what, more)), events in faults.items()]
     return (["every hook is switched off: disableAllHooks"] if settings.get("disableAllHooks") else []) + out
 
 
-def _faults(want: list[dict] | None, have: list[dict]) -> list[str]:
+def _faults(want: list[dict] | None, have: list[dict]) -> list[tuple[str, str]]:
+    """Each fault as the words before and after the events it is on."""
     if want is None:
-        return ["is on {on}, where the kit has no use for it"]
+        return [("is", ", where the kit has no use for it")]
     if not have:
-        return ["is missing on {on}"]
+        return [("is missing", "")]
     if len(have) > len(want):
-        return ["is there more than once on {on}"]
+        return [("is there more than once", "")]
     (w,), (h,) = want, have
-    out = [f"differs on {{on}}: {k} is {_shown(h.get(k))}, not {_shown(w.get(k))}"
+    out = [("differs", f": {k} is {_shown(h.get(k))}, not {_shown(w.get(k))}")
            for k in sorted({*w, *h} - {"kit"}) if h.get(k) != w.get(k)]
     if h["kit"].resolve() not in (w["kit"].resolve(), KIT.parent):
-        out.append(f"runs from another copy of the kit on {{on}}: {h['kit']}")
+        out.append(("runs from another copy of the kit", f": {h['kit']}"))
     return out
 
 
 def _shown(x) -> str:
-    return "not set" if x is None else json.dumps(x).replace("{", "{{").replace("}", "}}")
+    return "not set" if x is None else json.dumps(x)

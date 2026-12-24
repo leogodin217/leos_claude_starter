@@ -17,6 +17,7 @@ FAILED, INTERRUPTED = "failed", "interrupted"
 
 LOGIN = "authentication_failed"
 LIMIT = "rate_limit"
+REFUSED = "invalid_request"
 
 FAILURES = {
     LOGIN: ("Claude Code is not logged in there", "type /login in its terminal, then tell it to go on"),
@@ -27,7 +28,7 @@ FAILURES = {
     "model_not_found": ("the model it works with is not available", "choose another with /model in its terminal, then tell "
                                                                     "it to go on"),
     "cloud_credential_error": ("the cloud account it works through refused it", "renew that login, then tell it to go on"),
-    "invalid_request": ("Claude refused its request", "look at its terminal"),
+    REFUSED: ("Claude refused its request", "look at its terminal"),
     "max_output_tokens": ("its answer grew too long and was cut off", "tell it to go on, in smaller steps"),
     "server_error": ("Claude's service could not be reached or did not answer, after several tries", "tell it to go on"),
 }
@@ -74,7 +75,7 @@ def view(beat: dict | None, now: float) -> dict | None:
         what, then, goes_on, resets, again = _limit(cut, beat.get("transcript"), now)
     else:
         what, then = (CROWDED if cut["kind"] == LIMIT else TOO_LONG if "too long" in cut["said"].lower()
-                      and cut["kind"] == "invalid_request" else FAILURES.get(cut["kind"], OTHER))
+                      and cut["kind"] == REFUSED else FAILURES.get(cut["kind"], OTHER))
         again = (what, then) in MAY_WORK_AGAIN
     return {"how": cut["how"], "what": what, "next": then, "goes_on": goes_on, "resets": resets, "at": cut["at"],
             "again": again}
@@ -115,7 +116,10 @@ def _of_transcript(path: str | None, failed_at: float) -> tuple[float | None, bo
         if at is None or at < failed_at - 10 or x.get("isSidechain"):
             continue
         if x.get("isApiErrorMessage"):
-            resets = (x.get("quotaLimits") or {}).get("resetsAt") or resets
+            limits = x.get("quotaLimits")
+            at_reset = limits.get("resetsAt") if isinstance(limits, dict) else None
+            if isinstance(at_reset, (int, float)) and at_reset < failed_at + 366 * 86400:  # seconds, as far as we know
+                resets = at_reset
         elif said := _own_words(x):
             waits = "continue automatically" in said
     return resets, waits
@@ -124,7 +128,8 @@ def _of_transcript(path: str | None, failed_at: float) -> tuple[float | None, bo
 def _own_words(entry: dict) -> str | None:
     """Claude Code's line on going on at the reset: a notice ("Usage limit reached · set to continue automatically at
     2:17am", "Automatic continue cancelled · …") or its answer to /rate-limit-options."""
-    text = entry.get("content") if entry.get("type") == "system" else (entry.get("message") or {}).get("content")
+    message = entry.get("message")
+    text = entry.get("content") if entry.get("type") == "system" else message.get("content") if isinstance(message, dict) else None
     if not isinstance(text, str):
         return None
     m = re.match(r"(?:<local-command-stdout>)?((?:Usage limit reached|Claude Code will continue|Automatic continue).*)", text)

@@ -508,12 +508,14 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
             or name == "SessionEnd" and beat.get("state", "ended") != "ended"):
         return beat
     prompt = event.get("prompt_id")
-    if name in ("StopFailure", "Interrupt") and not new_session and beat.get("turn_started") and prompt \
-            and beat.get("prompt_id") not in (None, prompt):
-        return beat  # told late: the next turn is under way already
+    if name in ("StopFailure", "Interrupt") and (event.get("agent_id") or not new_session and beat.get("turn_started")
+                                                 and prompt and beat.get("prompt_id") not in (None, prompt)):
+        return beat  # of a helper; or told late, and the next turn is under way already
     cut = None if new_session else beat.get("cut_short")
     if cut and (event.get("agent_id") or name in OF_TOOLS and prompt and prompt == cut["prompt"]):
         # a helper of the session goes on, or a command that ran beside: the turn stays cut short
+        if name in OF_TOOLS and beat.get("state") == "needs-input":
+            beat["state"] = "idle"  # what the helper asked was answered
         beat["at"] = now
         write_json(path, beat)
         return beat
@@ -543,10 +545,11 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
         if not beat.get("turn_started") or not prompt or beat.get("prompt_id") != prompt:
             beat.update(turn_started=now, prompt_id=prompt)
     elif name in OF_TOOLS and beat.get("turn_started", now) is None:
-        beat["turn_started"] = now  # it works again and no prompt was told: a hook kept it from ending its turn
+        beat.update(turn_started=now, prompt_id=prompt)  # it works again and no prompt was told: a hook refused its end
     if name in (*TURN_ENDS, *OF_TOOLS, "UserPromptSubmit") or name == "SessionStart" and not compacted or new_session:
         beat["cut_short"] = turns.cut_short(event, now)
-    elif cut and cut["kind"] == turns.LOGIN and event.get("notification_type") == "auth_success":
+    elif cut and (cut["kind"] == turns.LOGIN and event.get("notification_type") == "auth_success"
+                  or cut["kind"] == turns.REFUSED and compacted):  # what it lacked was done
         beat["cut_short"] = None
 
     beat.update(
@@ -802,7 +805,7 @@ def _liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: f
         return "needs input", beat.get("message") or ""
     stopped = turns.view(beat, now)
     if stopped and stopped["how"] == turns.FAILED:
-        said = beat["cut_short"]["said"] if stopped["what"] in (turns.OTHER[0], turns.FAILURES["invalid_request"][0]) else ""
+        said = beat["cut_short"]["said"] if stopped["what"] in (turns.OTHER[0], turns.FAILURES[turns.REFUSED][0]) else ""
         return "paused" if stopped["goes_on"] else "blocked", turns.in_words(stopped) + (f" ({said})" if said else "")
     also = f"; {turns.in_words(stopped)}" if stopped else ""
     if state == "in-tool":

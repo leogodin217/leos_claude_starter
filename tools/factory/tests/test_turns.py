@@ -107,6 +107,20 @@ class FailedTurnTests(Turns):
         beat = self.told("Notification", notification_type="auth_success", message="Login successful")
         self.assertEqual(self.live(beat)[0], "blocked", "that was not what it lacked")
 
+    def test_a_conversation_made_shorter_ends_the_alarm_that_it_is_too_long(self):
+        self.failed("invalid_request", "Prompt is too long")
+        self.assertEqual(self.live(self.told("SessionStart", source="compact"))[0], "idle")
+
+    def test_what_a_helper_asked_ends_with_its_answer_and_the_failure_stays(self):
+        self.failed("server_error")
+        self.assertEqual(self.live(self.told("Notification", notification_type="permission_prompt"))[0], "needs input")
+        self.assertEqual(self.live(self.told("PostToolUse", agent_id="a1", tool_name="Bash"))[0], "blocked")
+
+    def test_a_helpers_failure_is_not_the_sessions(self):
+        self.told("UserPromptSubmit")
+        beat = self.told("StopFailure", agent_id="a1", error="server_error")
+        self.assertEqual((beat["state"], beat["cut_short"]), ("working", None))
+
     def test_a_helper_that_goes_on_or_a_late_command_does_not_hide_it(self):
         for how in ("StopFailure", "Interrupt"):
             for name, more in (("PreToolUse", {"agent_id": "a1", "prompt_id": "p0", "tool_name": "Bash"}),
@@ -127,6 +141,11 @@ class FailedTurnTests(Turns):
                 self.assertEqual(self.told(how, prompt_id="p2", error="server_error", source="user")["state"], "idle")
                 self.assertIsNotNone(self.told(how, prompt_id="p3", error="server_error", source="user")["cut_short"],
                                      "a turn whose start was never told")
+                self.told("UserPromptSubmit", prompt_id="p4")
+                self.told("Stop", prompt_id="p4")
+                self.told("PreToolUse", prompt_id="p5", tool_name="Bash")
+                self.assertIsNotNone(self.told(how, prompt_id="p5", error="server_error", source="user")["cut_short"],
+                                     "nor told, and seen at its first command")
 
     def test_a_failed_command_is_daily_work(self):
         self.told("UserPromptSubmit")
@@ -195,6 +214,14 @@ class LimitTests(Turns):
         self.writes(SESSION_LIMIT, resets=self.RESETS)
         v = turns.view(self.failed("rate_limit", SESSION_LIMIT), T0)
         self.assertEqual((v["goes_on"], v["resets"]), (False, self.RESETS))
+
+    def test_a_transcript_of_another_form_is_no_reason_to_fail(self):
+        for limits in ("x", None, {"resetsAt": "soon"}, {"resetsAt": self.RESETS * 1000}):
+            with self.subTest(limits):
+                self.transcript.unlink(missing_ok=True)
+                self.writes({"type": "assistant", "isApiErrorMessage": True, "quotaLimits": limits},
+                            {"type": "user", "message": "text"}, SET)
+                self.assertIn("shows only in its terminal", self.live(self.failed("rate_limit", SESSION_LIMIT))[1])
 
     def test_a_long_transcript_is_read_from_its_end(self):
         self.writes({"type": "user", "message": {"content": "x" * turns.TAIL}})
