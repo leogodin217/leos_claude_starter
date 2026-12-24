@@ -112,6 +112,9 @@ def _option_problems(q: dict) -> list[str]:
             ids.append(o["id"])
     if _is_text(q.get("recommended")) and q["recommended"] not in ids:
         bad.append(f"recommended: {q['recommended']!r} is none of the options ({', '.join(ids)})")
+    best = next((o.get("label") for o in options if o.get("id") == q.get("recommended")), None)
+    if q.get("weight") == "small" and _is_text(best) and _is_text(q.get("say")) and q["say"] != best:
+        bad.append(f"say: accepting it stores the recommended option's label, {best!r}: give both the same words")
     if _is_text(q.get("letter")):
         named = _CHOICE.findall(q["letter"])
         bad += [f"letter: does not offer option {i}" for i in ids if i not in named]

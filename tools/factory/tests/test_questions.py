@@ -99,6 +99,10 @@ class FormatTests(unittest.TestCase):
             with self.subTest(words=words):
                 self.assertTrue(any(words in b for b in questions.problems(changed(LARGE, **fields))),
                                 questions.problems(changed(LARGE, **fields)))
+        both = [{"id": "yes", "label": "Burn them", "result": "x"}, {"id": "no", "label": "No", "result": "y"}]
+        self.assertEqual(questions.problems(changed(SMALL, options=both)),
+                         ["say: accepting it stores the recommended option's label, 'Burn them': give both the same words"])
+        self.assertEqual(questions.problems(changed(SMALL, options=both, say="Burn them")), [])
         self.assertIn("recommended: without options", questions.problems(changed(SMALL, recommended="Yes, do"))[0])
         self.assertEqual(questions.problems([LARGE]), ["the question must be a JSON object"])
 
@@ -460,6 +464,12 @@ class RefusalTests(Asked):
             problems, was = self.refusal("answer", i, *argv)
             self.assertTrue(problems[0].startswith("words: ") and half in problems[0], problems)
             self.assertEqual(was, "open")
+        problems, was = self.refusal("asks", "withdraw", i, "--reason", "moot \udcff")
+        self.assertEqual((problems[0].startswith("reason: ") and half in problems[0], was), (True, "open"), problems)
+        code, out = self.factory("record", "--plan", "fin", "--ask", i, "Drop \udcff", "--item", "A1", "--status", "done")
+        self.assertEqual(code, 1)
+        self.assertIn("ruling: holds half a character", out)
+        self.assertIn("| A1 | composite | - | doing |", self.note.read_text())
         self.assertEqual(self.listed("--all"), {i: "open"})
         self.assertEqual(self.factory("answer", i, "--file", self.file({"words": "Yes \ud83d\ude00"}))[0], 0, "a whole one")
         r = subprocess.run([sys.executable, "-m", "factory", "inbox"], cwd=TOOLS, env=self.env(PYTHONUTF8="1"),

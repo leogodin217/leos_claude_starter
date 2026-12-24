@@ -128,6 +128,7 @@ class AddTests(Entries):
         code, out = self.entry("set", ident, "--file", "-", given={"cost": "Two \udc00."})
         self.assertEqual(code, 1)
         self.assertIn("cost: holds half a character", out["problems"][0])
+        self.assertIn("reason: holds half", self.entry("withdraw", ident, "twice \udcff")[1]["problems"][0])
 
     def test_ordinary_words_with_a_digit_pass(self):
         self.add({**DONE, "detail": "B2B orders of Q4, from S3, as V2."})

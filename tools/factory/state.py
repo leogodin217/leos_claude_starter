@@ -877,6 +877,8 @@ def withdraw_ask(cfg: Config, sess: list[Session], wanted: str, plan: str | None
     now = time.time() if now is None else now
     with asks_lock(cfg):
         v = find_ask(cfg, sess, wanted, plan)
+        if half := plain.halves({"reason": reason}):
+            raise AskError(half[0], v["state"])
         _closable(v)
         _close(cfg, v, {"at": now, "how": questions.WITHDRAWN, "reason": reason})
     return v["id"]

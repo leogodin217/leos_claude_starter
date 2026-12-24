@@ -23,7 +23,7 @@ question into a brief and adds only the decision's own `id` and `ask` (the quest
 | `options` | yes, 2 or more | may | each `id` (lower-case letters, digits, dashes), `label`, `result` |
 | `recommended` | yes | yes | an option's id; for a small one without options, the id its accepted answer gets (`"yes"`) |
 | `because` | yes | yes | why that one |
-| `say` | may | yes | the recommended answer as a sentence |
+| `say` | may | yes | the recommended answer as a sentence; for a small one with options, the label of the recommended one, because that is what accepting it stores |
 | `evidence` | yes | may | a list of facts |
 | `waiting_costs` | yes | may | what waiting costs |
 | `discuss` | yes | may | the session to talk it over with |
@@ -115,7 +115,7 @@ fault of a question on its own; for the rest it holds one text. A plan that `--p
 refused this way too. Exit 2, a wrong command line, stays plain text on stderr.
 
 A question or an answer with half a character in it (a lone surrogate, which JSON allows) is refused: `inbox` could not
-print it. The flags and the status page's box are held to it too.
+print it. The flags, the status page's box, the reason of a withdrawal and a ruling (`record`) are held to it too.
 
 ### `factory record --ask ID`
 
@@ -240,3 +240,7 @@ that list, built at once, would drift; using K3's for questions is a few lines o
 
 **D10. `picked_up` without a ruling stays on control's list** (`asks`, `orient`), but leaves the status page, as today.
 Lost: dropping it everywhere, as today: an answer read just before a session ends is then remembered by nobody.
+
+**D11 (center-k6). A small question with options says in `say` what its recommended option is called.** Accepting it stores
+that label, and the page's button shows `say`. Lost: storing `say` in place of the label (two texts for one option, and
+a button that shows the label would be the wrong one). No real brief has a small question with options yet.

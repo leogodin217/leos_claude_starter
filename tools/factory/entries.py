@@ -345,6 +345,8 @@ def change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> dict:
 def withdraw(cfg: Config, ident: str, reason: str) -> dict:
     if not reason.strip():
         raise EntryError("say why it is withdrawn")
+    if half := words.halves({"reason": reason}):
+        raise EntryError(*half)
     with _lock(cfg):
         e = _find(cfg, ident)
         e["withdrawn"] = {"at": _iso(), "reason": reason.strip()}

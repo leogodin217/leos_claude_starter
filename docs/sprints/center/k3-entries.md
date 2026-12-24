@@ -119,7 +119,7 @@ sentence, and `compared` names no session. What is new in the check:
   configuration. Item codes are one capital and a digit (not Q, S or V: Q4, S3, V2 are ordinary words; and B2B passes).
 - `covers.from` before `covers.to`, and that not after `written_at`: a brief cannot claim a time it has not seen.
 - **A decision with an `ask` says what its registered question says:** the same `question`, `recommended`, options (each `id`
-  and `label`, in any order) and, for a small one, `say`. Otherwise a button would store something the owner did not read.
+  and `label`, in any order); and what a small one `say`s is what accepting it stores. Otherwise a button would store something the owner did not read.
   The question must be there, registered in full and not withdrawn; for a replaced one the fault names the question that
   took its place. `why_now`, `because`, the options' results and the
   rest may be put in other words: no button says them.

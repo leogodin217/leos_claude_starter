@@ -192,8 +192,9 @@ def _ask_faults(d: dict, asked: dict[str, dict]) -> list[str]:
         return [f"ask {ask}: question {questions.current(asked, ask)} took its place: name that one, and say what it says"]
     if q["state"] == questions.WITHDRAWN:
         return [f"ask {ask}: that question was withdrawn: {q['closed']['reason']}"]
-    same = ("question", "recommended", *(["say"] if d.get("weight") == "small" else []))
-    bad = [f"{k} is {d.get(k)!r}, but question {ask} has {q.get(k)!r}" for k in same if d.get(k) != q.get(k)]
+    bad = [f"{k} is {d.get(k)!r}, but question {ask} has {q[k]!r}" for k in ("question", "recommended") if d.get(k) != q[k]]
+    if d.get("weight") == "small" and d.get("say") != (stored := questions.choices(q)[q["recommended"]]):
+        bad.append(f"say is {d.get('say')!r}, but accepting question {ask} stores {stored!r}")
     here, there = _offers(d.get("options")), _offers(q["options"])
     return bad + ([f"it offers {here}, but question {ask} offers {there}"] if here != there else [])
 

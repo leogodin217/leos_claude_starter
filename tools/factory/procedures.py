@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 
-from . import plans, questions, state
+from . import plans, questions, state, words
 from .config import Config
 
 
@@ -101,7 +101,7 @@ def _record(cfg: Config, plan: plans.Plan, text: str | None, items: list[str], s
     if text is not None and not decisions.is_file():
         problems.append(f"{decisions} does not exist")
     ruled, bad = _ruled_on(cfg, plan, asks)
-    problems += bad
+    problems += bad + words.halves({"ruling": text})
     if problems:
         for p in problems:
             print(f"check  FAIL  {p}")

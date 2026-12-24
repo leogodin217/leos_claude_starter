@@ -222,7 +222,7 @@ a page, or in the conversation. Design and decisions: `docs/sprints/center/k2-qu
 |---|---|---|---|
 | `question`, `recommended`, `because`, `sources` | needed | needed | `recommended` is an option's id; for a small one without options, the id of the answer to accept (`yes`) |
 | `why_now`, `options`, `evidence`, `waiting_costs`, `discuss` | needed | may | `options`: two or more, each `id`, `label`, `result`; `evidence` and `sources` are lists |
-| `say` | may | needed | the recommended answer as a sentence |
+| `say` | may | needed | the recommended answer as a sentence; with options, the recommended one's label |
 | `recommended_by` | may | may | whose recommendation, when not control's; filled in with the session's name when another session asks |
 | `short`, `letter`, `road`, `invented`; on an option `fact`, `also`, `no_work`, `road` | may | may | what the pages can use (the brief's `format-requests.md`) |
 
@@ -230,7 +230,7 @@ Its texts are in plain words, by the same check as a brief's (`words.py`, and `[
 number, a hash, an item code or a record word in its text is refused. The short form is not checked.
 
 **Half a character** (a lone surrogate: `"\ud83d"` is valid JSON, and no text) is refused, with its place, in every text of a
-question, an answer, an entry and a brief, however it comes in: once stored, every command that prints it would crash.
+question, an answer, a ruling, an entry and a brief, however it comes in: once stored, every command that prints it would crash.
 
 **A stored question never changes,** so an answer cannot land on options it was not given for. The same content again
 is the same question, until it is ruled on or withdrawn. Other content under the same unsettled question, or

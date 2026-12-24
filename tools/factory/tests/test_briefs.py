@@ -218,7 +218,16 @@ class QuestionTests(Briefs):
             f"decision rye: recommended is 'wait', but question {self.RYE_ID} has 'drop'",
             f"decision rye: it offers drop = Drop it; wait = Wait, but question {self.RYE_ID} offers drop = Leave it out; "
             "wait = Wait",
-            f"decision names: say is 'Call one the big loaf.', but question {self.SMALL_ID} has 'Call one the small loaf.'"])
+            f"decision names: say is 'Call one the big loaf.', but accepting question {self.SMALL_ID} stores 'Call one the "
+            "small loaf.'"])
+
+    def test_a_small_decision_says_the_label_that_accepting_it_stores(self):
+        self.registered(self.SMALL_ID, {**RYE, "say": "Rye goes."})
+        self.b["decisions"] = [self.rye, {**self.rye, "id": "again", "weight": "small", "say": "Rye goes.", "ask": self.SMALL_ID}]
+        self.assertEqual(self.faults(), [f"decision again: say is 'Rye goes.', but accepting question {self.SMALL_ID} stores "
+                                         "'Leave it out'"])
+        self.b["decisions"][1]["say"] = "Leave it out"
+        self.assertEqual(self.faults(), [])
 
     def test_an_option_more_or_less_is_a_fault_in_a_small_one_too(self):
         self.rye["options"].append({"id": "both", "label": "Both", "result": "Two lists."})
@@ -231,7 +240,8 @@ class QuestionTests(Briefs):
     def test_a_question_that_is_not_there_or_cannot_be_answered(self):
         for ask, words in (("3f2a", "ask '3f2a': there is no such question"), ([1], "ask [1]: there is no such question")):
             self.rye["ask"] = ask
-            self.assertEqual([f for f in self.faults() if words in f], self.faults())
+            (fault,) = self.faults()
+            self.assertIn(words, fault)
         code, short = self.factory("ask", "--session", "control-fin", "--plan", "fin", "--question", self.rye["question"])
         self.rye["ask"] = short.strip()
         self.assertIn("is not registered in full (factory ask --file)", self.faults()[0])
