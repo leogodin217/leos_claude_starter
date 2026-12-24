@@ -114,6 +114,9 @@ question's state beside it: `{"ok": false, "problems": ["<why>", ...], "state": 
 fault of a question on its own; for the rest it holds one text. A plan that `--plan` names and that is not there is
 refused this way too. Exit 2, a wrong command line, stays plain text on stderr.
 
+A question or an answer with half a character in it (a lone surrogate, which JSON allows) is refused: `inbox` could not
+print it. The flags and the status page's box are held to it too.
+
 ### `factory record --ask ID`
 
 `factory record --plan P --ask ID "<ruling>"` (repeatable, for one ruling that settles several) appends

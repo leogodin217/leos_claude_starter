@@ -26,7 +26,8 @@ One file, `<state_dir>/entries/<id>.json`. What its writer gives:
 - Text is plain: no PR numbers, hashes, item codes or record words, and no "last night", "this morning", "tonight",
   "yesterday", "tomorrow": an entry is read on another day than it is written. "Today" is allowed (it also means "as
   things are").
-- An unknown field is refused, so a misspelt one is not lost.
+- An unknown field is refused, so a misspelt one is not lost. So is half a character (a lone surrogate) in any text, here
+  and in a brief: it could be stored and never printed.
 
 Sources: `pr:<repo>#<n>` (a repo whose landings a brief tells), `landing:<session>` (below), `ruling:<YYYY-MM-DD
 HH:MM>`, `finding:<slug>`, `report:<session>`, `file:<path>`.

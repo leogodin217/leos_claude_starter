@@ -42,7 +42,7 @@ from pathlib import Path
 from dataclasses import asdict
 
 from . import (briefs, config, entries, goldens, landing, launching, orient, plans, procedures, pytest_runs, questions,
-               records, report, signals, state, timing, waking)
+               records, report, signals, state, timing, waking, words)
 
 
 class PlanArgError(Exception):
@@ -393,12 +393,14 @@ def cmd_ask(cfg, args) -> int:
             raise state.AskError("session: missing; give --session (control of plan P is control-P)")
         sess = state.sessions(cfg, screens=False)
         plan = _ask_plan(cfg, sess, named["session"], named["plan"])
+        bad = words.halves({**content, "session": named["session"]})
         if args.file:
-            bad = questions.problems(content, cfg.brief_words)
+            bad += questions.problems(content, cfg.brief_words)
             if plan is None:
                 bad.append("plan: missing, so an answer would reach no control; give --plan")
-            if bad:
-                raise state.AskError("not registered:\n" + "\n".join(f"  {b}" for b in bad), problems=bad)
+        if bad:
+            raise state.AskError("not registered:\n" + "\n".join(f"  {b}" for b in bad), problems=bad)
+        if args.file:
             content = questions.given(content)
             if not content.get("recommended_by") and not state.is_control(cfg, named["session"]):
                 content["recommended_by"] = named["session"]

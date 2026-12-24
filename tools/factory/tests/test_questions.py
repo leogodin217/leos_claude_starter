@@ -443,6 +443,30 @@ class RefusalTests(Asked):
         self.assertIn("has an answer nobody has read yet", problems[0])
         self.assertEqual(self.refusal("asks", "withdraw", i, "--reason", "moot")[1], "answered")
 
+    def test_half_a_character_is_refused_and_the_inbox_still_reads(self):
+        """A lone surrogate is valid in JSON (`"\\ud83d"`, an emoji cut in two) and cannot be printed."""
+        i = self.asked()
+        ask = ("ask", "--session", "control-fin")
+        half = "an emoji cut in two"
+        for where, argv in (("options 2 label", (*ask, "--file", self.file(changed(LARGE, options=[
+                                LARGE["options"][0], {**LARGE["options"][1], "label": "Wait \ud83d"}]), "1.json"))),
+                            ("sources 1", (*ask, "--file", self.file(changed(LARGE, sources=["file:\udc00"]), "2.json"))),
+                            ("session", ("ask", "--plan", "fin", "--file", self.file({**LARGE, "session": "\ud83d"}, "3.json"))),
+                            ("question", (*ask, "--question", "Now\udcff?"))):
+            with self.subTest(where=where):
+                problems, _ = self.refusal(*argv)
+                self.assertTrue(problems[0].startswith(f"{where}: ") and half in problems[0], problems)
+        for argv in (("--file", self.file({"option": "wait", "words": "Yes \ud83d"})), ("Yes \udcff",)):
+            problems, was = self.refusal("answer", i, *argv)
+            self.assertTrue(problems[0].startswith("words: ") and half in problems[0], problems)
+            self.assertEqual(was, "open")
+        self.assertEqual(self.listed("--all"), {i: "open"})
+        self.assertEqual(self.factory("answer", i, "--file", self.file({"words": "Yes \ud83d\ude00"}))[0], 0, "a whole one")
+        r = subprocess.run([sys.executable, "-m", "factory", "inbox"], cwd=TOOLS, env=self.env(PYTHONUTF8="1"),
+                           capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertIn("Yes \U0001f600", r.stdout)
+
     def test_withdraw_prints_the_question_as_it_stands(self):
         code, out = self.factory("asks", "withdraw", self.asked(), "--reason", "moot", "--json")
         self.assertEqual((code, json.loads(out)["state"], json.loads(out)["closed"]["reason"]), (0, "withdrawn", "moot"))

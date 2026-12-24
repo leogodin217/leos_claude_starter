@@ -24,6 +24,7 @@ from pathlib import Path
 
 from . import plans as _plans
 from . import questions
+from . import words as plain
 from .config import Config
 
 # ---------------------------------------------------------------- files
@@ -887,6 +888,8 @@ def answer_ask(cfg: Config, sess: list[Session], wanted: str, plan: str | None =
             raise AskError(f"question {v['id']} takes no answer any more: {_why_closed(v)}", v["state"])
         if option is None and not words:
             raise AskError("an answer needs an option, words, or both", v["state"])
+        if half := plain.halves({"words": words}):
+            raise AskError(half[0], v["state"])
         if option is not None and option not in questions.choices(v):
             raise AskError(f"question {v['id']} has no option {option!r}"
                            f" (it has: {', '.join(questions.choices(v)) or 'none'})", v["state"])

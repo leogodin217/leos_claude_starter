@@ -296,6 +296,7 @@ class PageTests(VaultKit):
         i = self.ask(self.FULL)
         self.assertEqual(self.post({"id": i, "option": "burn"}), 409, "no such option")
         self.assertEqual(self.post({"id": i, "answer": " "}), 400)
+        self.assertEqual(self.post({"id": i, "answer": "half \ud83d"}), 409, "it could not be printed")
         self.assertEqual(self.post({"id": "nope", "answer": "x"}), 404)
         self.assertEqual(self.post({"id": i, "option": "wait"}), 200)
         a = next(a for a in state.inbox(self.cfg, plan="fin") if a["id"] == i)

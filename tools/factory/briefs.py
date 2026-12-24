@@ -130,7 +130,7 @@ def _shape(b) -> list[str]:
     for part in PARTS:
         if not isinstance(b.get(part), list) or not all(isinstance(x, dict) for x in b[part]):
             bad.append(f"{part} is not a list of entries")
-    return bad
+    return bad + words.halves(b)
 
 
 def landings(cfg: Config, b: dict) -> tuple[set[str], list[str]]:

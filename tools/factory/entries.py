@@ -150,7 +150,7 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | 
         raise EntryError(f"kind {kind!r} is not one of {', '.join(FIELDS)} (a question is an ask: factory ask)")
     bad = [f"{kind} has no field {k!r}: it has {', '.join(FIELDS[kind])}, sources and plan" for k in e
            if k not in COMMON and k not in FIELDS[kind]]
-    bad += FAULTS[kind](e)
+    bad += FAULTS[kind](e) + words.halves(e)
     bad += briefs.text_faults(e, *(k for k in ("plan", "note") if k in e))
     texts = {k: v for k, v in e.items() if k in FIELDS[kind]}
     bad += [f"{k} is still '...'" for k, v in texts.items() if v == "..."]

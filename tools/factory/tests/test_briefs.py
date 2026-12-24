@@ -144,6 +144,8 @@ class CheckTests(Briefs):
             (lambda b: b.update(written_at="9999-12-31T23:59-23:00"), "written_at, covers.from and covers.to must be "
                                                                       "times (2026-01-31T07:30)"),
             (lambda b: b.update(headline="It landed as deadbeef1."), "headline: uses 'deadbeef1'"),
+            (put("decisions", 0, evidence=["None \ud83d"]), "decisions 1 evidence 1: holds half a character (an emoji "
+                                                             "cut in two): send the text whole"),
             (lambda b: b.pop("road"), "road is not a list of entries"),
             (lambda b: b.update(schema="brief/9"), "schema 'brief/9' is not brief/1"),
         )

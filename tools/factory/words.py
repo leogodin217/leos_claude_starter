@@ -1,5 +1,6 @@
 """Plain words: what a text the owner reads may not hold (rule 1 of the daily brief). One list for briefs, entries and
-questions for the owner; a project adds its own record words with `[brief] words`."""
+questions for the owner; a project adds its own record words with `[brief] words`. And whole characters (`halves`), in
+every text that is stored."""
 
 from __future__ import annotations
 
@@ -33,3 +34,16 @@ def faults(x, own: Iterable[str]) -> list[str]:
     words = re.compile(rf"\b(?:{'|'.join(map(re.escape, [*RECORD_WORDS, *own]))})s?\b", re.I)
     return [f"{label} uses {m.group()!r}".strip() for label, text in shown(x) for r in (CODES, ITEM, words)
             if (m := r.search(text))]
+
+
+def halves(x, label: str = "") -> list[str]:
+    """Each text of `x` that holds half a character (a lone surrogate), with its place. JSON allows one, as `"\\ud83d"`,
+    and every command that later prints the text would crash on it."""
+    if isinstance(x, dict):
+        return [f for k, v in x.items() for f in (*halves(k, f"{label} a field's name".strip()),
+                                                  *halves(v, f"{label} {k}".strip()))]
+    if isinstance(x, list):
+        return [f for n, v in enumerate(x, 1) for f in halves(v, f"{label} {n}".strip())]
+    if isinstance(x, str) and any("\ud800" <= c <= "\udfff" for c in x):
+        return [f"{label}: holds half a character (an emoji cut in two): send the text whole"]
+    return []

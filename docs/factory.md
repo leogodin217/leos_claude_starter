@@ -225,6 +225,9 @@ a page, or in the conversation. Design and decisions: `docs/sprints/center/k2-qu
 Its texts are in plain words, by the same check as a brief's (`words.py`, and `[brief] words`): a question with a PR
 number, a hash, an item code or a record word in its text is refused. The short form is not checked.
 
+**Half a character** (a lone surrogate: `"\ud83d"` is valid JSON, and no text) is refused, with its place, in every text of a
+question, an answer, an entry and a brief, however it comes in: once stored, every command that prints it would crash.
+
 **A stored question never changes,** so an answer cannot land on options it was not given for. The same content again
 is the same question, until it is ruled on or withdrawn. Other content under the same unsettled question, or
 `--replace ID`, closes the old one and gives a new id.

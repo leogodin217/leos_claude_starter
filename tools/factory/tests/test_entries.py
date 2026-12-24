@@ -121,6 +121,14 @@ class AddTests(Entries):
             with self.subTest(words=words):
                 self.refused(given, words)
 
+    def test_half_a_character_is_refused_in_a_new_entry_and_in_a_change(self):
+        self.refused({**PROMISE, "rows": [{"what": "Pasta \ud83d", "before": "1", "now": "2"}]},
+                     "rows 1 what: holds half a character")
+        ident = self.add(PROBLEM)["id"]
+        code, out = self.entry("set", ident, "--file", "-", given={"cost": "Two \udc00."})
+        self.assertEqual(code, 1)
+        self.assertIn("cost: holds half a character", out["problems"][0])
+
     def test_ordinary_words_with_a_digit_pass(self):
         self.add({**DONE, "detail": "B2B orders of Q4, from S3, as V2."})
 
