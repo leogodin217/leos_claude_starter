@@ -540,8 +540,16 @@ restart. Within one request, and within one command, each note is read once (`Co
   (series of the timing log past `nightly.drift_pct` of their median, by at least the nightly's floors), plans without control ("Other plans", shown as
   before), the sessions and asks of no controlled plan, and every decision and milestone with a filter.
 
-A question shows its reasons, a button per option (press it, add words if you like, send) and, once answered, the
-answer and where it came from. An answer sent from any box is stamped with its ask's plan and reaches that plan's control (`inbox --plan P`,
+A question shows its reasons, its options and, once answered, the answer and where it came from. **Choosing does not
+send,** and the page says so. Once an option is chosen or words are written, a button right below the options (below the text
+box where there are none) says what it sends: "Send: Wait + your words", or "Replace the answer with: Wait". It stays at the
+window's edge when a long list would push it out of sight. A choice moves by choosing another option and goes by "Clear the
+choice", never by a second click. What was saved is said there until the question shows it as its answer. A refusal
+says why and keeps the choice and the words. The redraw every 15 seconds keeps all of it, and the keyboard's focus; a reload
+of the page does not. A question that leaves the list with an answer unsent, or before the page could show the saved one,
+stays with that answer until "Remove from this page".
+
+An answer sent from any box is stamped with its ask's plan and reaches that plan's control (`inbox --plan P`,
 `orient --plan P`, and its listener wakes on it). The server reads `ui.html` at every request but runs the Python
 it started with: after an update of the kit, restart it (stop it by its PID, run `factory ui` again), or a new page
 meets an old snapshot.

@@ -45,12 +45,38 @@ const [script, snapPath, outPath] = process.argv.slice(2);
 const snap = JSON.parse(fs.readFileSync(snapPath, "utf8"));
 const els = {};
 const el = id => els[id] || (els[id] = {id, innerHTML: "", textContent: "", hidden: false, className: "",
-  value: "", style: {}, addEventListener() {}, contains: () => false});
-const listeners = {click: [], input: []}, posted = [];
-globalThis.document = {getElementById: el, querySelector: () => null, activeElement: null, title: "",
+  value: "", style: {}, addEventListener() {}, focus() { focused.push(id); }});
+const listeners = {click: [], input: [], change: []}, posted = [], focused = [];
+let reply = null, tick = null;  // what a posted answer gets; the page's own redraw
+globalThis.document = {getElementById: el, querySelector: () => null, querySelectorAll: () => [], activeElement: null, title: "",
                        addEventListener(kind, fn) { listeners[kind].push(fn); }};
-globalThis.fetch = async (url, init) => { if (init) posted.push(JSON.parse(init.body)); return {ok: true, json: async () => snap}; };
-globalThis.setInterval = () => 0;
+globalThis.scrollBy = () => 0;
+globalThis.fetch = async (url, init) => {
+  if (!init) return {ok: true, json: async () => structuredClone(snap)};
+  posted.push(JSON.parse(init.body));
+  return reply();
+};
+globalThis.setInterval = fn => { tick = fn; return 0; };
+// What the owner does in the card of question `id`; each gives back what then stands by the send button.
+const cards = {};
+const cardFor = id => cards[id] || (cards[id] = {dataset: {id}, bar: {innerHTML: "", offsetHeight: 0, scrollIntoView() {}},
+  closest: () => null, querySelector() { return this.bar; }});
+const act = async (kind, id, target) => {
+  const card = cardFor(id);
+  for (const fn of listeners[kind]) await fn({target: {dataset: {}, classList: {contains: () => false}, getBoundingClientRect: () => ({top: 0}),
+    closest: q => q === ".ask" ? card : {style: {}, scrollIntoView() {}}, ...target}});
+  return card.bar.innerHTML;
+};
+const choose = async (id, value) => {  // a click on the chosen one changes nothing, so there is no change event
+  if (cardFor(id).chosen !== value) await act("change", id, {type: "radio", value});
+  cardFor(id).chosen = value;
+  return act("click", id, {type: "radio", value, dataset: {part: `opt:${value}`}});
+};
+const write = (id, value) => act("input", id, {tagName: "TEXTAREA", value});
+const press = (id, part) => act("click", id, {dataset: {part}});
+const saved = (answer, at) => () => ({ok: true, json: async () => ({answer, at})});
+const refused = error => () => ({ok: false, status: 409, json: async () => ({error})});
+const asks = () => els["plan-fin-asks"].innerHTML;
 new Function(fs.readFileSync(script, "utf8"))();
 setTimeout(async () => {
   const out = {};
@@ -231,7 +257,7 @@ class PageTests(VaultKit):
 
     def render(self, after: str = "") -> dict:
         """The page's elements after its script ran on the served snapshot, then `after` (JavaScript that may use
-        `listeners`, `posted` and `out`)."""
+        what HARNESS defines, and writes what the test reads into `out`)."""
         node = shutil.which("node") or shutil.which("nodejs")
         if node is None:
             self.skipTest("no node to run the page's script")
@@ -264,7 +290,8 @@ class PageTests(VaultKit):
         self.assertIn('<span class="lab">ready</span> <b>A2</b>', html("plan-oth-items"))
         self.assertIn("Merge now?", html("plan-fin-asks"))
         self.assertIn("<textarea", html("plan-fin-asks"))
-        self.assertIn("Send to control of fin", html("plan-fin-asks"))
+        self.assertIn("Choosing does not send yet", html("plan-fin-asks"))
+        self.assertNotIn('data-part="send"', html("plan-fin-asks"), "nothing chosen or written: nothing to send")
         self.assertIn("left or right?", html("plan-oth-asks"))
         self.assertNotIn("left or right?", html("plan-fin-asks"))
         self.assertIn("tst-a", html("plan-fin-sess"))
@@ -308,17 +335,17 @@ class PageTests(VaultKit):
         self.assertEqual(code, 0, out)
         return out.strip()
 
-    def test_a_full_question_shows_its_reasons_and_a_button_per_option(self):
+    def test_a_full_question_shows_its_reasons_and_its_options(self):
         i = self.ask(self.FULL)
         self.ask(self.SMALL)
         html = self.render()["plan-fin-asks"]["html"]
         for words in ("Paint the shed?", "Why now: Frost is due.", "Paint it (recommended)<small>Two days of work.</small>",
-                      'data-opt="wait"', "Why (recommended by the neighbour): Bare wood rots.",
+                      'value="wait"', "Why (recommended by the neighbour): Bare wood rots.",
                       "Evidence: Two boards went last year.", "If you wait: Too late after the frost.", "Settles: 3 things at once; the whole list: file:~/boards.md",
                       "Also touches: The fence.",
-                      "Discuss with: control-fin", 'data-opt="yes"', "Yes, today. (recommended)"):
+                      "Discuss with: control-fin", 'value="yes"', "Yes, today. (recommended)"):
             self.assertIn(words, html)
-        self.assertIn('data-opt="1"', html, "the short form's options are buttons too")
+        self.assertIn('value="1"', html, "the short form's options are choices too")
         self.assertEqual(self.post({"id": i, "option": "paint", "answer": "in green"}), 200)
         html = self.render()["plan-fin-asks"]["html"]
         self.assertIn("Answer: Paint it. in green", html)
@@ -336,27 +363,147 @@ class PageTests(VaultKit):
         state.inbox(self.cfg, mark_seen=True)
         self.assertEqual(self.post({"id": i, "option": "paint"}), 409, "control has read the first answer")
 
-    def test_a_pressed_option_and_the_words_are_sent_together(self):
-        el = self.render("""
-          const ta = {value: "in green", blur() {}}, msg = {}, dataset = {id: "x"};
-          const button = {dataset: {opt: "paint"}, set: {}, setAttribute(k, v) { this.set[k] = v; }};
-          const card = {dataset, querySelector: q => q === "textarea" ? ta : q === ".msg" ? msg : button,
-                        querySelectorAll: () => [button]};
-          button.closest = q => q === ".ask" ? card : q === "[data-opt]" ? button : null;
-          const send = {dataset: {send: ""}, closest: q => q === ".ask" ? card : null};
-          const click = async target => { for (const fn of listeners.click) await fn({target}); };
-          await click(button); out.pressed = button.set["aria-pressed"];
-          document.activeElement = {blur() { out.left = true; }};  // the Send button: with focus inside, no redraw
-          await click(send);
-          ta.value = ""; await click(send); out.empty = msg.textContent;
-          await click(button); await click(button); await click(send); out.takenBack = posted.length;
-          out.posted = posted;
+    def test_the_button_by_the_choice_says_what_it_sends(self):
+        i = self.ask({**self.FULL, "options": [{"id": "paint", "label": "Paint <b>it</b>", "result": "Two days of work."},
+                                               self.FULL["options"][1]]})
+        el = self.render(f"""
+          const id = "{i}";
+          out.chosen = await choose(id, "paint"); out.told = el("said").textContent;
+          out.again = await choose(id, "paint");
+          out.moved = await choose(id, "wait");
+          out.both = await write(id, "in green");
+          for (const p of [snap, ...snap.controlled]) for (const a of p.asks) if (a.id === id) a.why_now = "Rain is due.";
+          await tick(); out.tick = asks();
+          await press(id, "clear"); cardFor(id).chosen = null; out.cleared = asks();
+          out.blank = await write(id, " "); await press(id, "send"); out.posted = posted.length;
+          await choose(id, "wait"); await write(id, "in green");
+          let arrive; reply = () => new Promise(r => arrive = () => r(saved("Wait. in green", 5)()));
+          const sending = press(id, "send"); await press(id, "send"); out.sending = asks(); arrive(); await sending;
+          out.bodies = posted;
         """)
-        self.assertEqual(el["pressed"], "true")
-        self.assertTrue(el["left"], "the button lets go of the focus, so the card is drawn again as answered")
-        self.assertEqual(el["posted"], [{"id": "x", "option": "paint", "answer": "in green"}])
-        self.assertEqual(el["empty"], "Choose or write an answer first.")
-        self.assertEqual(el["takenBack"], 1, "pressed twice is not chosen")
+        self.assertIn(">Send: Paint &lt;b&gt;it&lt;/b&gt;</button>", el["chosen"])
+        self.assertIn("Not sent yet. Your choice goes to control of fin.", el["chosen"])
+        self.assertEqual(el["told"], "Chosen: Paint <b>it</b>. Not sent yet.")
+        self.assertEqual(el["again"], el["chosen"], "a second click takes nothing back")
+        self.assertIn(">Send: Wait</button>", el["moved"])
+        self.assertIn(">Send: Wait + your words</button>", el["both"])
+        self.assertIn("Your choice and your words both go", el["both"])
+        for words in ("Rain is due.", 'data-part="opt:wait" checked', "in green</textarea>", ">Send: Wait + your words</button>"):
+            self.assertIn(words, el["tick"], "the redraw keeps it")
+        self.assertNotIn(" checked", el["cleared"])
+        self.assertIn(">Send your words</button>", el["cleared"])
+        self.assertIn("Only your words go, with nothing chosen, to control of fin.", el["cleared"])
+        self.assertEqual((el["blank"], el["posted"]), ("", 0), "nothing chosen, only a blank: nothing to send")
+        self.assertIn('aria-disabled="true">Sending: Wait + your words…', el["sending"])
+        self.assertEqual(el["bodies"], [{"id": i, "option": "wait", "answer": "in green"}], "pressed twice, sent once")
+
+    def test_what_was_saved_is_said_until_the_question_shows_it(self):
+        i = self.ask(self.FULL)
+        self.assertEqual(self.post({"id": i, "option": "wait"}), 200)
+        el = self.render(f"""
+          const id = "{i}", a = snap.asks.find(a => a.id === id), mine = snap.controlled.find(p => p.short_name === "fin");
+          out.before = asks();
+          out.choice = await choose(id, "paint"); await write(id, "in green");
+          reply = saved("Paint it. in <i>green</i>", a.answer.at + 5);
+          await press(id, "send"); out.sent = asks(); out.told = el("said").textContent;
+          await tick(); out.tick = asks();
+          const now = {{...a, answer: {{...a.answer, text: "Paint it. in green", at: a.answer.at + 5}}}};
+          const show = async list => {{ snap.asks = snap.asks.filter(x => x.id !== id).concat(list);
+            mine.asks = mine.asks.filter(x => x.id !== id).concat(list); await tick(); return asks(); }};
+          out.shown = await show([now]);
+          out.left = await show([]);
+          await show([now]); await choose(id, "wait"); reply = saved("Wait", a.answer.at + 9); await press(id, "send");
+          out.unseen = await show([]);
+          await press(id, "close"); out.closed = asks();
+        """)
+        self.assertIn("This answer is saved. To replace it, choose or write another.", el["before"])
+        self.assertIn(">Replace the answer with: Paint it</button>", el["choice"])
+        note = "<b>Saved</b> for control of fin: Paint it. in &lt;i&gt;green&lt;/i&gt;"
+        self.assertIn(note, el["sent"])
+        self.assertNotIn(" checked", el["sent"])
+        self.assertNotIn("in green</textarea>", el["sent"])
+        self.assertEqual(el["told"], "Saved for control of fin: Paint it. in <i>green</i>")
+        self.assertIn(note, el["tick"], "the state still has the earlier answer")
+        self.assertIn("Answer: Paint it. in green", el["shown"])
+        self.assertNotIn("<b>Saved</b>", el["shown"])
+        self.assertNotIn("Paint the shed?", el["left"], "shown as answered, then read by control: nothing is left to say")
+        self.assertIn("<b>Saved</b> for control of fin: Wait", el["unseen"], "control read it before the page showed it")
+        self.assertIn("Control has read the answer", el["unseen"])
+        self.assertNotIn("Paint the shed?", el["closed"])
+
+    def test_a_refused_answer_keeps_the_choice_and_the_words(self):
+        i = self.ask(self.FULL)
+        el = self.render(f"""
+          const id = "{i}", a = snap.asks.find(a => a.id === id), mine = snap.controlled.find(p => p.short_name === "fin");
+          await choose(id, "paint"); await write(id, "in green");
+          reply = refused("the <i>shed</i> burned down"); await press(id, "send"); await tick();
+          out.refused = asks(); out.told = el("said").textContent;
+          reply = () => {{ throw new Error("no line"); }}; await press(id, "send"); out.offline = asks();
+          snap.asks = snap.asks.filter(x => x.id !== id); mine.asks = mine.asks.filter(x => x.id !== id);
+          await tick(); out.left = asks();
+          const answer = {{text: "Paint it. in green", option: "paint", words: "in green", from: "status-page", at: snap.now}};
+          snap.asks.push({{...a, answered: true, answer}}); mine.asks.push(snap.asks.at(-1));
+          await tick(); out.arrived = asks(); out.after = el("said").textContent;
+          await choose(id, "wait"); reply = refused("no"); await press(id, "send"); out.again = asks();
+          await press(id, "clear"); out.dropped = asks();
+          await write(id, "too late"); snap.asks.pop(); mine.asks.pop(); await tick(); out.late = asks();
+        """)
+        kept = (' checked', "in green</textarea>", ">Send: Paint it + your words</button>")
+        for words in ("<b>Not saved</b> because: the &lt;i&gt;shed&lt;/i&gt; burned down", *kept):
+            self.assertIn(words, el["refused"])
+        self.assertEqual(el["told"], "Not saved because: the <i>shed</i> burned down")
+        for words in ("its server did not answer (no line)", *kept):
+            self.assertIn(words, el["offline"])
+        self.assertIn("Your answer, which may have arrived:</b>\nPaint it\nin green", el["left"], "the question left, the words did not")
+        self.assertIn("Answer: Paint it. in green", el["arrived"])
+        self.assertNotIn("Not saved", el["arrived"], "it had arrived after all")
+        self.assertNotIn(" checked", el["arrived"])
+        self.assertEqual(el["after"], "Saved after all, for control of fin: Paint it. in green")
+        self.assertIn("<b>Not saved</b> because: no", el["again"])
+        self.assertNotIn("Not saved", el["dropped"], "nothing is left of what was refused")
+        self.assertIn("Your answer that was not sent:</b>\ntoo late", el["late"])
+
+    def test_what_is_changed_while_an_answer_is_on_its_way_is_the_next_answer(self):
+        i = self.ask(self.FULL)
+        el = self.render(f"""
+          const id = "{i}", mine = snap.controlled.find(p => p.short_name === "fin");
+          let arrive; reply = () => new Promise(r => arrive = () => r(saved("Paint it. a", 5)()));
+          await choose(id, "paint"); await write(id, "a");
+          let sent = press(id, "send");
+          out.other = await choose(id, "wait"); await choose(id, "paint"); await write(id, "ab");
+          arrive(); await sent; out.next = asks();
+          sent = press(id, "send");
+          snap.asks = snap.asks.filter(x => x.id !== id); mine.asks = mine.asks.filter(x => x.id !== id);
+          await tick(); out.left = asks(); arrive(); await sent; out.end = asks();
+        """)
+        self.assertIn(">Sending: Paint it + your words…</button>", el["other"], "what is on its way, not what is chosen now")
+        self.assertNotIn("Clear the choice", el["other"])
+        for words in ("<b>Saved</b> for control of fin: Paint it. a", "ab</textarea>", ">Send: Paint it + your words</button>"):
+            self.assertIn(words, el["next"], "the choice stays with the words")
+        self.assertIn(">Sending: Paint it + your words…</button>", el["left"])
+        for words in ("not sent", "Remove from this page"):
+            self.assertNotIn(words, el["left"], "nobody knows yet")
+        self.assertIn("<b>Saved</b> for control of fin: Paint it. a", el["end"])
+
+    def test_a_redraw_puts_the_focus_and_the_caret_back(self):
+        i = self.ask(self.FULL)
+        el = self.render(f"""
+          const id = "{i}", parts = [], card = {{dataset: {{id}}, querySelectorAll: () => parts, focus() {{ focused.push("card"); }}}};
+          const box = {{dataset: {{part: "words"}}, focus() {{ focused.push("words"); }}, setSelectionRange(...c) {{ out.caret = c; }}}};
+          const list = {{id: "plan-fin-asks"}};
+          const old = {{tagName: "TEXTAREA", dataset: {{part: "words"}}, selectionStart: 2, selectionEnd: 5, selectionDirection: "forward",
+                       closest: q => q === ".ask" ? {{dataset: {{id}}, closest: () => list}} : null}};
+          let there = [card];
+          document.querySelectorAll = q => q === ".ask" ? there : [];
+          document.activeElement = old;
+          old.isConnected = true; await tick();
+          old.isConnected = false; parts.push(box); await tick();
+          parts.pop(); await tick();
+          there = []; await tick();
+          out.focused = focused;
+        """)
+        self.assertEqual(el["focused"], ["words", "card", "plan-fin-asks"], "the box; without it the card; without that the list")
+        self.assertEqual(el["caret"], [2, 5, "forward"])
 
 
 if __name__ == "__main__":
