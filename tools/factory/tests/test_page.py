@@ -20,6 +20,7 @@ from http.server import ThreadingHTTPServer
 from factory import state, timing
 from factory.server import make_handler
 from factory.tests._kit import PLAN, VaultKit
+from factory.tests._support import watcher_of
 
 PLAIN = """\
 ---
@@ -74,7 +75,7 @@ class PageTests(VaultKit):
         me = {"pid": os.getpid(), "pid_started": state._stat(os.getpid())[20]}
         state.write_json(self.cfg.beats_dir / "control-fin.json",
                          {**me, "role": "control", "plan": "fin", "state": "idle", "at": 1.0})
-        state.write_json(self.cfg.watchers_dir / "w.json", {**me, "plan": "fin", "since": 0})
+        state.write_json(self.cfg.watchers_dir / "w.json", watcher_of((me["pid"], me["pid_started"]), "fin"))
         with (self.control / "DECISIONS.md").open("a") as f:
             for n in range(25):
                 f.write(f"- 2026-12-19 10:{n:02d} fin ruling {n}\n")
@@ -225,6 +226,8 @@ class PageTests(VaultKit):
             self.assertIn(f'id="plan-{p}-box"', html("controlled"), f"plan {p} gets a section")
         self.assertIn("A plan", html("plan-fin-head"))
         self.assertIn("watching (pid", html("plan-fin-head"))
+        self.assertEqual({n: p["unwatched"] for n, p in self.plans(self.get("/api/state")).items()},
+                         {"fin": [], "oth": ["tst-f"]})
         self.assertIn("no watcher while tst-f runs", html("plan-oth-head"))
         self.assertIn('warn">not listening: no control session of oth was ever seen', html("plan-oth-head"))
         self.assertIn("33% (1/3 items done)", html("plan-oth-head"))

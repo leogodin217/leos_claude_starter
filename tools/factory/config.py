@@ -22,6 +22,14 @@ MACHINE_REGISTRY = Path("~/.config/factory.json").expanduser()
 NOTE_REGISTRY = Path("~/.config/note.json").expanduser()
 
 
+KIT = Path(__file__).resolve().parent.parent
+
+
+def kit_command(args: str) -> str:
+    """The exact shell command for a kit command, for whoever is told to run it."""
+    return f"cd {KIT} && python3 -m factory {args}"
+
+
 class ConfigError(Exception):
     pass
 
@@ -195,7 +203,7 @@ class Config:
         return self._controlled
 
     def fresh(self) -> "Config":
-        """This config with its controlled plans read again at next use: for a long-running reader (the page),
+        """This config with its controlled plans read again at next use: for a long-running reader (the page, a watcher),
         so a plan's Items, Status and a newly controlled plan show without a restart."""
         return replace(self)
 

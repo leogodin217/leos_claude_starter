@@ -131,7 +131,8 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 Control's procedures (design and decisions: `docs/sprints/control-scripts/design.md`). Each that changes anything
 takes `--dry-run`: the checks run, each step prints its exact command line, nothing is written. A plan is named by
 `--plan` (short name, slug or unique prefix) only when several are controlled; a session's plan comes from its record.
-Exit codes: 0 done, 1 refused or failed, 2 usage or config error, 3 waiting (re-run to resume).
+Exit codes: 0 done, 1 refused or failed, 2 usage or config error, 3 waiting (re-run to resume; after "THE OWNER MUST ANSWER"
+from `launch` or `relaunch` everything is done, and there is nothing to run again).
 
 | Command | Use |
 |---|---|
@@ -177,7 +178,8 @@ with `FACTORY_PLAN=P`, the name `control-P` (tmux or `FACTORY_SESSION`), or the 
 when one plan is controlled): the heartbeat hook records that session as control of P, unless `FACTORY_ROLE=worker` or
 the prompt carries `--dry-run`. `/clear` ends it, however the session became control, until `/control P` is typed again: the
 conversation no longer holds the skill. Of several controls of one plan the last to type `/control P` **holds** it: only
-that session writes `beats/control-P.json`, is woken, and is held to its wakes. When it ends or dies, the next one that
+that session writes `beats/control-P.json`, is woken, is held to its wakes, and marks P's answers as read (`wake`, `orient
+--mark-seen` and `inbox --mark-seen` refuse anywhere else while it lives; without marking, anybody may read). When it ends or dies, the next one that
 does something holds the plan.
 
 **The `/control` skill** (`.claude/skills/control/`) starts a control session: `/control P`. It orients, starts a
@@ -321,11 +323,12 @@ end of the turn, starts the next listener. It costs 20 MB and no measurable proc
 | `cleared` | `/clear` | `/control P` there |
 | `gone` | Its process died | resume it, or `/control P` elsewhere |
 | `suspended` | Ctrl-Z | `fg` in its terminal |
-| `stuck` | In a turn without a sign of life for longer than `[liveness]` allows, and no listener | look at it |
+| `stuck` | No listener, and in a turn without a sign of life, or at an open question, for longer than `[liveness]` allows | look at it |
 | `no_listener` | Open and idle, no listener: the hook came after its last event, was stopped, or is not installed | type anything there |
 
 **The watcher** reports an answer only while nobody listens and control was not told of it, so one answer wakes control
-once. It is needed only while workers run, and has no time limit. One that is missing is noticed: Claude Code wakes control
+once. It is needed only while workers run, and has no time limit. It counts for a plan only when it runs in the process of
+the session that holds the plan, since its end wakes that one; it ends by itself when that process is gone or has lost the plan. One that is missing is noticed: Claude Code wakes control
 when its background task ends in any way; the listener wakes an idle control when it sees a worker and no watcher at two looks a
 minute apart, once per gap (a control resumed in a new process has lost its watcher); and the watch guard, at the end of a turn.
 
@@ -489,8 +492,8 @@ minutes and says nothing. 2,000,000 s is 23 days. Adding it to settings that are
 2. A control that is **running a turn** needs nothing: the turn's end starts its listener.
 3. A control that is **idle** listens only after its next prompt. Type `/control P` there: it starts the listener and gives
    the session the skill as it is now.
-4. A `factory watch` started before the update still reports answers itself. Stop it by its PID (`orient` names it) and let
-   control start a new one, if a worker runs.
+4. A `factory watch` started before the update does not count any more and still reports answers itself. Its PID is the
+   name of its file in `<state_dir>/watchers/`: stop it, and let control start a new one, if a worker runs.
 5. `factory listening` must say "listening since" for each plan whose control is open.
 
 Taking the entry out does not stop a listener that already runs; it ends with its session, or by its PID.

@@ -13,14 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import listening, plans, questions, records, report, state
-from .config import Config
-
-KIT = Path(__file__).resolve().parent.parent
-
-
-def kit_command(args: str) -> str:
-    return f"cd {KIT} && python3 -m factory {args}"
-
+from .config import Config, kit_command
 
 def watch_commands(short: str) -> list[str]:
     return [f"  {kit_command(f'watch --plan {short}')}", f"  then at once: {kit_command(f'status --plan {short}')}"]
@@ -161,6 +154,7 @@ def listing(found: list[plans.Plan]) -> list[str]:
 
 
 def orient(cfg: Config, plan_name: str | None, mark_seen: bool) -> int:
+    """Exit 1 without a word marked as read when another live session is the plan's control."""
     found = cfg.controlled_plans()
     if plan_name is None and len(found) != 1:
         print("\n".join(listing(found) if found else ["no plan is controlled (a plan note with an active status "
@@ -171,6 +165,9 @@ def orient(cfg: Config, plan_name: str | None, mark_seen: bool) -> int:
     except plans.PlanError as exc:
         print(f"orient: {exc}")
         return 2
+    if mark_seen and (why := state.not_its_control(cfg, plan.short_name)):
+        print(f"orient --mark-seen: {why}")
+        return 1
     print("\n".join(lines(cfg, plan, mark_seen)))
     return 0
 

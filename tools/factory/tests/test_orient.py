@@ -7,6 +7,7 @@ import os
 
 from factory import records, state
 from factory.tests._kit import PLAN, Kit, VaultKit
+from factory.tests._support import as_claude, watcher_of
 
 
 class OrientTests(Kit):
@@ -54,8 +55,7 @@ class OrientTests(Kit):
         self.assertEqual(self.orient("--plan", "fin")[1], out)
 
     def test_a_watcher_for_the_plan_is_named(self):
-        state.write_json(self.cfg.watchers_dir / "w.json",
-                         {"pid": os.getpid(), "pid_started": state._stat(os.getpid())[20], "plan": "fin", "since": 0})
+        state.write_json(self.cfg.watchers_dir / "w.json", watcher_of(as_claude(self), "fin"))
         out = self.orient()[1]
         self.assertIn(f"watcher: pid {os.getpid()}, plan fin, since", out)
         self.assertNotIn("NONE", out)

@@ -27,6 +27,21 @@ SESSION_VARS = ("FACTORY_ROLE", "FACTORY_SESSION", "FACTORY_GATE_HELD", "FACTORY
 """What the session or gate that runs the kit suite sets for itself; no test may see it."""
 
 
+def as_claude(test: unittest.TestCase) -> tuple[int, str]:
+    """Until `test` ends, this process passes for the Claude process its commands run in; its pid and start time."""
+    me = (os.getpid(), state.start_time(os.getpid()))
+    p = mock.patch.object(state, "claude_pid", lambda start=None: me)
+    p.start()
+    test.addCleanup(p.stop)
+    return me
+
+
+def watcher_of(me: tuple[int, str], plan: str | None) -> dict:
+    """The record of a live `factory watch` in the Claude process `me`."""
+    return {"pid": os.getpid(), "pid_started": state.start_time(os.getpid()), "plan": plan, "since": 0,
+            "claude": me[0], "claude_started": me[1]}
+
+
 def own_environment(test: unittest.TestCase, **env: str) -> None:
     """Until `test` ends, os.environ has `env` and none of SESSION_VARS."""
     p = mock.patch.dict(os.environ, env)

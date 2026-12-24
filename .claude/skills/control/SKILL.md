@@ -11,7 +11,8 @@ sessions through the factory kit's commands, and keep the plan's state current. 
 
 **The plan** is the first word of the arguments (`$ARGUMENTS`): a short name, slug or unique slug prefix. With none, the
 kit uses the only controlled plan; when several are controlled, `factory orient` lists them: ask the owner which.
-Below, `P` is the plan's short name. One control per plan: a newer control of P takes over from an older one.
+Below, `P` is the plan's short name. One control per plan: a newer control of P takes over from an older one. When
+`factory wake` refuses because another session took over, that is you: tell the owner, and do nothing more for P.
 
 **The kit.** Run every command as `<this skill's folder>/factory <command>`: the base directory Claude Code shows when
 it loads this skill (installed: `~/.claude/skills/control/factory`). Always pass `--plan P` to commands that take it.

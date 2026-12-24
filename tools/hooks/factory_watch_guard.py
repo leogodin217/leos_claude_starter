@@ -9,7 +9,7 @@ commands, when
 - a watcher or the listener of P woke control (the woke stamp) after the plan's last `factory wake` (its wake
   stamp): the wake was not read. Once per wake; or
 - a worker of P runs (a live tmux session with FACTORY_ROLE=worker whose pane has not exited) and no
-  `factory watch` for P, or for every plan, is alive. Once per gap: until a watcher ran properly, or no worker runs.
+  `factory watch` for P, or for every plan, is alive in this session's process. Once per gap: until a watcher ran properly, or no worker runs.
 When both apply, one block names both. What it blocked for is on record (`state.nudged`); a turn that ends so again is
 allowed, and each gap goes into the factory's error record, which `factory check`, `factory status` and the page show.
 So a session that cannot run the commands is never looped, and a woken turn is held to its wake like any other
@@ -39,7 +39,7 @@ def decide(cfg, ident, session_id: str | None) -> str | None:
         return None
     hhmm = lambda ts: datetime.fromtimestamp(ts).strftime("%H:%M")
     unread = state.unread_wake(cfg, plan)
-    running = [r.name for r in records.running_workers(cfg) if r.plan == plan]
+    running = records.workers_of(cfg, plan)
     unwatched = bool(running) and not state.live_watchers(cfg, plan)
     if not unwatched:
         state.close_gap(cfg, plan)

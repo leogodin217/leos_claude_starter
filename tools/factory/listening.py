@@ -15,13 +15,14 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import os
+import re
 import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
 
 from . import records, state
-from .config import Config
+from .config import Config, kit_command
 
 LOOK_S = 1.0
 LEAST_S = 3.0        # a listener lives this long before it wakes: Claude Code stops hooks that exit 2 quickly in a row
@@ -103,7 +104,9 @@ def _why_not(cfg: Config, plan: str, beat: dict | None, last_ring: float, now: f
     if beat.get("state") == "ended":
         if beat.get("end_reason") == "clear":
             return "cleared", beat.get("at"), f"control was cleared (/clear) and is an ordinary session now: {again} there"
-        return "closed", beat.get("at"), f"control's session was closed: {again} in a session"
+        why = str(beat.get("end_reason") or "")
+        what = f"control left the plan ({why})" if why.startswith(state.NOW_CONTROLS) else "control's session was closed"
+        return "closed", beat.get("at"), f"{what}: {again} in a session"
     if not state.pid_alive(pid, started):
         return "gone", None, f"control's process is gone: resume it, or {again} in a session"
     if state.pid_stopped(pid):
@@ -111,6 +114,8 @@ def _why_not(cfg: Config, plan: str, beat: dict | None, last_ring: float, now: f
     if rec := _live(cfg, plan, pid, started):
         return LISTENING, rec["since"], ""
     live, detail = state.liveness(cfg, beat, False, "", now)
+    if live == "needs input" and now - beat.get("at", 0.0) > cfg.stale_minutes * 60:
+        return "stuck", beat.get("at"), "a question stands open in control's terminal, and nothing reaches it until that is answered"
     if live in ("stale", "long tool"):
         return "stuck", beat.get("at"), f"control is in the middle of something and gives no sign ({live}: {detail})"
     if live != "idle" or now - max(beat.get("at", 0.0), last_ring) < SETTLE_S:
@@ -173,10 +178,10 @@ def _wait(cfg: Config, plan: str, pid: int, started: str) -> str | None:
             new = [a for a in unread if _key(a) not in known]
             unwatched = gap.look(beat)
             if new or unwatched:
-                now = time.time()
+                now, line = time.time(), _line(plan, len(unread), unwatched)
                 note_rung(cfg, new, pid, started, now)
                 state.stamp_woke(cfg, plan, now)
-                return _line(plan, len(unread), unwatched)
+                return line
         time.sleep(LOOK_S)
     return None
 
@@ -184,7 +189,6 @@ def _wait(cfg: Config, plan: str, pid: int, started: str) -> str | None:
 def _line(plan: str, unread: int, unwatched: list[str]) -> str:
     """The bell. Never an answer's words: Claude Code tells the model that a wake is no approval, and an answer counts as
     read only when control read it in its inbox."""
-    from .orient import kit_command
     what = []
     if unread:
         what.append(f"{unread} answer{'s wait' if unread > 1 else ' waits'} in the inbox of plan {plan}")
@@ -211,16 +215,19 @@ class Gap:
             self.seen = False
             return []
         told = state.nudged(self.cfg, self.plan, beat.get("session_id"))
-        if beat.get("state") != "idle" or "gap" in told or "rung" in told:
+        said = "gap" in told or "rung" in told
+        if beat.get("state") != "idle" and not said:
             self.seen = False
             return []
         try:
-            running = [r.name for r in records.running_workers(self.cfg) if r.plan == self.plan]
+            running = records.workers_of(self.cfg, self.plan)
         except (OSError, subprocess.SubprocessError) as exc:  # a slow tmux must not make control deaf
             state.record_error("factory_listener", f"cannot look for workers without a watcher: {exc}")
             return []
-        seen, self.seen = self.seen, bool(running)
-        if not (seen and running):
+        if not running:
+            state.close_gap(self.cfg, self.plan)
+        seen, self.seen = self.seen, bool(running) and not said
+        if not (seen and self.seen):
             return []
         state.nudge(self.cfg, self.plan, beat.get("session_id"), rung=time.time())
         return running
@@ -229,10 +236,8 @@ class Gap:
 def _forget_dead(cfg: Config) -> None:
     """Remove the files of Claude processes that are gone (their names carry the start time, so no live one has them)."""
     for p in cfg.listeners_dir.iterdir() if cfg.listeners_dir.is_dir() else []:
-        if p.name.startswith("."):
-            continue  # a file somebody is writing right now
-        _, pid, started = p.stem.rsplit("-", 2)
-        if state.pid_alive(int(pid), started) is False:
+        of = re.fullmatch(r".+-(\d+)-(\d+)\.(lock|json|rung)", p.name)  # not one that is being written: .<name>.<random>
+        if of and not p.name.startswith(".") and state.pid_alive(int(of[1]), of[2]) is False:
             with contextlib.suppress(OSError):
                 p.unlink()
 

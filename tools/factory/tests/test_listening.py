@@ -4,6 +4,7 @@ it, by a stand-in for its process; who holds a plan; whether control listens, an
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import queue
@@ -18,6 +19,7 @@ from unittest import mock
 
 from factory import listening, records, state
 from factory.tests._kit import Kit
+from factory.tests._support import as_claude, watcher_of
 
 HOOKS = Path(__file__).resolve().parents[2] / "hooks"
 
@@ -128,6 +130,7 @@ class ProcessTests(Answers):
     def test_one_wake_for_all_and_an_answer_between_a_wake_and_the_next_listener_is_not_lost(self):
         self.answer("a1")
         self.answer("a2")
+        self.assertGreaterEqual(listening.LEAST_S, 2, "K1: under 2 s Claude Code stopped waking after nine")
         born = time.monotonic()
         c = self.start_control()
         r = c.listener_ends()
@@ -168,7 +171,7 @@ class ProcessTests(Answers):
         old = self.start_control("s-old")
         self.until(lambda: self.view()["listening"])
         new = self.start_control("s-new")
-        self.assertEqual(old.listener_ends()["code"], 0, "the older one's listener ends")
+        self.assertEqual(old.listener_ends(within=5)["code"], 0, "the older one's listener ends")
         old.happens("UserPromptSubmit", prompt="are you there?")
         self.answer()
         self.assertEqual(new.listener_ends()["code"], 2)
@@ -187,6 +190,8 @@ class ProcessTests(Answers):
         self.until(lambda: self.view()["reason"] == "suspended")
         os.kill(c.p.pid, signal.SIGCONT)
         self.until(lambda: self.view()["listening"])
+        os.kill(self.listener_pid(), signal.SIGSTOP)
+        self.until(lambda: not self.view()["listening"], within=2)
         os.kill(self.listener_pid(), signal.SIGKILL)
         self.until(lambda: not self.view()["listening"], within=2)
         self.assertEqual(self.view()["reason"], "busy", "its turn is under way: the turn's end starts the next")
@@ -217,11 +222,9 @@ class ListenTests(Answers):
 
     def setUp(self):
         super().setUp()
-        self.me = (os.getpid(), state.start_time(os.getpid()))
-        for target, name, value in ((listening, "LEAST_S", 0.0), (listening, "LOOK_S", 0.01), (listening, "LOCK_S", 0.05),
-                                    (listening, "BEAT_S", 0.3), (listening, "GAP_LOOK_S", 0.0),
-                                    (state, "claude_pid", lambda: self.me)):
-            p = mock.patch.object(target, name, value)
+        self.me = as_claude(self)
+        for name, value in (("LEAST_S", 0.0), ("LOOK_S", 0.01), ("LOCK_S", 0.05), ("BEAT_S", 0.3), ("GAP_LOOK_S", 0.0)):
+            p = mock.patch.object(listening, name, value)
             p.start()
             self.addCleanup(p.stop)
         state.mark_control(self.cfg, "s1", "/control fin")
@@ -275,7 +278,7 @@ class ListenTests(Answers):
         self.beat()
         self.add_tmux("claude-tst-a", self.worktree("composite", "sprint1"),
                       env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "fin"})
-        with mock.patch.object(records, "running_workers", wraps=records.running_workers) as looks:
+        with mock.patch.object(records, "workers_of", wraps=records.workers_of) as looks:
             line = self.listen()
         self.assertEqual(looks.call_count, 2, "one look alone may fall between a watcher and the next")
         self.assertIn("no watcher runs for plan fin while tst-a runs. Run now: cd ", line)
@@ -283,13 +286,23 @@ class ListenTests(Answers):
         self.assertIsNone(self.listen_a_moment(), "the same gap")
         self.beat()
         watcher = self.cfg.watchers_dir / "w.json"
-        state.write_json(watcher, {"pid": self.me[0], "pid_started": self.me[1], "plan": "fin"})
+        state.write_json(watcher, watcher_of(self.me, "fin"))
         self.assertIsNone(self.listen_a_moment(), "watched")
         watcher.unlink()
         self.beat(state="working")
         self.assertIsNone(self.listen_a_moment(), "control is at work: the guard sees to it when the turn ends")
         self.beat()
         self.assertIn("no watcher runs", self.listen(), "a new gap")
+        workers = self.tmux_state()
+        (self.root / "tmux.json").unlink()
+        self.assertIsNone(self.listen_a_moment(), "the worker ended")
+        self.beat()
+        self.add_tmux("claude-tst-b", Path(workers["claude-tst-a"]["path"]),
+                      env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "fin"})
+        self.assertIn("while tst-b runs", self.listen(), "the next worker is a new gap")
+        self.beat()
+        state.write_json(self.cfg.nudges_dir / "fin.json", {"session_id": "s1", "gap": 1.0})
+        self.assertIsNone(self.listen_a_moment(), "the guard said it already")
 
     def test_the_files_of_dead_processes_go(self):
         self.beat()
@@ -297,6 +310,7 @@ class ListenTests(Answers):
         dead = self.cfg.listeners_dir / "fin-4194300-1.lock"
         dead.parent.mkdir()
         dead.touch()
+        (self.cfg.listeners_dir / "notes.txt").touch()  # not the kit's: no reason to fail
         written_now = self.cfg.listeners_dir / f".fin-{self.me[0]}-{self.me[1]}.json.x7"
         written_now.touch()
         self.listen()
@@ -307,7 +321,7 @@ class ListenTests(Answers):
     def test_a_tmux_that_does_not_answer_does_not_end_it(self):
         self.beat()
         threading.Timer(0.1, self.answer).start()
-        with mock.patch.object(records, "running_workers", side_effect=subprocess.TimeoutExpired("tmux", 10)):
+        with mock.patch.object(records, "workers_of", side_effect=subprocess.TimeoutExpired("tmux", 10)):
             self.assertIn("1 answer waits", self.listen())
         self.assertIn("cannot look for workers", next(iter(state.read_json(self.errors))))
 
@@ -321,7 +335,8 @@ class ListenTests(Answers):
                 ({"pid_started": "1"}, "gone", None),
                 ({"state": "working", "at": now - 5}, "busy", None),
                 ({"state": "idle", "at": now - 5}, "busy", None),
-                ({"state": "needs-input", "at": now - 5000}, "busy", None),
+                ({"state": "needs-input", "at": now - 60}, "busy", None),
+                ({"state": "needs-input", "at": now - 5000}, "stuck", now - 5000),
                 ({"state": "working", "at": now - 5000}, "stuck", now - 5000),
                 ({"state": "in-tool", "at": now - 5000, "tool_started": now - 5000}, "stuck", now - 5000),
                 ({"state": "idle", "at": now - 60}, "no_listener", None)):
@@ -331,6 +346,28 @@ class ListenTests(Answers):
                 self.assertEqual((v["listening"], v["reason"], v["since"]), (False, reason, since))
                 self.assertIn(reason, listening.REASONS)
                 self.assertTrue(v["text"])
+        self.beat()
+        listening.note_rung(self.cfg, [self.answer()], *self.me, now)
+        self.assertEqual(self.view()["reason"], "busy", "just woken: the next listener is on its way")
+
+    def test_a_start_waits_for_the_lock_of_a_listener_that_is_about_to_end(self):
+        self.beat()
+        self.answer()
+        path = self.cfg.listeners_dir / f"fin-{self.me[0]}-{self.me[1]}.lock"
+        path.parent.mkdir()
+        with mock.patch.object(listening, "LOCK_S", 5.0):
+            with open(path, "a") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                threading.Timer(0.3, fcntl.flock, [held, fcntl.LOCK_UN]).start()
+                self.assertIsNotNone(self.listen())
+
+    def test_nothing_is_noted_as_announced_before_there_is_a_line_to_announce_it(self):
+        self.beat()
+        self.answer()
+        with mock.patch.object(listening, "_line", side_effect=ImportError):
+            with self.assertRaises(ImportError):
+                self.listen()
+        self.assertIsNotNone(self.listen())
 
     def test_the_command_a_pages_host_calls_and_what_control_reads(self):
         self.beat()
@@ -367,12 +404,46 @@ class HolderTests(Answers):
 
     def setUp(self):
         super().setUp()
-        self.me = (os.getpid(), state.start_time(os.getpid()))
+        self.me = as_claude(self)
 
     def record(self, sid: str, name: str = "PostToolUse", takes_over=False, ident="control-fin", **fields) -> None:
-        with mock.patch.object(state, "claude_pid", return_value=self.me):
-            state.record_beat(self.cfg, state.Identity(ident, "control"),
-                              {"hook_event_name": name, "session_id": sid, **fields}, takes_over=takes_over)
+        state.record_beat(self.cfg, state.Identity(ident, "control"),
+                          {"hook_event_name": name, "session_id": sid, **fields}, takes_over=takes_over)
+
+    def test_a_clear_whose_end_was_never_told_ends_control_all_the_same(self):
+        self.record("s1", takes_over=True)
+        state.start_conversation(self.cfg, {"hook_event_name": "SessionStart", "session_id": "s1", "source": "compact"})
+        self.assertNotEqual(self.view()["reason"], "cleared", "the same conversation goes on")
+        state.start_conversation(self.cfg, {"hook_event_name": "SessionStart", "session_id": "s2", "source": "clear"})
+        self.assertEqual(self.view()["reason"], "cleared")
+
+    def test_an_event_of_the_older_control_under_way_does_not_undo_a_takeover(self):
+        old = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(old.wait)
+        self.addCleanup(old.kill)
+        older = (old.pid, state.start_time(old.pid))
+        real, writing = state.write_json, threading.Event()
+
+        def slow(path, data):
+            if data.get("session_id") == "s-old" and data.get("event") == "PreToolUse":
+                writing.set()
+                time.sleep(0.3)  # it has read the beat, and writes only now
+            real(path, data)
+        with mock.patch.object(state, "claude_pid", return_value=older):
+            self.record("s-old", takes_over=True)
+        by_thread = threading.local()
+        with mock.patch.object(state, "claude_pid", lambda start=None: getattr(by_thread, "pid", self.me)), \
+                mock.patch.object(state, "write_json", slow):
+            def older_event():
+                by_thread.pid = older
+                self.record("s-old", "PreToolUse")
+            t = threading.Thread(target=older_event)
+            t.start()
+            writing.wait(5)
+            self.record("s-new", "UserPromptSubmit", takes_over=True)
+            t.join()
+        beat = state.control_beat(self.cfg, "fin")
+        self.assertEqual((beat["session_id"], beat["previous"]["session_id"]), ("s-new", "s-old"))
 
     def test_the_end_of_the_old_conversation_told_late_does_not_end_the_new_one(self):
         self.record("s1", takes_over=True)
@@ -386,7 +457,9 @@ class HolderTests(Answers):
         self.record("s1", takes_over=True)
         self.record("s1", "UserPromptSubmit", takes_over=True, ident="control-oth")
         self.assertEqual(state.control_beat(self.cfg, "oth")["state"], "working")
-        self.assertEqual(self.view()["reason"], "closed")
+        v = self.view()
+        self.assertEqual(v["reason"], "closed")
+        self.assertIn("control left the plan (its session is control-oth now)", v["text"])
 
     def test_an_older_control_that_holds_the_plan_again_is_not_told_to_close_itself(self):
         me = {"pid": self.me[0], "pid_started": self.me[1], "session_id": "s1", "cwd": "/eco"}

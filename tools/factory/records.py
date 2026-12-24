@@ -11,6 +11,7 @@ import subprocess
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Iterator
 
 from . import plans, state
 from .config import Config, Repo
@@ -124,19 +125,29 @@ class Running:
     branch: str | None
 
 
-def running_workers(cfg: Config) -> list[Running]:
-    """Worker sessions running now: a live tmux session <prefix><name> with FACTORY_ROLE=worker whose pane has
-    not exited, each with its plan, worktree and branch (design D11: a session idle for hours still needs a
-    watcher, so tmux decides, not heartbeats)."""
-    out = []
+def _workers(cfg: Config) -> Iterator[tuple[str, str, str | None]]:
+    """(name, tmux session, plan) of each worker session running now: a live tmux session <prefix><name> with
+    FACTORY_ROLE=worker whose pane has not exited (design D11: a session idle for hours still needs a watcher, so tmux
+    decides, not heartbeats)."""
     for name in sorted(state._tmux_sessions(cfg.tmux_prefix)):
         session = f"{cfg.tmux_prefix}{name}"
         env = tmux_env(session)
-        if env.get("FACTORY_ROLE") != "worker" or pane_dead(session):
-            continue
+        if env.get("FACTORY_ROLE") == "worker" and not pane_dead(session):
+            yield name, session, plan_of(cfg, name, env)
+
+
+def workers_of(cfg: Config, plan: str) -> list[str]:
+    """The names of the plan's running workers, without asking git: for the hooks."""
+    return [name for name, _, of in _workers(cfg) if of == plan]
+
+
+def running_workers(cfg: Config) -> list[Running]:
+    """Every running worker with its plan, worktree and branch."""
+    out = []
+    for name, session, plan in _workers(cfg):
         r = tmux("display-message", "-p", "-t", f"={session}:", "#{session_path}")
         path = r.stdout.strip() if r.returncode == 0 else ""
-        out.append(Running(name, plan_of(cfg, name, env), path, branch_of(Path(path)) if path else None))
+        out.append(Running(name, plan, path, branch_of(Path(path)) if path else None))
     return out
 
 

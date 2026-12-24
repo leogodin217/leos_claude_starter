@@ -18,6 +18,11 @@ The heartbeat `beats/control-P.json` becomes the one record of it:
 - `/clear` ends the role: the conversation no longer holds the skill. The session is control again when `/control P` is
   typed, also where its tmux name or `FACTORY_ROLE=control` made it control before.
 - A session that types `/control Q` no longer holds P.
+- When a process starts another conversation (`SessionStart` with another session id), what the earlier one held has
+  ended, also when its `SessionEnd` was never told: Claude Code gives that hook little time.
+- Changes are made under a lock, so an event of the older control under way does not undo a takeover.
+- **Only the holder marks answers as read.** While another live session holds P, `wake`, `orient --mark-seen` and
+  `inbox --mark-seen` refuse, and say that that session took over. Reading without marking is anybody's.
 
 ## 2. The listener (`hooks/factory_listener.py`, `factory/listening.py`)
 
@@ -45,7 +50,7 @@ An `asyncRewake` hook on SessionStart, UserPromptSubmit and Stop. Outside a cont
 | `busy` | It is in a turn with no listener for the moment (just woken); it listens again when the turn goes on or ends |
 | `no_control`, `closed`, `cleared`, `gone` | No control session was ever seen; it was closed; `/clear`; its process died |
 | `suspended` | Ctrl-Z: its process is stopped |
-| `stuck` | In a turn, no listener, and no sign of life for longer than `[liveness]` allows |
+| `stuck` | In a turn, no listener, and no sign of life for longer than `[liveness]` allows; or a question stands open in its terminal that long |
 | `no_listener` | Open and idle without a listener: the hook is not installed, or came after its last event, or was stopped. One prompt starts it |
 
 A process counts only when its pid has the recorded start time and it is neither stopped nor a zombie. `since` is when
@@ -73,6 +78,9 @@ session that no longer holds the plan is not held to its wakes.
   2. the listener: worker of P running, no watcher, control idle, seen at two looks a minute apart: it rings, once per gap.
      This is the only one that sees a control resumed in a new process, whose watcher died with the old one;
   3. the guard, at the end of every turn.
+- **A watcher belongs to a Claude process:** its end wakes that one only. It counts for P only when that process holds P,
+  and it ends by itself when its Claude is gone or has lost the plan. Without this a leftover watcher, which has no time
+  limit any more, would hide a worker from control for good.
 - With no worker of P running, `orient` and `wake` say that no watcher is needed.
 
 ## 6. Ways to go deaf
@@ -98,6 +106,7 @@ exits 2. All leave the session standing at the question.
 
 1. **The heartbeat says who holds the plan.** Lost: a claim file (a second truth beside `beats`, to be kept in step);
    taking the identity away from the older session (it would also lose the guard rules while it still acts as control).
+   The review's objection, accepted: it must lose the power to mark answers as read (§1).
 2. **The holder is a process, not a session id.** A listener survives `/compact` and in-app changes, and its wake reaches
    whatever conversation the process shows. Lost: the session id (deaf after `/clear` and `/control P` until a turn ends).
 3. **`/clear` takes the role however it was got.** Lost: only when it came from the prompt (a control named by tmux would

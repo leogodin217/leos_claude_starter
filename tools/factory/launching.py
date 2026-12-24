@@ -108,14 +108,14 @@ LOOK_S = 20
 
 def trust_step(cfg: Config, name: str, data: dict) -> Step:
     """Look whether the new session stands at Claude Code's trust question. Trusting a folder is the owner's to decide:
-    it is left unanswered, and data["trust"] says that the owner is waited for."""
+    it is left unanswered, and data["trust"] says that it was asked."""
     session = f"{cfg.tmux_prefix}{name}"
     started = time.time()
 
     def look():
         for _ in range(LOOK_S):
             if state.asks_trust(state._screen_tail(cfg.tmux_prefix, name)):
-                data["trust"] = session
+                data["trust"] = True
                 return "it asks whether to trust its folder; left unanswered"
             if ((state.read_json(cfg.beats_dir / f"{name}.json") or {}).get("at") or 0) >= started:
                 return "no: its hooks report"
@@ -124,11 +124,12 @@ def trust_step(cfg: Config, name: str, data: dict) -> Step:
     return Step(f"trust-{name}", "look whether it asks to trust its folder", f"(in the kit) read {session}'s screen", look)
 
 
-def started_or_waits(code: int, data: dict) -> int:
-    """`code`, or WAITING after saying that the owner has to answer the trust question."""
-    if code != DONE or not data.get("trust"):
+def started_or_waits(cfg: Config, name: str, code: int, data: dict) -> int:
+    """`code`, or WAITING after saying that the owner has to answer the trust question. It looks again: a resumed relaunch
+    may come here after the answer."""
+    if code != DONE or not data.get("trust") or not state.asks_trust(state._screen_tail(cfg.tmux_prefix, name)):
         return code
-    session = data["trust"]
+    session = f"{cfg.tmux_prefix}{name}"
     print(f"THE OWNER MUST ANSWER: {session} stands at Claude Code's question whether to trust its folder, and does "
           f"nothing until then. In a terminal: tmux attach -t {session} (choose Yes to go on, then Ctrl-b d to leave). "
           "Nobody else answers it, and nothing needs to be launched again.")
@@ -206,7 +207,7 @@ def launch(cfg: Config, plan_name: str | None, name: str, worktree: str, brief: 
     exe = launch_checks(p, cfg, repo, name, b)
     if p.refused:
         return p.refuse()
-    return started_or_waits(p.run(launch_steps(cfg, plan, repo, name, wt, branch, b, None, exe, p.data)), p.data)
+    return started_or_waits(cfg, name, p.run(launch_steps(cfg, plan, repo, name, wt, branch, b, None, exe, p.data)), p.data)
 
 
 # ---------------------------------------------------------------- relaunch
@@ -434,7 +435,7 @@ def relaunch(cfg: Config, name: str, sha: str, new_name: str | None, notes: list
         return f"wrote {cont}"
 
     line = f"{name} HANDOFF READY at {key[:9]} (pushed as a backup); {nxt} launched in {wt} from {brief} + {cont}"
-    return started_or_waits(p.run([
+    return started_or_waits(cfg, nxt, p.run([
         push_step(wt, rec.branch, key, f"push {rec.branch} to origin as a backup"),
         stop_step(session),
         close_step(cfg, res),

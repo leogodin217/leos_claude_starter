@@ -5,8 +5,8 @@ It prints what `orient --plan P --mark-seen` shows (the plan's inbox answers, no
 asks), then each session of P whose liveness or report changed since the last wake, with its whole latest report
 and its status file's phase, waiting on and ask, then the exact command for the next watcher. It writes the plan's
 wake stamp (`<state_dir>/wakes/<P>.json`), which the watch guard compares with the woke stamp of the watcher and the
-listener. Read only
-otherwise; `--dry-run` writes no stamp and marks nothing seen.
+listener. Read only otherwise; `--dry-run` writes no stamp and marks nothing seen. In a session that is not the plan's
+control while another one is, it refuses.
 """
 
 from __future__ import annotations
@@ -47,6 +47,9 @@ def wake(cfg: Config, plan_name: str | None, dry_run: bool) -> int:
     except plans.PlanError as exc:
         print(f"wake: {exc}")
         return 2
+    if not dry_run and (why := state.not_its_control(cfg, plan.short_name)):
+        print(f"wake: {why}")
+        return 1
     print("\n".join(lines(cfg, plan, dry_run)))
     return 0
 

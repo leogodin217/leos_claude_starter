@@ -26,6 +26,7 @@ def main() -> None:
         from factory import config, state
 
         cfg = config.load()
+        state.start_conversation(cfg, event)
         ident, takes_over = state.of_event(cfg, event)
         if ident:
             state.record_beat(cfg, ident, event, takes_over=takes_over)

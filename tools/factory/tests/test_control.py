@@ -12,6 +12,7 @@ from unittest import mock
 
 from factory import cli, state
 from factory.tests._kit import PLAN, Kit
+from factory.tests._support import as_claude, watcher_of
 
 HOOKS = __import__("pathlib").Path(__file__).resolve().parents[2] / "hooks"
 
@@ -78,6 +79,10 @@ class IdentityTests(Kit):
 
 
 class WatcherTests(Kit):
+    def setUp(self):
+        super().setUp()
+        self.me = as_claude(self)
+
     def test_watch_registers_while_it_runs_and_removes_itself(self):
         seen = []
         with mock.patch.object(cli, "time", mock.Mock(wraps=time, sleep=lambda _: seen.append(state.live_watchers(self.cfg, "fin")))):
@@ -88,11 +93,53 @@ class WatcherTests(Kit):
         self.assertEqual(list(self.cfg.watchers_dir.glob("*.json")), [])
 
     def test_a_watcher_counts_for_its_plan_and_an_unfiltered_one_for_every_plan(self):
-        me = {"pid": os.getpid(), "pid_started": state._stat(os.getpid())[20]}
-        state.write_json(self.cfg.watchers_dir / "1.json", {**me, "plan": "other"})
+        state.write_json(self.cfg.watchers_dir / "1.json", watcher_of(self.me, "other"))
         self.assertEqual(state.live_watchers(self.cfg, "fin"), [])
-        state.write_json(self.cfg.watchers_dir / "2.json", {**me, "plan": None})
+        state.write_json(self.cfg.watchers_dir / "2.json", watcher_of(self.me, None))
         self.assertEqual([w["plan"] for w in state.live_watchers(self.cfg, "fin")], [None])
+
+    def test_a_watcher_that_would_wake_somebody_else_does_not_count(self):
+        path = self.cfg.watchers_dir / "1.json"
+        for whose, claude in (("a dead control's", (4194300, "1")), ("a terminal's", (None, None))):
+            with self.subTest(whose):
+                state.write_json(path, watcher_of(claude, "fin"))
+                self.assertEqual(state.live_watchers(self.cfg, "fin"), [])
+        state.write_json(path, watcher_of(self.me, "fin"))
+        beat = {"session_id": "s", "state": "idle", "pid": self.me[0], "pid_started": self.me[1]}
+        state.write_json(self.cfg.beats_dir / "control-fin.json", beat)
+        self.assertEqual(len(state.live_watchers(self.cfg, "fin")), 1)
+        state.write_json(self.cfg.beats_dir / "control-fin.json", {**beat, "pid": 1, "pid_started": state.start_time(1)})
+        self.assertEqual(state.live_watchers(self.cfg, "fin"), [], "a replaced control's")
+
+    def test_a_watcher_ends_when_its_control_died_or_lost_the_plan(self):
+        gone = subprocess.Popen(["true"])
+        with mock.patch.object(state, "claude_pid", return_value=(gone.pid, state.start_time(gone.pid))):
+            gone.wait()
+            self.assertEqual(self.factory("watch", "--plan", "fin", "--interval", "0"), (0, ""))
+        other = {"session_id": "new", "state": "idle", "pid": 1, "pid_started": state.start_time(1), "cwd": "/b"}
+        takeover = lambda _: state.write_json(self.cfg.beats_dir / "control-fin.json", other)
+        with mock.patch.object(cli, "time", mock.Mock(wraps=time, sleep=takeover)):
+            code, out = self.factory("watch", "--plan", "fin", "--interval", "0")
+        self.assertIn("this watcher ends: the control of plan fin is another session (pid 1, in /b)", out)
+        self.assertIsNone(state.unread_wake(self.cfg, "fin"), "the other control was not woken")
+        code, out = self.factory("watch", "--plan", "fin", "--interval", "0", "--timeout", "0.001")
+        self.assertIn("no change in", out, "a session that only looks on may watch")
+
+    def test_only_the_plans_control_marks_its_answers_as_read(self):
+        state.write_json(self.cfg.beats_dir / "control-fin.json", {
+            "session_id": "new", "state": "idle", "pid": 1, "pid_started": state.start_time(1), "cwd": "/b"})
+        state.write_answer(self.cfg, {"id": "a1", "session": "x", "question": "Q?", "plan": "fin"}, "yes")
+        for cmd in (["wake"], ["orient", "--mark-seen"], ["inbox", "--mark-seen"], ["inbox", "--mark-seen", "--plan", "fin"]):
+            with self.subTest(cmd):
+                code, out = self.factory(*cmd)
+                self.assertEqual(code, 1)
+                self.assertIn("the control of plan fin is another session (pid 1, in /b)", out)
+        self.assertEqual(len(state.inbox(self.cfg, plan="fin")), 1)
+        self.assertFalse(self.cfg.wakes_dir.exists())
+        for cmd in (["wake", "--dry-run"], ["orient"], ["inbox"]):
+            self.assertEqual(self.factory(*cmd)[0], 0, "reading is anybody's")
+        state.write_json(self.cfg.beats_dir / "control-fin.json", {"session_id": "s", "state": "ended"})
+        self.assertEqual(self.factory("wake")[0], 0)
 
     def test_a_dead_watcher_does_not_count_and_is_cleared_at_the_next_registration(self):
         dead = subprocess.Popen(["true"])
@@ -114,6 +161,7 @@ class WatchGuardTests(Kit):
         self.wt = self.worktree("composite", "sprint1")
         self.add_tmux("claude-tst-a", self.wt, env={"FACTORY_ROLE": "worker", "FACTORY_PLAN": "fin"})
         state.mark_control(self.cfg, "sid-ctl", "/control fin")
+        self.me = as_claude(self)
 
     def stop(self, sid="sid-ctl", active=False, **env) -> tuple[str, dict]:
         """`active`: what Claude Code sends as stop_hook_active, in every turn a hook woke; it decides nothing."""
@@ -126,7 +174,7 @@ class WatchGuardTests(Kit):
 
     def watcher(self, plan):
         state.write_json(self.cfg.watchers_dir / f"w-{plan}.json",
-                         {"pid": os.getpid(), "pid_started": state._stat(os.getpid())[20], "plan": plan})
+                         watcher_of(self.me, plan))
 
     def test_blocks_naming_the_sessions_and_the_commands(self):
         out, errors = self.stop()

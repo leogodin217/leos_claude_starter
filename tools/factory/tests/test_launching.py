@@ -121,12 +121,12 @@ class LaunchTests(Kit):
         self.assertEqual(asked(None, "do you trust this folder"), "no heartbeat")
 
     def test_a_session_that_reports_is_not_looked_at_for_long(self):
-        pauses = launching.time.sleep
         state.write_json(self.cfg.beats_dir / "tst-a.json", {"at": time.time() + 60})
-        code, out = self.factory("launch", "tst-a", str(self.wt), "briefs/sprint1.md")
+        with mock.patch.object(state, "_screen_tail", return_value="") as looks:
+            code, out = self.factory("launch", "tst-a", str(self.wt), "briefs/sprint1.md")
         self.assertEqual(code, 0, out)
         self.assertIn("no: its hooks report", out)
-        self.assertLess(pauses.call_count, launching.LOOK_S)
+        self.assertEqual(looks.call_count, 1)
 
 
 RSESSION = Path(__file__).resolve().parents[3] / ".claude" / "skills" / "remote-session" / "rsession"
@@ -214,6 +214,14 @@ class RelaunchTests(Kit):
         self.assertEqual(code, 3, out)
         self.assertIn("THE OWNER MUST ANSWER: claude-tst-b stands at", out)
         self.assertIn("tst-b launched in", (self.control / "DECISIONS.md").read_text())
+
+    def test_a_resumed_relaunch_does_not_ask_for_an_answer_already_given(self):
+        with mock.patch.dict(os.environ, {"FAKE_TMUX_SCREEN": LaunchTests.TRUST}), \
+                mock.patch.object(launching.procedures, "append_decision", side_effect=OSError("disk full")):
+            self.assertEqual(self.relaunch()[0], 1)
+        code, out = self.relaunch()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("THE OWNER MUST ANSWER", out)
 
     def test_the_whole_relaunch(self):
         code, out = self.relaunch("--note", "Mind the gate.")

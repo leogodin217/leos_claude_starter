@@ -272,7 +272,7 @@ def cmd_watch(cfg, args) -> int:
     short = plan.short_name if plan else None
     deadline = None if args.timeout is None else time.time() + args.timeout * 60
 
-    def view():
+    def view(cfg):
         sess = state.sessions(cfg, screens=True)
         return {s.name: (s.liveness, s.detail, _long_background(s)) for s in sess
                 if (s.in_tmux or s.beat) and (s.beat or {}).get("role") != "control"
@@ -281,11 +281,18 @@ def cmd_watch(cfg, args) -> int:
     reg = state.register_watcher(cfg, short)
     try:
         code = _watch(cfg, args, short, deadline, view)
-        for name in [short] if short else [p.short_name for p in cfg.controlled_plans()]:
+        for name in _told_plans(cfg.fresh(), short):
             state.close_gap(cfg, name)  # it watched, and ended as it should: a watcher missing from here on is a new gap
         return code
     finally:
         reg.unlink(missing_ok=True)
+
+
+def _told_plans(cfg, short: str | None) -> list[str]:
+    """The plans whose control this watcher's end wakes: of its own, or of every one, those its Claude process holds."""
+    claude = state.claude_pid()
+    return [p for p in ([short] if short else [p.short_name for p in cfg.controlled_plans()])
+            if state.wakes_control(cfg, p, *claude)]
 
 
 def _long_background(s) -> str | None:
@@ -300,13 +307,21 @@ LONG_BACKGROUND_KEEP_S = 7 * 86400
 
 
 def _watch(cfg, args, short, deadline, view) -> int:
-    before = view()
+    before = view(cfg)
+    claude = state.claude_pid()
+    held = bool(short) and state.wakes_control(cfg, short, *claude)
     seen_answers = {a["id"] for a in state.inbox(cfg, plan=short)}
     problems_before = set(state.check(cfg))
     woken = state.read_json(cfg.long_background_file) or {}
     while True:  # one look after the first pause, however short the timeout
         time.sleep(args.interval)
-        now_view = view()
+        if claude[0] and not state.pid_alive(*claude):
+            return 0  # nobody is left to be woken
+        if held and (why := state.not_its_control(cfg, short)):
+            print(f"this watcher ends: {why}")
+            return 0
+        cfg = cfg.fresh()
+        now_view = view(cfg)
         changes, long_keys = [], []
         for name, (live, detail, key) in now_view.items():
             old = before.get(name, (None, None, None))[0]
@@ -329,9 +344,9 @@ def _watch(cfg, args, short, deadline, view) -> int:
                 now = time.time()
                 woken = {k: t for k, t in woken.items() if now - t < LONG_BACKGROUND_KEEP_S}
                 state.write_json(cfg.long_background_file, {**woken, **{k: now for k in long_keys}})
-            listening.note_rung(cfg, new_answers, *state.claude_pid(), time.time())
+            listening.note_rung(cfg, new_answers, *claude, time.time())
             print("\n".join(changes))
-            woke = [short] if short else [p.short_name for p in cfg.controlled_plans()]
+            woke = _told_plans(cfg, short)
             for plan in woke:
                 state.stamp_woke(cfg, plan)
             for plan in woke:  # the last line names control's next command (the watch guard holds it to it)
@@ -364,7 +379,13 @@ def _listening_line(v: dict) -> str:
 
 def cmd_inbox(cfg, args) -> int:
     plan = plan_arg(cfg, args.plan)
-    items = state.inbox(cfg, mark_seen=args.mark_seen, plan=plan.short_name if plan else None)
+    of = plan.short_name if plan else None
+    if args.mark_seen:
+        for name in sorted({a["plan"] for a in state.inbox(cfg, plan=of) if a.get("plan")}):
+            if why := state.not_its_control(cfg, name):
+                print(f"inbox --mark-seen: {why}", file=sys.stderr)
+                return 1
+    items = state.inbox(cfg, mark_seen=args.mark_seen, plan=of)
     if args.json:
         print(json.dumps(items, indent=1))
     else:

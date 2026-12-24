@@ -305,16 +305,18 @@ def background_shells(pid: int | None, children: dict[int, list[int]]) -> list[t
 
 def register_watcher(cfg: Config, plan: str | None, now: float | None = None) -> Path:
     """Register this process as a running `factory watch` for `plan` (None: every plan) in
-    `<state_dir>/watchers/<pid>.json`; the caller removes the file when it stops. Files of watchers no longer
-    alive (killed, so they could not remove theirs) are removed here."""
+    `<state_dir>/watchers/<pid>.json`, with the Claude process it runs in: its end wakes that one and no other. The
+    caller removes the file when it stops. Files of watchers no longer alive (killed, so they could not remove theirs)
+    are removed here."""
     for w in _watcher_files(cfg):
         if not w[1]:
             w[0].unlink(missing_ok=True)
     pid = os.getpid()
     st = _stat(pid)
     path = cfg.watchers_dir / f"{pid}.json"
-    write_json(path, {"pid": pid, "pid_started": st[20] if st else None, "plan": plan,
-                      "since": time.time() if now is None else now})
+    claude, claude_started = claude_pid()
+    write_json(path, {"pid": pid, "pid_started": st[20] if st else None, "plan": plan, "claude": claude,
+                      "claude_started": claude_started, "since": time.time() if now is None else now})
     return path
 
 
@@ -329,8 +331,10 @@ def _watcher_files(cfg: Config) -> list[tuple[Path, dict | None]]:
 
 
 def live_watchers(cfg: Config, plan: str | None = None) -> list[dict]:
-    """Watchers alive (pid and start time); with `plan`, those that wake on it: its own and unfiltered ones."""
-    return [w for _, w in _watcher_files(cfg) if w and (plan is None or w.get("plan") in (None, plan))]
+    """Watchers alive (pid and start time); with `plan`, those that wake its control on it: for the plan or unfiltered, and
+    run by the process that holds the plan. One left by a dead or a replaced control wakes nobody who could act."""
+    return [w for _, w in _watcher_files(cfg) if w and (plan is None or w.get("plan") in (None, plan) and
+                                                       wakes_control(cfg, plan, w.get("claude"), w.get("claude_started")))]
 
 
 # ---------------------------------------------------------------- wakes (design D11, amended 2026-12-20)
@@ -408,6 +412,24 @@ def control_beat(cfg: Config, plan: str) -> dict | None:
     return read_json(cfg.beats_dir / f"{CONTROL_PREFIX}{plan}.json")
 
 
+def wakes_control(cfg: Config, plan: str, pid: int | None, started: str | None) -> bool:
+    """Whether a background task that ends in this Claude process wakes the plan's control: the process lives and holds the
+    plan, or no control of it was ever seen."""
+    beat = control_beat(cfg, plan)
+    return bool(pid_alive(pid, started)) and (not beat or (beat.get("pid"), beat.get("pid_started")) == (pid, started))
+
+
+def not_its_control(cfg: Config, plan: str) -> str | None:
+    """Why this command may not mark the plan's answers as read: a live session elsewhere is its control, and would never
+    hear of them. None when it may."""
+    beat = control_beat(cfg, plan)
+    if not held_by_another(beat, None, *claude_pid()):
+        return None
+    return (f"the control of plan {plan} is another session (pid {beat['pid']}, in {beat.get('cwd')}), and what waits for it "
+            "is not marked as read from here. If this session was its control, that one took over: do nothing more for "
+            "the plan")
+
+
 def held_by_another(beat: dict | None, session_id: str | None, pid: int | None, started: str | None) -> bool:
     """Whether a session in another live process holds the plan of this control heartbeat."""
     return bool(beat and beat.get("session_id") not in (None, session_id) and beat.get("state") != "ended"
@@ -415,26 +437,54 @@ def held_by_another(beat: dict | None, session_id: str | None, pid: int | None, 
                 and pid_alive(beat.get("pid"), beat.get("pid_started")))
 
 
-def _leave_other_plans(cfg: Config, ident: Identity, pid: int | None, started: str | None, now: float) -> None:
-    """A process that took a plan over no longer controls the plan it had before."""
+@contextlib.contextmanager
+def _control_lock(cfg: Config):
+    """Around every change of a control's heartbeat: two sessions write there, and an older one's event under way must not
+    undo a takeover. Not re-entrant."""
+    cfg.beats_dir.mkdir(parents=True, exist_ok=True)
+    with open(cfg.beats_dir / "control.lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+NOW_CONTROLS = "its session is "
+"""Begins the end_reason of a control whose session took another plan."""
+
+
+def _leave_plans(cfg: Config, reason: str, now: float, but_name: str | None = None, but_session: str | None = None) -> None:
+    """This Claude process no longer controls any plan, except as `but_name` or in the conversation `but_session`."""
+    pid, started = claude_pid()
     for p in cfg.beats_dir.glob(f"{CONTROL_PREFIX}*.json") if pid else []:
         beat = read_json(p) or {}
-        if p.stem != ident.name and (beat.get("pid"), beat.get("pid_started")) == (pid, started) \
-                and beat.get("state") != "ended":
-            write_json(p, {**beat, "state": "ended", "end_reason": f"its session is {ident.name} now", "at": now})
+        if p.stem != but_name and (but_session is None or beat.get("session_id") != but_session) \
+                and (beat.get("pid"), beat.get("pid_started")) == (pid, started) and beat.get("state") != "ended":
+            write_json(p, {**beat, "state": "ended", "end_reason": reason, "at": now})
+
+
+def start_conversation(cfg: Config, event: dict) -> None:
+    """At SessionStart: whatever another conversation of this process controlled has ended. Its SessionEnd said so before,
+    unless that hook did not get to run: Claude Code gives it little time."""
+    if event.get("hook_event_name") == "SessionStart" and event.get("session_id"):
+        with _control_lock(cfg):
+            _leave_plans(cfg, event.get("source") or "", time.time(), but_session=event["session_id"])
 
 
 def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = None, takes_over: bool = False) -> dict:
-    """Fold one hook event into the session's beat file and return it. A control's beat takes events of the session
-    that holds the plan only (`control_beat`); `takes_over`: this event makes the session that one."""
-    now = time.time() if now is None else now
+    """Fold one hook event into the session's beat file and return it (`_record_beat`); a control's under its lock."""
+    with _control_lock(cfg) if ident.role == "control" else contextlib.nullcontext():
+        return _record_beat(cfg, ident, event, time.time() if now is None else now, takes_over)
+
+
+def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_over: bool) -> dict:
+    """A control's beat takes events of the session that holds the plan only (`control_beat`); `takes_over`: this event
+    makes the session that one."""
     path = cfg.beats_dir / f"{ident.name}.json"
     beat = read_json(path) or {}
     name = event.get("hook_event_name", "")
     pid, started = claude_pid()
     new_session = beat.get("session_id") != event.get("session_id")
     if ident.role == "control" and takes_over:
-        _leave_other_plans(cfg, ident, pid, started, now)
+        _leave_plans(cfg, f"{NOW_CONTROLS}{ident.name} now", now, but_name=ident.name)
     elif ident.role == "control" and new_session and (
             held_by_another(beat, event.get("session_id"), pid, started)
             # the end of the conversation before `/clear`, told after the new one took over
