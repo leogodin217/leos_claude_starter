@@ -82,8 +82,8 @@ how far it goes, not the title again. A step that is done is named in `entry` by
 title in plain words.
 
 **`promises`**: `{"id", "entry", "state", "said", "rows", "proof", "sources"}`, one for each promise entry. `state`, `proof` and each row are the
-entry's own, unchanged; of several rows, keep the one or two that show it best, and any that answers what a decision or an earlier brief expected. `said`: the promise in one short sentence. When the entry has `beyond`, so has
-yours: `what`, `detail`, and `word` or `because` if the entry has that one; `word` is what the owner said about it, as a sentence to them that names the day when the
+entry's own, unchanged; of several rows, keep the one or two that show it best, and any that answers what a decision or an earlier brief expected. `said`: the promise in one short sentence. When the entry has `missed` (what did
+not come as it said) or `beyond` (what else moved), so has yours: `what`, `detail`, and `word` or `because` if the entry has that one; `word` is what the owner said about it, as a sentence to them that names the day when the
 records do ("You accepted it on 23 December."). `nothing_else` only when the entry has it. `note`: only what the owner would misread without it, such as a result that
 missed what was planned. A slight one gets `"weight": "small"`, one row and no note.
 

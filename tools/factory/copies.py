@@ -115,8 +115,24 @@ def fault(cfg: Config, name: str, old: str) -> str | None:
         return str(exc)
 
 
-def keep(cfg: Config, name: str, old: str) -> str:
-    """Keep what is at `old`; the copy's id. An id is kept already, and so is content that is there."""
+READERS = "readers.json"
+"""In the state folder: what readers have, `{"tag", "at", "sets": {"<dataset>": "<copy id>"}}` (gates.py writes it)."""
+
+
+def readers_have(cfg: Config) -> dict | None:
+    """The last release that was recorded; None before the first."""
+    path = cfg.state_dir / READERS
+    if not path.exists():
+        return None
+    r = state.read_json(path)
+    if not isinstance(r, dict) or not isinstance(r.get("sets"), dict):
+        raise CopyError(f"{path} cannot be read: it says what readers have")
+    return r
+
+
+def keep(cfg: Config, name: str, old: str, origin: str | None = None) -> str:
+    """Keep what is at `old`; the copy's id. An id is kept already, and so is content that is there. `origin`: where it is
+    from, when `old` is only a place it was unpacked in."""
     if ID.fullmatch(old):
         return old
     source = _source(old)
@@ -150,7 +166,7 @@ def keep(cfg: Config, name: str, old: str) -> str:
         _delete(folder(cfg, ident))  # a damaged one
         # The record first: a death between the two shows as a copy that is missing, never as files nobody knows of.
         state.write_json(_record(cfg, ident), {
-            "id": ident, "name": name, "from": str(source), "bytes": size, "files": shas, "taken": _now()})
+            "id": ident, "name": name, "from": origin or str(source), "bytes": size, "files": shas, "taken": _now()})
         part.rename(folder(cfg, ident))
     except OSError as exc:
         raise CopyError(f"cannot copy {old}: {exc}") from None

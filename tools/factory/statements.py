@@ -8,10 +8,11 @@ from __future__ import annotations
 import math
 import re
 
-FIELDS = ("sets", "changes", "numbers", "same", "rest", "because")
+FIELDS = ("sets", "changes", "numbers", "same", "asked", "rest", "because")
 SET = ("name", "old")
 CHANGE = ("what", "table", "how", "columns", "where", "rows", "set")
-NUMBER = ("what", "measure", "expect", "before", "set")
+NUMBER = ("what", "measure", "expect", "before", "unit", "set")
+ASKED = ("ask", "query", "set")
 SAME = ("what", "table", "columns", "where", "set")
 HOWS = {"values": "", "new": "new", "gone": "gone", "anything": "may change in any way"}
 """How a change shows: other values in rows that stay, columns or rows that come or go, or anything at all."""
@@ -97,10 +98,17 @@ def _anything(x: dict) -> bool:
     return x.get("how") == "anything" or (whole(x.get("table")) and every_column)
 
 
+def _one_select(sql) -> bool:
+    """False for a text that is certainly no single query. One that is missing is named elsewhere."""
+    return not _text(sql) or bool(re.match(r"\s*(select|with)\b", sql, re.I)) and ";" not in re.sub(r"'[^']*'", "", sql)
+
+
 def _number_faults(label: str, x: dict, sets: list[str]) -> list[str]:
     bad = [f"{label}: expect {f}" for f in _expect_faults(x.get("expect"), moves=True)]
-    if _text(x.get("measure")) and (not re.match(r"\s*(select|with)\b", x["measure"], re.I) or ";" in re.sub(r"'[^']*'", "", x["measure"])):
+    if not _one_select(x.get("measure")):
         bad.append(f"{label}: measure is not one select that gives one number")
+    if "unit" in x and not _text(x["unit"]):
+        bad.append(f"{label}: unit is not a word (cents, percent, days)")
     if "before" in x and not _number(x["before"]):
         bad.append(f"{label}: before is not a number (leave it out when there is none)")
     if len(sets) > 1 and "set" not in x:
@@ -132,6 +140,9 @@ def faults(data) -> list[str]:
     numbers, more = _items(data, "numbers", NUMBER, ("what", "measure"), names)
     bad += more + [f for label, x in numbers for f in _number_faults(label, x, names)]
     bad += _items(data, "same", SAME, ("what", "table"), names)[1]
+    asked, more = _items(data, "asked", ASKED, ("ask", "query"), names)
+    bad += more + [f"{label}: query is not one select that gives one answer" for label, x in asked if not _one_select(x.get("query"))]
+    bad += [f"{label} does not say of which dataset (set)" for label, x in asked if len(names) > 1 and "set" not in x]
     rest = data.get("rest")
     if rest not in RESTS:
         bad.append(f"data: rest {rest!r} is not one of {', '.join(RESTS)}: what happens to everything it does not name")
@@ -161,14 +172,23 @@ def written_out(data: dict) -> dict:
     return out
 
 
-def _expected(x: dict) -> str:
+def amount(x, unit: str | None = None) -> str:
+    """A number as the owner reads it: `cents` as dollars, any other unit behind it."""
+    if unit == "cents":
+        return f"{'-' if x < 0 else ''}${abs(x) / 100:,.2f}"
+    if isinstance(x, float):
+        x = int(x) if x.is_integer() else round(x, 2) if abs(x) >= 1 else float(f"{x:.3g}")
+    return f"{x:,}" + (" %" if unit == "percent" else f" {unit}" if unit else "")
+
+
+def expected(x: dict, unit: str | None = None) -> str:
     if "moves" in x:
         return {"up": "should rise", "down": "should fall", "same": "should stay"}[x["moves"]]
     if "is" in x:
-        return f"should be {x['is']:,}"
+        return f"should be {amount(x['is'], unit)}"
     if "about" in x:
-        return f"should be about {x['about']:,} (within {x['within_pct']:g} %)"
-    return "should be " + " and ".join(f"at {k[3:]} {x[k]:,}" for k in ("at_least", "at_most") if k in x)
+        return f"should be about {amount(x['about'], unit)} (within {x['within_pct']:g} %)"
+    return "should be " + " and ".join(f"at {k[3:]} {amount(x[k], unit)}" for k in ("at_least", "at_most") if k in x)
 
 
 def text(data: dict) -> list[str]:
@@ -179,11 +199,12 @@ def text(data: dict) -> list[str]:
     for x in data["changes"]:
         how = HOWS[x["how"]]
         out.append(f"changes{of(x)}: {x['what']}" + (f" [{how}]" if how else "")
-                   + (f"; the number of rows {_expected(x['rows'])}" if "rows" in x else ""))
+                   + (f"; the number of rows {expected(x['rows'])}" if "rows" in x else ""))
     for x in data.get("numbers", []):
-        now = f" is {x['before']:,} now and" if "before" in x else ""
-        out.append(f"number{of(x)}: {x['what']}:{now} {_expected(x['expect'])}")
+        now = f" is {amount(x['before'], x.get('unit'))} now and" if "before" in x else ""
+        out.append(f"number{of(x)}: {x['what']}:{now} {expected(x['expect'], x.get('unit'))}")
     out += [f"stays{of(x)}: {x['what']}" for x in data.get("same", [])]
+    out += [f"question{of(x)}: {x['ask']}" for x in data.get("asked", [])]
     out.append("everything else stays the same" if data["rest"] == "same" else f"the rest may move: {data['because']}")
     if not data["changes"] and data["rest"] == "same":
         out[-1] = "nothing changes"

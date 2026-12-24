@@ -18,14 +18,19 @@ same command. Refused:
 - a command name computed at run time that may be rm: "$RM", or $c after c=rm or c=$(which rm).
 The same reading applies inside `bash -c '...'`, `sh -c`, `eval` and a command substitution's body; a shell run by
 find -exec or xargs whose script mentions rm counts as rm there.
+
+`release` (docs/factory.md, The two gates): `gh release create` and `upload` of a dataset release run only with the very files
+that `factory data check --release` said yes to.
 """
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Iterator
 
 # ---------------------------------------------------------------- reading a command
 
@@ -550,5 +555,104 @@ def _too_wide(w: Word, ctx: _Context) -> str | None:
     return None
 
 
-CHECKS = {"rm": rm_check}
-"""Named checks a `[[guard.rules]]` entry can use instead of a pattern: name -> fn(command, cwd) -> reason."""
+# ---------------------------------------------------------------- the release rule
+
+_KEYWORDS = {"if", "then", "elif", "else", "fi", "while", "until", "do", "done", "esac", "{", "}", "!"}
+
+
+def commands(command: str, assigned: dict[str, str | None] | None = None) -> Iterator[tuple[list[Word], dict[str, str | None]]]:
+    """Every simple command of a shell text, those in substitutions, `bash -c` and `eval` among them, each with the variables
+    set before it (None: a value that only running gives)."""
+    known, words, skip = dict(assigned or {}), [], False
+    for kind, tok in lex(command) + [("op", "\n")]:
+        if kind == "redir":
+            skip = True
+        elif kind == "word":
+            for body in tok.subs:
+                yield from commands(body, known)
+            if not skip and not (not words and tok.bare and tok.text in _KEYWORDS):
+                words.append(tok)
+            skip = False
+        elif words:
+            if _assignments_only(words):
+                for w in words[1:] if words[0].text in DECLARE else words:
+                    (first, quote), *more = _pieces(w)
+                    name, _, value = first.partition("=")
+                    known[name] = literal(Word([(value, quote)] * bool(value) + more, w.subs), known)
+            else:
+                i = 0
+                while i < len(words) and _ASSIGN.match(words[i].text) and words[i].parts[0][1] == "":
+                    i += 1
+                run = words[_past_wrappers(words, i):]
+                if run:
+                    yield run, dict(known)
+                    name = os.path.basename(run[0].text)
+                    if name == "eval":
+                        yield from commands(" ".join(w.text for w in run[1:]), known)
+                    elif name in SHELLS:
+                        for flag, body in zip(run[1:], run[2:]):
+                            if re.fullmatch(r"-[a-z]*c", flag.text):
+                                yield from commands(body.text, known)
+            words = []
+
+
+def _pieces(w: Word) -> list[tuple[str, str]]:
+    """The word's parts with neighbours of one quoting put together: `lex` gives what is not quoted letter by letter."""
+    return [("".join(t for t, _ in same), quote) for quote, same in itertools.groupby(w.parts, key=lambda p: p[1])]
+
+
+def literal(w: Word, known: dict[str, str | None]) -> str | None:
+    """The text a word stands for, its variables filled in; None when only running gives it."""
+    if w.subs:
+        return None
+    out = ""
+    for n, (text, quote) in enumerate(_pieces(w)):
+        if quote != "'":
+            for m in reversed(list(_EXPANSION.finditer(text))):
+                var = _var(m)
+                value = known[var] if var in known else str(Path.home()) if var == "HOME" else None
+                if value is None:
+                    return None
+                text = text[:m.start()] + value + text[m.end():]
+            if n == 0 and quote == "" and re.match(r"~(/|$)", text):
+                text = str(Path.home()) + text[1:]
+        out += text
+    return out
+
+
+GH_VALUED = {"-R", "--repo", "-n", "--notes", "-F", "--notes-file", "-t", "--title", "--target", "--discussion-category", "--notes-start-tag"}
+"""Flags of `gh release` whose value is the next word."""
+
+
+def release_check(cfg, command: str, cwd: str | os.PathLike | None = None) -> str | None:
+    """Why a `gh release create` or `upload` of datasets may not run: its files are not those that `factory data check
+    --release` said yes to (gates.py). None for every other command."""
+    from . import gates
+    if cfg.comparison is None or not re.search(r"\bgh\b", command):
+        return None
+    at = Path(cwd) if cwd else None
+    try:
+        for words, known in commands(command):
+            if words[0].text in ("cd", "pushd"):  # where the files of a later command lie
+                to = literal(words[1], known) if words[1:] else None
+                at = at / to if at and to else None
+            if os.path.basename(words[0].text) != "gh":
+                continue
+            said, i = [], 1
+            while i < len(words):
+                if words[i].text.startswith("-") and words[i].text != "-":
+                    i += 2 if words[i].text in GH_VALUED else 1
+                else:
+                    said.append(literal(words[i], known))
+                    i += 1
+            if said[:1] == ["release"] and said[1:2] and said[1] in ("create", "new", "upload"):
+                if reason := gates.may_go_out(cfg, said[1], said[2] if said[2:] else None, said[3:], at):
+                    return reason
+    except Exception as exc:  # not foreseen: a release that nobody could read does not pass as one that was checked
+        if re.search(r"\bgh\b.*\brelease\b", command, re.S):
+            return f"the release command could not be read ({type(exc).__name__}: {exc}); write it plainly"
+    return None
+
+
+CHECKS = {"rm": lambda cfg, command, cwd: rm_check(command, cwd), "release": release_check}
+"""Named checks a `[[guard.rules]]` entry can use instead of a pattern: name -> fn(cfg, command, cwd) -> reason."""

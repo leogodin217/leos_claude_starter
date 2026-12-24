@@ -6,7 +6,8 @@ A night: take the store's lock; (scheduled) skip outside the window or when toni
 per repo, fetch origin/main into `<worktrees>/nightly-<repo>` (reset hard, cleaned, venv kept) and
 sync its environment; run every check through `<gate> --exclusive timeout ...`, pausing between
 checks so a session waiting on the gate goes first; read each check's output into observations and
-metric points (the readers below); reconcile them into signals (signals.py); write the run record
+metric points (the readers below); after the check [comparison] names, hold the data it
+published against the old copies (comparing.py; no signal); reconcile them into signals (signals.py); write the run record
 `<store>/runs/<night>.json`; keep the output of the last `keep_nights` nights.
 
 Readers (config `reader`):
@@ -49,7 +50,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import config as _config
-from . import review, signals, state, timing
+from . import comparing, review, signals, state, timing
 from .signals import SEVERE, WARN, Observation, Point
 
 TOOLS = Path(__file__).resolve().parents[1]
@@ -626,6 +627,7 @@ class Night:
         for check in self.checks():
             if not ready[check.repo]:
                 rec["checks"].append({"repo": check.repo, "check": check.name, "skipped": "setup failed"})
+                self._compare(check, night_dir, rec)
                 continue
             if not first and self.n.yield_s > 0:
                 self.sleep(self.n.yield_s)  # a session waiting on the gate takes it between our checks
@@ -636,6 +638,7 @@ class Night:
             points += res.points
             if res.complete:
                 complete.add((check.repo, check.name))
+            self._compare(check, night_dir, rec)
             self._write(rec)
 
         rec["signals"] = signals.reconcile(self.store, rec["night"], observations, points, complete,
@@ -675,11 +678,25 @@ class Night:
                 self.say(f"  (pause {self.n.yield_s:g} s for sessions waiting on the gate)")
             self.say(f"[{c.repo}:{c.name}] reader={c.reader} timeout={c.timeout_min:g} min, cwd {self.tree(c.repo)}")
             self.say("    " + " ".join(_q(a) for a in self.gate_argv(c, self.tree(c.repo), out)))
+            if self._publishes(c):
+                self.say(f"[comparison] what it leaves in {template(self.cfg.comparison.published, self.tree(c.repo), out)} against the old "
+                         f"copies: {' '.join(map(_q, self.cfg.comparison.command))}")
         r = self.n.review
         if r and r.on and not self.only:
             self.say(f"[review] {', '.join(r.repos)}: the merges since the last reviewed commit, by {r.model}; "
                      f"at most {r.minutes:g} min and {r.tokens / 1e6:g}M tokens, ending by {r.end_by}")
         return rec
+
+    def _publishes(self, check: _config.NightlyCheck) -> bool:
+        return self.cfg.comparison is not None and check.key == self.cfg.comparison.check
+
+    def _compare(self, check: _config.NightlyCheck, night_dir: Path, rec: dict) -> None:
+        """Hold the data this check published against the old copies. What it finds, or that it failed, stands in the record and
+        in `factory data list`: it is no signal, and the night's status does not know it."""
+        if self._publishes(check):
+            out = night_dir / f"{check.repo}-{check.name}"
+            rec["comparisons"] = comparing.night(self.cfg, Path(template(self.cfg.comparison.published, self.tree(check.repo), out)),
+                                                 rec["night"], say=self.say)
 
     def _write(self, rec: dict) -> None:
         state.write_json(runs_dir(self.store) / f"{rec['night']}.json", rec)

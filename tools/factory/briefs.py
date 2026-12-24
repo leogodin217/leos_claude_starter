@@ -24,9 +24,12 @@ PROBLEM_STATES = {"needs_you": "Needs you", "not_started": "Not started", "in_pr
                   "handled": "Handled"}
 """Each state and its heading, in the order the text tells them."""
 PROMISE_STATES = {"kept": "Kept", "more_moved": "Kept, and something else moved",
-                  "answers_changed": "Kept, but the answers changed", "not_done": "Not done yet",
+                  "answers_changed": "Kept, but the answers changed", "missed": "Done, but not as it said", "not_done": "Not done yet",
                   "not_decided": "Not decided yet"}
 UNDONE = ("not_done", "not_decided")
+ASIDE = ("missed", "beyond")
+"""On a promise: what did not come as it said, and what else moved. Each is `{what, detail}`, and waits for a word on it: `because`
+(control explains it) or `word` (the owner's)."""
 PROOFS = {"compared": "compared by someone other than the session that did the work",
           "fingerprint": "from the session's own fingerprints", "reported": "from the session's report"}
 
@@ -90,11 +93,22 @@ def promise_faults(x: dict) -> list[str]:
     if beyond is not None:
         bad += [f"beyond has {f}" for f in text_faults(beyond, "what", "detail")] if isinstance(beyond, dict) \
             else ["beyond is not {what, detail, ...}"]
+    missed = x.get("missed")
+    if (x.get("state") == "missed") != (missed is not None):
+        bad.append("missed says what did not come as it said, and goes with the state missed: " + ("give it" if missed is None else "the state is another"))
+    elif missed is not None:
+        bad += [f"missed has {f}" for f in text_faults(missed, "what", "detail", *(k for k in ("word", "because") if k in missed))] \
+            if isinstance(missed, dict) else ["missed is not {what, detail, ...}"]
     if x.get("state") in ("more_moved", "answers_changed") and not beyond:
         bad.append("does not say what else moved (beyond)")
     if x.get("nothing_else") and (beyond or x.get("state") != "kept"):
         bad.append("says nothing else moved, but it is not kept and complete")
     return bad + (statements.faults(x["data"]) if "data" in x else [])
+
+
+def waiting(promise: dict) -> str | None:
+    """Which of ASIDE still waits for a word; None when nothing does."""
+    return next((k for k in ASIDE if (x := promise.get(k)) and not x.get("word") and not x.get("because")), None)
 
 
 def _decision_faults(d: dict) -> list[str]:
@@ -383,10 +397,8 @@ def text(b: dict) -> str:
                          for r in p["rows"])
         rows = f" {rows}." if rows else ""
         note = f" {p['note']}" if p.get("note") else ""
-        beyond, more = p.get("beyond"), ""
-        if beyond:
-            word = beyond.get("word") or beyond.get("because") or "Waits for your word."
-            more = f" **{beyond['what']}.** {beyond['detail']} {word}"
+        more = "".join(f" **{x['what'].rstrip('.')}.** {x['detail']} {x.get('word') or x.get('because') or 'Waits for your word.'}"
+                       for x in (p.get(k) for k in ASIDE) if x)
         out += [f"- **{PROMISE_STATES[p['state']]}:** {p['said']}{rows}{note}{more} ({PROOFS[p['proof']]})"]
     out += ["", "## The road to the release", ""]
     for plan in (plans := list(dict.fromkeys(r.get("plan") for r in b["road"]))):

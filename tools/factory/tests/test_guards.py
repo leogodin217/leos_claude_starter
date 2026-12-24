@@ -246,7 +246,7 @@ class RmRuleInTheHookTests(Project):
                            config.GuardRule(pattern="x", message="m", roles=[], check="rm"),
                            config.GuardRule(pattern="", message="m", roles=[])]
         problems = state.check(self.cfg)
-        self.assertIn("guard rule 2 names no known check ('nope'; known: rm), so it never blocks", problems)
+        self.assertIn("guard rule 2 names no known check ('nope'; known: release, rm), so it never blocks", problems)
         self.assertIn("guard rule 3 needs a pattern or a check (one of them), so it never blocks", problems)
         self.assertIn("guard rule 4 needs a pattern or a check (one of them), so it never blocks", problems)
         self.assertIsNone(self.check(self.cfg, self.ident, "for f in a; do echo; done"))

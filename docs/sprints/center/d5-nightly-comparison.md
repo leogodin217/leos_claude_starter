@@ -45,6 +45,9 @@ something in it is unsettled: whoever explains a surprise has to query both, and
 moved, not copied, one for each dataset. Everything else the night published is deleted at once, except a copy
 whose comparison failed, which stays as long as the night does.
 
+**A copy of a world that did not pass** (the check sets it apart, in a folder of its own) is never compared: its failed check is a
+signal of its own already, and its data may be half made. The kit says that there is no copy, and where that one lies until the night is pruned.
+
 ## 4. A surprise, and when it is settled
 
 The kit reads the surprises from the result. Each has a short key made from what was found (the promise, the table and columns, the
