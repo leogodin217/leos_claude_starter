@@ -1,0 +1,15 @@
+{"kind": "promise", "said": "A price fits its product.", "state": "not_done", "proof": "reported",
+ "rows": [{"what": "Orchard Row Pasta, 1kg", "now": "$129.99"}, {"what": "Copper Cookware Set", "now": "$8.99"}],
+ "sources": ["ruling:2026-12-23 07:02"],
+ "data": {
+  "sets": [{"name": "shipping", "old": "~/.cache/forge-control/emits/fdd34de09/_superseded/shipping-fdd34de09/bundle"}],
+  "changes": [
+   {"what": "The price of each of the 24 products", "table": "records__stock", "columns": ["prop__price"], "rows": {"is": 24}},
+   {"what": "The products' names, which now come with their price", "table": "records__stock", "columns": ["prop__product_name"]},
+   {"what": "What each order comes to, which follows the price", "table": "records__order", "columns": ["prop__value"]}],
+  "numbers": [
+   {"what": "The dearest pasta, in cents", "before": 12999, "expect": {"at_most": 500},
+    "measure": "select max(prop__price) from records__stock where prop__product_name ilike '%pasta%'"},
+   {"what": "Groceries' share of all order value, in percent", "before": 67.5, "expect": {"moves": "down"},
+    "measure": "select 100.0 * sum(o.prop__value) filter (s.prop__category = 'grocery') / sum(o.prop__value) from records__order o join records__stock s on s.record_id = o.prop__stock_line"}],
+  "rest": "same"}}

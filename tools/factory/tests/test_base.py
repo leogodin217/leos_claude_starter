@@ -100,27 +100,27 @@ class ConfigTests(Project):
 class PlanTests(Kit):
     def test_the_three_fields_are_read_and_the_plan_resolves_by_short_name_slug_or_prefix(self):
         for name in ("fin", "the-plan", "the-p", None):
-            p = plans.resolve(self.cfg.plans_dir, self.cfg.plan_statuses, name)
+            p = self.cfg.fresh().plan(name)
             self.assertEqual((p.short_name, p.control, p.handoffs), ("fin", self.control, self.handoffs))
 
     def test_a_second_controlled_plan_makes_the_name_necessary(self):
         (self.root / "plans" / "the-other.md").write_text(
             PLAN.format(control=self.root / "c2", handoffs=self.handoffs).replace("short-name: fin", "short-name: oth"))
         with self.assertRaisesRegex(plans.PlanError, "--plan is needed: 2 plans"):
-            plans.resolve(self.cfg.plans_dir, self.cfg.plan_statuses, None)
+            self.cfg.fresh().plan(None)
         with self.assertRaisesRegex(plans.PlanError, r"no single controlled plan matches 'the' \(2 do\)"):
-            plans.resolve(self.cfg.plans_dir, self.cfg.plan_statuses, "the")
-        self.assertEqual(plans.resolve(self.cfg.plans_dir, self.cfg.plan_statuses, "oth").slug, "the-other")
+            self.cfg.fresh().plan("the")
+        self.assertEqual(self.cfg.fresh().plan("oth").slug, "the-other")
 
     def test_a_plan_without_control_or_not_active_is_not_controlled(self):
         self.note.write_text(self.note.read_text().replace("status: active", "status: done"))
         with self.assertRaisesRegex(plans.PlanError, "0 plans are controlled"):
-            plans.resolve(self.cfg.plans_dir, self.cfg.plan_statuses, None)
+            self.cfg.fresh().plan(None)
 
     def test_control_without_the_other_fields_refuses(self):
         self.note.write_text(self.note.read_text().replace("short-name: fin\n", ""))
         with self.assertRaisesRegex(plans.PlanError, "lacks short-name"):
-            plans.resolve(self.cfg.plans_dir, self.cfg.plan_statuses, "the-plan")
+            self.cfg.fresh().plan("the-plan")
 
 
 class ItemsTests(unittest.TestCase):

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import shutil
 import signal
@@ -18,13 +19,28 @@ TOOLS = Path(__file__).resolve().parents[2]
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-from factory import config, state, timing  # noqa: E402
+from factory import config, installed, state, timing  # noqa: E402
 
 GATE_SRC = TOOLS / "factory" / "gate"
 
 SESSION_VARS = ("FACTORY_ROLE", "FACTORY_SESSION", "FACTORY_GATE_HELD", "FACTORY_GATE_RUN", "FACTORY_TIMING_ID",
                 "GATE_SERIES", "PYTEST_PLUGINS", "PYTEST_XDIST_AUTO_NUM_WORKERS", "TMUX", "TMUX_PANE")
 """What the session or gate that runs the kit suite sets for itself; no test may see it."""
+
+
+def as_claude(test: unittest.TestCase) -> tuple[int, str]:
+    """Until `test` ends, this process passes for the Claude process its commands run in; its pid and start time."""
+    me = (os.getpid(), state.start_time(os.getpid()))
+    p = mock.patch.object(state, "claude_pid", lambda start=None: me)
+    p.start()
+    test.addCleanup(p.stop)
+    return me
+
+
+def watcher_of(me: tuple[int, str], plan: str | None) -> dict:
+    """The record of a live `factory watch` in the Claude process `me`."""
+    return {"pid": os.getpid(), "pid_started": state.start_time(os.getpid()), "plan": plan, "since": 0,
+            "claude": me[0], "claude_started": me[1]}
 
 
 def own_environment(test: unittest.TestCase, **env: str) -> None:
@@ -34,6 +50,16 @@ def own_environment(test: unittest.TestCase, **env: str) -> None:
     test.addCleanup(p.stop)
     for k in SESSION_VARS:
         os.environ.pop(k, None)  # the patch restores it
+
+
+def own_settings(test: unittest.TestCase, root: Path) -> Path:
+    """Until `test` ends, the owner's Claude settings are a file in `root` that holds the kit's hooks as the guide says."""
+    path = root / "claude-settings.json"
+    path.write_text(json.dumps(installed.block()))
+    p = mock.patch.object(installed, "SETTINGS", path)
+    p.start()
+    test.addCleanup(p.stop)
+    return path
 
 
 class Project(unittest.TestCase):
@@ -58,6 +84,7 @@ class Project(unittest.TestCase):
         self.quiet = self.root / "quiet"
         self.kmsg = self.root / "kmsg"  # the kernel log the gate reads, empty
         self.kmsg.touch()
+        self.settings = own_settings(self, self.root)
         for p in (mock.patch.object(state, "ERRORS", self.errors),
                   mock.patch.object(state, "QUIET", self.quiet),
                   mock.patch.object(state, "_tmux_session_name", return_value=None)):
@@ -68,7 +95,8 @@ class Project(unittest.TestCase):
 
     def child_env(self, **extra) -> dict:
         env = {"FACTORY_CONFIG": str(self.cfg_path), "FACTORY_ERRORS": str(self.errors),
-               "FACTORY_KIT": str(TOOLS), "FACTORY_QUIET": str(self.quiet), "FACTORY_KMSG": str(self.kmsg)}
+               "FACTORY_KIT": str(TOOLS), "FACTORY_QUIET": str(self.quiet), "FACTORY_KMSG": str(self.kmsg),
+               "FACTORY_SETTINGS": str(self.settings)}
         return {**env, **extra}
 
     def env(self, **extra) -> dict:

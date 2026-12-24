@@ -65,7 +65,7 @@
            border: 1px solid currentColor; }
   .l-working, .l-in-tool { color: var(--ok); }
   .l-idle, .l-ended, .l-unknown, .l-not-running { color: var(--idle); }
-  .l-stale, .l-long-tool, .l-no-heartbeat, .l-needs-input { color: var(--warn); }
+  .l-stale, .l-long-tool, .l-no-heartbeat, .l-needs-input, .l-paused { color: var(--warn); }
   .l-dead, .l-blocked { color: var(--bad); }
   .sess.attn { background: var(--warn-bg); margin: 0 -16px; padding-left: 16px; padding-right: 16px; }
   .sess.bad { background: var(--bad-bg); }
@@ -83,6 +83,10 @@
   .ask .who { font-size: 12px; color: var(--muted); }
   .ask .q { margin: 4px 0 8px; white-space: pre-wrap; }
   .ask .rec { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
+  .ask .given { font-size: 13px; margin-bottom: 6px; }
+  .ask .opts button { text-align: left; }
+  .ask .opts button small { display: block; color: var(--muted); }
+  .ask .opts button[aria-pressed="true"] { border-color: var(--fill); box-shadow: inset 0 0 0 1px var(--fill); }
   .ask .opts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
   .ask textarea { width: 100%; min-height: 54px; resize: vertical; font: inherit; color: inherit;
                   background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 6px; }
@@ -167,7 +171,8 @@
 const ATTN = new Set(["blocked", "dead", "long tool", "stale", "needs input"]);
 const BAD = new Set(["blocked", "dead"]);
 const DONE = new Set(["done", "complete", "completed", "merged", "accepted", "resolved"]);
-const drafts = {};
+const drafts = {};  // per question, until sent: the words typed
+const picked = {};  // and the option pressed
 let snap = null;
 let planKeys = "";
 
@@ -259,14 +264,23 @@ function planSessionCard(v) {
       </div></div>`;
 }
 
+const rec = (label, text) => text ? `<div class="rec">${esc(label)}: ${esc(text)}</div>` : "";
+// A small question without options has one choice: its recommended answer.
+const choices = a => a.options.length ? a.options : a.say ? [{id: a.recommended, label: a.say, result: ""}] : [];
+const cameFrom = x => x.from === "owner-page" ? "the owner's page" : x.from === "status-page" ? "the status page"
+  : x.from === "command-line" ? `the command line${x.by ? ", by " + x.by : ""}` : "a source that was not recorded";
+
 function renderAsks(asks, empty) {
   if (!asks.length) return `<p class="empty">${esc(empty)}</p>`;
   return asks.map(a => `<div class="ask${a.answered ? " answered" : ""}" data-id="${esc(a.id)}">
       <div class="who">${esc(a.session)} · ${esc(a.id)}${a.answered ? " · answered, waiting for control" : ""}</div>
       <div class="q">${esc(a.question)}</div>
-      ${a.recommendation ? `<div class="rec">Recommends: ${esc(a.recommendation)}</div>` : ""}
-      ${a.impact ? `<div class="rec">Impact: ${esc(a.impact)}</div>` : ""}
-      ${a.options.length ? `<div class="opts">${a.options.map(o => `<button type="button" data-opt="${esc(o)}">${esc(o)}</button>`).join("")}</div>` : ""}
+      ${a.answer ? `<div class="given">Answer: ${esc(a.answer.text)} <span class="rec">(${esc(cameFrom(a.answer))})</span></div>` : ""}
+      ${rec("Why now", a.why_now)}${rec("Recommends", a.recommendation)}${rec("Impact", a.impact)}
+      ${choices(a).length ? `<div class="opts">${choices(a).map(o => `<button type="button" data-opt="${esc(o.id)}" aria-pressed="${picked[a.id] === o.id}">${esc(o.label)}${o.id === a.recommended ? " (recommended)" : ""}${o.result ? `<small>${esc(o.result)}</small>` : ""}</button>`).join("")}</div>` : ""}
+      ${rec(a.recommended_by ? `Why (recommended by ${a.recommended_by})` : "Why", a.because)}${rec("Evidence", (a.evidence || []).join(" "))}
+      ${rec("Settles", a.decides > 1 ? `${a.decides} things at once; the whole list: ${a.whole_list}` : "")}${rec("Also touches", a.touches)}
+      ${rec("If you wait", a.waiting_costs)}${rec("Discuss with", a.discuss)}
       <textarea aria-label="Answer for ${esc(a.session)}" placeholder="Your answer">${esc(drafts[a.id] || "")}</textarea>
       <div class="row"><button class="primary" type="button" data-send>${a.answered ? "Replace answer" : `Send to control${a.plan ? " of " + esc(a.plan) : ""}`}</button><span class="msg"></span></div>
     </div>`).join("");
@@ -340,18 +354,25 @@ function planSkeleton(p) {
     </div></section>`;
 }
 
+const deaf = p => !p.listening.listening && p.listening.reason !== "busy";
+
 function planHead(p) {
   const done = p.items.filter(i => DONE.has(i.status.toLowerCase())).length;
   const progress = p.fraction === null ? `<span class="pct">not tracked</span>`
     : `<span class="pbar">${bar(p.fraction, p.fraction >= 1)}</span><span class="pct">${pct(p.fraction)}%${p.items.length ? ` (${done}/${p.items.length} items done)` : ""}</span>`;
   const c = p.control;
   const ctl = c ? `control ${esc(c.liveness)}${c.at ? ` (${ago(c.at)})` : ""}` : "no control session seen";
+  const l = p.listening;
+  const unread = l.unread ? `; ${l.unread} answer${l.unread > 1 ? "s" : ""} not read yet${l.called_at ? `, called ${ago(l.called_at)}` : ""}` : "";
+  const listen = (l.listening ? `listening for answers (since ${ago(l.since)})`
+    : l.reason === "busy" ? l.text : `not listening: ${l.text}`) + unread;
   const watch = p.watchers.length ? `watching (pid ${p.watchers.map(w => w.pid).join(", ")})`
-                                  : "no watcher: an answer waits until control wakes";
+    : p.unwatched.length ? `no watcher while ${p.unwatched.join(", ")} run${p.unwatched.length > 1 ? "" : "s"}` : "no worker to watch";
   return `<span class="short" id="${pid(p, "name")}">${esc(p.short_name)}</span>
     <span class="ptitle" title="${esc(p.title)}">${esc(p.title)}</span>${progress}
     <span class="ctl${c && ["dead", "ended", "not running"].includes(c.liveness) ? " warn" : ""}">${ctl}</span>
-    <span class="ctl${p.watchers.length ? "" : " warn"}">${watch}</span>`;
+    <span class="ctl${deaf(p) ? " warn" : ""}">${esc(listen)}</span>
+    <span class="ctl${p.unwatched.length ? " warn" : ""}">${esc(watch)}</span>`;
 }
 
 function planItems(p) {
@@ -376,7 +397,7 @@ function renderControlled(list) {
   if (keys !== planKeys) { box.innerHTML = list.map(planSkeleton).join(""); planKeys = keys; }
   for (const p of list) {
     const open = p.asks.filter(a => !a.answered).length;
-    const attention = open || p.sessions.some(v => ATTN.has(v.liveness)) || !p.watchers.length;
+    const attention = open || p.sessions.some(v => ATTN.has(v.liveness)) || p.unwatched.length || deaf(p);
     $(pid(p, "box")).className = "planbox" + (attention ? " attn" : "");
     $(pid(p, "head")).innerHTML = planHead(p);
     $(pid(p, "status")).innerHTML = p.status_text ? md(p.status_text) : `<span class="empty">The plan note has no ## Status section.</span>`;
@@ -467,14 +488,20 @@ document.addEventListener("click", async e => {
   const card = e.target.closest && e.target.closest(".ask");
   if (!card) return;
   const ta = card.querySelector("textarea");
-  if (e.target.dataset.opt !== undefined) { ta.value = e.target.dataset.opt; drafts[card.dataset.id] = ta.value; ta.focus(); return; }
+  const opt = e.target.closest("[data-opt]");
+  if (opt) {  // pressed again, it is taken back
+    picked[card.dataset.id] = picked[card.dataset.id] === opt.dataset.opt ? undefined : opt.dataset.opt;
+    for (const b of card.querySelectorAll("[data-opt]")) b.setAttribute("aria-pressed", String(b.dataset.opt === picked[card.dataset.id]));
+    return;
+  }
   if (e.target.dataset.send === undefined) return;
   const msg = card.querySelector(".msg");
-  if (!ta.value.trim()) { msg.textContent = "Write an answer first."; return; }
+  const option = picked[card.dataset.id];
+  if (!ta.value.trim() && option === undefined) { msg.textContent = card.querySelector("[data-opt]") ? "Choose or write an answer first." : "Write an answer first."; return; }
   msg.textContent = "Sending…";
   const r = await fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"},
-                                        body: JSON.stringify({id: card.dataset.id, answer: ta.value})});
-  if (r.ok) { delete drafts[card.dataset.id]; msg.textContent = "Saved for control."; ta.blur(); setTimeout(refresh, 300); }
+                                        body: JSON.stringify({id: card.dataset.id, option, answer: ta.value})});
+  if (r.ok) { delete drafts[card.dataset.id]; delete picked[card.dataset.id]; msg.textContent = "Saved for control."; document.activeElement?.blur(); setTimeout(refresh, 300); }
   else { msg.textContent = `Not saved: ${(await r.json()).error || r.status}`; }
 });
 document.addEventListener("click", e => {

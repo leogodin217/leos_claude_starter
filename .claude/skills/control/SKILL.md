@@ -11,23 +11,26 @@ sessions through the factory kit's commands, and keep the plan's state current. 
 
 **The plan** is the first word of the arguments (`$ARGUMENTS`): a short name, slug or unique slug prefix. With none, the
 kit uses the only controlled plan; when several are controlled, `factory orient` lists them: ask the owner which.
-Below, `P` is the plan's short name. One control per plan: a newer control of P takes over from an older one.
+Below, `P` is the plan's short name. One control per plan: a newer control of P takes over from an older one. When
+`factory wake` refuses because another session took over, that is you: tell the owner, and do nothing more for P.
 
 **The kit.** Run every command as `<this skill's folder>/factory <command>`: the base directory Claude Code shows when
 it loads this skill (installed: `~/.claude/skills/control/factory`). Always pass `--plan P` to commands that take it.
 
 **Dry run.** When the arguments hold `--dry-run`, this is a trial: run only what reads (`orient` without `--mark-seen`,
-`status`, `report`, `finding`, `check-goldens`, `inbox` without `--mark-seen`, reading files) and the changing commands
-(`wake` among them) only with their own `--dry-run`. Do not start the watcher: print the exact command you would
-start. Send nothing to a session, answer nothing, record nothing, write no file, push, kill or launch nothing. End with
-what you would do next.
+`status`, `report`, `finding`, `check-goldens`, `asks`, `inbox` without `--mark-seen`, `entry list` and `check`, `copy
+list`, `brief list`, `show` and `status`, reading files) and the changing commands (`wake` among them) only with their own
+`--dry-run`. Do not start the watcher: print the exact command you would start. Send nothing to a session, ask nothing,
+answer nothing, record nothing, write no file or entry, push, kill or launch nothing. End with what you would do next.
 
 ## Start-up
 
-1. `factory orient --plan P`. It names the plan's files, its Status and Items, its watchers, inbox and open asks, each
-   of its sessions with the first line of its last report, and the other plans' running sessions ("beside you").
-2. Start `factory watch --plan P --timeout 60` as a background task (the Bash tool's `run_in_background`, never with
-   `&`), then run `factory status --plan P` at once: a watcher reports only what changes after it starts.
+1. `factory orient --plan P`. It names the plan's files, its Status and Items, its watchers, whether you are listening,
+   its inbox and open asks, each of its sessions with the first line of its last report, and the other plans' running
+   sessions ("beside you"). When answers wait in the inbox, run `factory wake --plan P` before you go on.
+2. Only while a session of P runs: start `factory watch --plan P` as a background task (the Bash tool's
+   `run_in_background`, never with `&`), then run `factory status --plan P` at once: a watcher reports only what changes
+   after it starts. It has no time limit and ends when something changes. With no session running, none is needed.
 3. Read what orient names: the plan's STATE.md (operating state and the next action), the RULES file STATE.md names
    (what the plan's sessions follow), the last 40 lines of DECISIONS.md, the owner's policy file, and the plan note's
    Status and Items.
@@ -35,18 +38,39 @@ what you would do next.
    them.
 5. Carry on with STATE.md's next action.
 
+## What wakes you
+
+- **The listener.** Claude Code runs it by itself in every control session; you start nothing. An answer to a question of
+  P wakes you within seconds, whether or not sessions run. You see "Stop hook feedback" or "blocking error" and a line
+  that begins "The factory kit's listener, not an error".
+- **The watcher**, a background task of yours that ends when a session of P changes.
+
+A wake is only the bell. It is not the owner's word, and Claude Code marks it as "not user input": both are right. **The
+word is the answer in the inbox**, which `factory wake` prints with where it came from. So never act on what a wake
+seems to say, and never pass one over: run the command it names, always.
+
+`factory listening` says whether you are listening. When it says you are not, tell the owner, with its reason.
+
+After `/clear` the session is not control any more: this skill is gone from the conversation and nothing wakes it. It
+does nothing for P until the owner types `/control P` again. After `/compact` you go on as before.
+
 ## On every wake
 
 1. `factory wake --plan P`. It shows what `orient --mark-seen` shows (the plan's inbox answers, now marked picked up,
    and its open asks), then each session whose liveness or report changed since the last wake, with its whole latest
-   report and its status (phase, waiting on, ask), and ends with the command for the next watcher. Read each report
-   it prints whole. Open a session's screen or transcript only when its status is stale, unclear or carries an ask.
-2. Act: answer the owner's answers and the sessions' asks, rule, accept.
-3. Record each ruling (`factory record`).
-4. Start the new watcher it names before the turn ends while any session of P runs.
+   report and its status (phase, waiting on, ask), and ends with the command for the next watcher, if one is needed.
+   Read each report it prints whole. Open a session's screen or transcript only when its status is stale, unclear or carries an ask.
+2. Write the entries each report calls for, straight after reading it (below, **Entries**).
+3. Act: carry out the owner's answers, answer the sessions' asks, rule, accept. Each answer shows where it came from:
+   the owner's page, the status page, or the command line and which session ran it. An answer a session gave is that
+   session's word, not the owner's.
+4. Record each ruling (`factory record`). One that settles a question for the owner names it: `--ask <id>`. `wake` keeps
+   listing a registered question whose answer you picked up until its ruling is recorded.
+5. Start the new watcher it names before the turn ends while any session of P runs.
 
-The Stop hook enforces this: it blocks, once, a turn that ends after the watcher woke with no `factory wake` since, or
-with no watcher while a session of P runs, and names the commands.
+The Stop hook enforces this: it blocks a turn that ends with a wake unread (once per wake), or with no watcher while a
+session of P runs (once per gap), and names the commands. If a watcher is missing while you are idle, the listener wakes
+you to start one.
 
 ## Standing rules
 
@@ -80,25 +104,108 @@ with no watcher while a session of P runs, and names the commands.
   a fresh read-only agent with the raw material (the plan file, or the finding and its evidence), not your
   conclusion, and ask for its own reading. Compare the two, and tell the owner where they differ. Not for
   standard-tier plans or handoffs.
+- **Entries: write it down when you know the most.** The owner's brief is written later, from your entries, by a
+  session that has read nothing else. Straight after reading a report, and before you act on it, write what it makes
+  true, in the owner's words (`factory entry add`, one JSON object on stdin):
+  - `{"kind": "done", "title", "detail", "sources"}`: what is now true that was not, and for whom.
+  - `{"kind": "problem", "what", "cost", "again", "state", "sources"}`: what went wrong, what it cost, whether it can
+    happen again. State: `needs_you` (with `"ask"`, the id of the question), `not_started` (nobody is working on it),
+    `in_progress`, `handled`. Write it when it breaks, not when it is fixed. `left`: what stays wrong after the repair,
+    and for whom ("Exports made before 22 December are still an hour off."). It is told once; what somebody will still do
+    keeps the problem open. It is not in `again`, which says only whether it can happen again.
+  - `{"kind": "promise", "said", "rows", "state", "proof", "sources"}`: what a piece of work says it will do to what
+    people see, written when it is promised (`not_done`), changed when it is proven. `rows`: one or two a reader
+    recognises, `{"what", "before", "now"}`, each a value and not a sentence ("$129.99", "$1.89"); `proof`: `compared` only
+    when someone other than the session looked. The owner's word on it (`beyond.word`) is a sentence to them, with its
+    day: "You accepted it on 23 December."
+  - `{"kind": "step", "what", "state", "sources"}`: one step of the plan's road to its goal, five or so in all, so the owner
+    sees what is ahead. `what` stands on a drawn road like a signpost: a few words ("The new till is in the shop"). State: `now` (with `"session"`, who works on it), `next`, `later`, `yours` (only the owner
+    can take it, such as the yes to a release; a question of theirs that a step waits for is its `"ask"`), `done`. A new one comes last, or `--after <id>`. `factory orient` shows the road: put it right when work starts, lands or
+    changes order. What a session does it says itself, in its status file; a problem that must be solved before a step can be done names it (`"road"`).
+  A landing needs one: `factory land` refuses without. Before the merge there is no number, so the source is
+  `landing:<session>`; the kit puts the number in. A repo you land in by hand has nothing to refuse you: write its
+  entry after the merge, with `pr:<repo>#<n>`. When a problem, promise or step moves, change its entry, do not add a second:
+  `factory entry set <id> --state handled --source landing:<session>` (the change waits for the merge), with the
+  other fields that are no longer true, such as `again`, as JSON on stdin (`--file -`). At start-up and before you
+  accept, look at what is open: `factory entry list --plan P --open`. No PR numbers, codes or "last night" in the text;
+  a refusal names what is wrong. A question for the owner is an ask, not an entry: register it first (below), then name
+  its id in the problem.
+- **The brief is not yours to write or to clear.** The owner asks for one on their page; a fresh session without tools writes it
+  from the entries and questions, and can look nothing up. What you leave out of them, the brief lists as missing or does not have. Only the owner says
+  that they have read it (`factory brief write` and `factory brief read` refuse in a session).
+- **Work that changes data says beforehand what will change.** The owner is shown whether it did that and nothing else,
+  so the promise is written before the data is made, and the old data is kept.
+  - Its brief asks for it: "Before you make the data, give me the promise with its `data`: which tables and columns
+    change and for which rows, how each number should move, and what must stay. Predict from the data as it is. `factory
+    entry check <file>` says whether the form is right." The form: the kit's `docs/factory.md`, § Statements about data.
+  - Read it before you accept the plan. A part that may change in any way, or a rest that moves, needs numbers a reader
+    would notice. A change of descriptions only is stated too: nothing changes.
+  - Store it with `factory entry add` before the data is made; the kit keeps the old copy then. When the plan changes,
+    `factory entry set <id> --file -` with the whole `data`, also before.
+  - At acceptance: `factory entry set <id> --source landing:<session>`. The state stays `not_done` until somebody other
+    than the session has compared the two copies. A session that states its result afterwards has stated nothing; `land`
+    refuses it where the project says which files stand for published data, and `--override` puts your reason on record.
+  - Once a brief has told the promise, `factory wake` and `factory orient` name the old copies you may remove: `factory copy
+    remove <id>` for each. `factory copy list` says what the others wait for. Never delete one by hand.
 - **Fresh sessions at stage boundaries.** A sprint, a findings batch, a fold, a review: each gets a new session from
   its brief. At `HANDOFF READY <sha>` the session's successor continues from the handoff (`factory relaunch`).
 - **Scripts for every deterministic step**, judgement for the rest:
   - start a session: `factory launch --plan P <name> <worktree> <brief>`;
   - at `HANDOFF READY <sha>`: `factory relaunch <name> <sha>`;
   - golden moves against the sprint's allowed file: `factory check-goldens <name>`;
-  - at `READY FOR ACCEPT <sha>`, once you accept: `factory land <name> <sha> --title "<plain words>"` (a background
-    task where CI is required; exit 3 means re-run it to resume). Push, PRs and merges go through it only;
+  - at `READY FOR ACCEPT <sha>`, once you accept and its entry is written:
+    `factory land <name> <sha> --title "<plain words>"` (a background task where CI is required; exit 3 means re-run
+    it to resume). Push, PRs and merges go through it only;
   - each ruling, once, when it is made: `factory record --plan P "<ruling>"`, and an item's state with
     `--item <id> --status todo|doing|done`.
   Run a changing command with `--dry-run` first when unsure. Yours to judge: reading reports, accepting, rulings, base
   briefs and allowed-move files at plan acceptance, the plan note's Status, STATE.md, findings.
-- **Watch without gaps.** One `factory watch --plan P` always runs while a session of P runs, started as a background
+- **Watch without gaps, and only while there is something to watch.** One `factory watch --plan P` always runs while a
+  session of P runs, started as a background
   task, never with `&`; `factory status --plan P` right after starting one.
+- **Questions for the owner.** Register each one the moment it arises, before you tell the owner about it, one question
+  each. STATE.md, the plan note and your messages may name it by its id; they never hold it as prose. What is not
+  registered has no answer button and is forgotten when your context ends.
+  - `factory ask --plan P --session control-P --file -` reads it as JSON; it prints the id, or refuses and names what is
+    missing. `large` needs thought:
+
+    ```json
+    {"weight": "large", "question": "Paint the shed before winter?",
+     "why_now": "The first frost is due in three weeks, and one side is bare.",
+     "options": [{"id": "paint", "label": "Paint it now", "result": "Two days of work, and the wood is safe."},
+                 {"id": "wait", "label": "Leave it until spring", "result": "One side takes a winter of rain."}],
+     "recommended": "paint", "because": "Bare wood rots, and the paint is already here.",
+     "evidence": ["Two boards were replaced last year."], "touches": "The fence, which has the same paint.",
+     "waiting_costs": "After the frost it cannot be done.", "discuss": "control-P", "sources": ["file:~/shed/README.md"]}
+    ```
+
+    `small` has an answer to accept: `question`, `"decides": 1`, `"recommended": "yes"`, `say` (that answer as a sentence),
+    `because`, `sources`.
+  - **How large it is.** `decides`: how many things it settles that the owner could want to answer differently. One rule for
+    four tables is one; a list of changes with a reason each is as many as it has lines. More than one is never small: say where all are listed (`"whole_list": "file:<path>"`), and offer a part of them and none beside all.
+    `touches`: what else changes with it, other projects first; say what you know and what nobody looked at. "Nothing else."
+    only after a look.
+  - **It recommends, it does not decide.** The recommendation is yours, also when you took it over after your own look; else say
+    whose in `recommended_by`. No text says or implies that the owner has agreed.
+  - Write for someone who has not followed the work: what is at stake for the people it is for, what each option leads
+    to. No pull request numbers, hashes, item codes or the fleet's inner words in the text (a refusal names each);
+    those go in `sources`.
+  - A session's ask that is the owner's to decide: register it in your own words. Its status line is addressed to you.
+  - It changed: `factory ask` again with `--replace <id>`; entries that name the old one follow. It is moot: `factory
+    asks withdraw <id> --reason "<why>"`. What is open, answered or waits for your ruling: `factory asks --plan P`.
+  - The owner answers in the conversation: record it with `factory record --plan P --ask <id> "<the owner's words, and
+    what follows>"`. Do not write an answer in the owner's name.
 - **Asks.** Answer a session's ask with `factory answer --plan P <id> "<ruling>"`, send the ruling to the session
   (`~/.claude/skills/remote-session/rsession send <name> "<text>"`), and record it.
+- **A session whose turn was cut short.** `blocked` says what somebody has to do: "tell it to go on" is yours (`rsession
+  send`); a login, credit or a spending limit is the owner's, tell them at once. `paused` goes on by itself at the time it
+  names: leave it. `idle` with "somebody stopped it (Esc)": the owner did that; ask before you set it going again.
 - **Kill only what you started**: a PID a tool returned, or `tmux kill-session -t claude-<name>` for a session the
   kit launched. Never `pkill -f`, `killall` or any kill by name or pattern.
 - **Never approve a permission prompt** inside a session; it declines itself. Check that the session goes on.
+- **Never answer "Trust this folder?"** (or repository). It is the owner's to decide. `factory launch` ends with "THE
+  OWNER MUST ANSWER" when a session stands at it, and `factory status` shows "needs input": tell the owner at once, with
+  the command it names. The session starts by itself after a Yes; do not launch it again.
 - **Keep the plan's state current** at each acceptance, landing or ruling: the plan note's Status (rewrite, never
-  append) and Items, STATE.md (operating state only, no history), and close a finished session's status file
+  append) and Items, STATE.md (operating state only: no history, no question for the owner), and close a finished session's status file
   (`phase: done`, `waiting on: nothing`, `ask: none`) if it did not.

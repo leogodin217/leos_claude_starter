@@ -7,6 +7,7 @@ import os
 
 from factory import records, state
 from factory.tests._kit import PLAN, Kit, VaultKit
+from factory.tests._support import as_claude, watcher_of
 
 
 class OrientTests(Kit):
@@ -38,7 +39,8 @@ class OrientTests(Kit):
                       "doing  A1: Sprint one (tst-a; branch `sprint1`)",
                       "ready  B1: Forge work",
                       "watcher: NONE. Start one as a background task (run_in_background, never with &):",
-                      "python3 -m factory watch --plan fin --timeout 60",
+                      "python3 -m factory watch --plan fin\n",
+                      "listener: NOT LISTENING: no control session of fin was ever seen",
                       "then at once: cd ",
                       "inbox: 0 answer(s)",
                       "sessions of fin: 1",
@@ -53,8 +55,7 @@ class OrientTests(Kit):
         self.assertEqual(self.orient("--plan", "fin")[1], out)
 
     def test_a_watcher_for_the_plan_is_named(self):
-        state.write_json(self.cfg.watchers_dir / "w.json",
-                         {"pid": os.getpid(), "pid_started": state._stat(os.getpid())[20], "plan": "fin", "since": 0})
+        state.write_json(self.cfg.watchers_dir / "w.json", watcher_of(as_claude(self), "fin"))
         out = self.orient()[1]
         self.assertIn(f"watcher: pid {os.getpid()}, plan fin, since", out)
         self.assertNotIn("NONE", out)
@@ -63,7 +64,7 @@ class OrientTests(Kit):
         state.write_answer(self.cfg, {"id": "a1", "session": "tst-a", "question": "Q?", "plan": "fin"}, "yes")
         state.write_answer(self.cfg, {"id": "o1", "session": "tst-o", "question": "Q?", "plan": "oth"}, "no")
         out = self.orient()[1]
-        self.assertIn("inbox: 1 answer(s) from the owner not yet picked up\n  [a1] tst-a: yes", out)
+        self.assertIn("inbox: 1 answer(s) not yet picked up\n  [a1] tst-a: yes", out)
         self.assertEqual(len(state.inbox(self.cfg, plan="fin")), 1, "not marked without --mark-seen")
         out = self.orient("--mark-seen")[1]
         self.assertIn("(now marked seen)", out)

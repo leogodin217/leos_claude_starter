@@ -22,6 +22,14 @@ MACHINE_REGISTRY = Path("~/.config/factory.json").expanduser()
 NOTE_REGISTRY = Path("~/.config/note.json").expanduser()
 
 
+KIT = Path(__file__).resolve().parent.parent
+
+
+def kit_command(args: str) -> str:
+    """The exact shell command for a kit command, for whoever is told to run it."""
+    return f"cd {KIT} && python3 -m factory {args}"
+
+
 class ConfigError(Exception):
     pass
 
@@ -121,6 +129,7 @@ CI_MODES = ("required", "local")
 class Golden:
     glob: str     # fnmatch, relative to the repo root; `*` spans folders
     format: str   # one of GOLDEN_FORMATS
+    data: bool = False  # each file is the fingerprint of one published dataset, named by the file's stem
 
 
 @dataclass
@@ -136,6 +145,15 @@ class Repo:
     ci_wait_min: float
     land_gates: list[str]  # timing-log series that must have passed at the landed commit (ci = "local")
     goldens: list[Golden] = field(default_factory=list)
+
+
+@dataclass
+class ToldRepo:
+    """A repo whose landings a brief must tell: every [[repos]] entry, and [[brief.repos]] for one `land` does not
+    land in."""
+    name: str
+    path: Path   # the main checkout
+    main: str    # its main branch
 
 
 @dataclass
@@ -163,24 +181,52 @@ class Config:
     nightly: Nightly | None = None
     launch: Launch | None = None
     repos: list[Repo] = field(default_factory=list)
+    brief_words: list[str] = field(default_factory=list)       # [brief] words: record words a brief may not use
+    brief_repos: list[ToldRepo] = field(default_factory=list)  # [[brief.repos]]: told beside `repos`
     vault: str | None = None       # [plans] vault: its name, and its folder from the note registry
     vault_path: Path | None = None
-    _controlled: list | None = field(default=None, init=False, repr=False, compare=False)
+    _notes: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    _active: list | None = field(default=None, init=False, repr=False, compare=False)
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)
 
-    def controlled_plans(self) -> list:
-        """The controlled plans (plans.controlled), read at first use and kept for the process. Not at load:
-        the hooks load the config on every event and never need them."""
-        if self._controlled is None:
+    def told_repos(self) -> list[ToldRepo]:
+        """Every repo whose landings a brief must tell (docs/sprints/center/k3-entries.md, decision 5)."""
+        return [ToldRepo(r.name, r.path, r.main) for r in self.repos] + self.brief_repos
+
+    def notes(self, folder: Path | None) -> list:
+        """The notes of a vault folder with their texts (plans.read_notes), read at first use and kept as long as this
+        config: a command loads one, so it reads each note once. Not at load: the hooks load the config on every event and
+        never need them. A command that changes a note reads that one itself."""
+        if folder not in self._notes:
             from . import plans
-            self._controlled = plans.controlled(self.plans_dir, self.plan_statuses)
-        return self._controlled
+            self._notes[folder] = plans.read_notes(folder)
+        return self._notes[folder]
+
+    def active_plans(self) -> list:
+        """The plans with one of `plan_statuses`, the last updated first."""
+        if self._active is None:
+            from . import plans
+            self._active = plans.of_status(self.notes(self.plans_dir), self.plan_statuses)
+        return self._active
+
+    def controlled_plans(self) -> list:
+        """The active plans with a control folder."""
+        return [p for p in self.active_plans() if p.control is not None]
+
+    def plan(self, name: str | None):
+        """The controlled plan `name` stands for (plans.resolve), or PlanError."""
+        from . import plans
+        return plans.resolve(self.controlled_plans(), name)
+
+    def questions(self) -> list:
+        """The vault's question notes; none without a vault."""
+        return self.notes(self.vault_path / "questions") if self.vault_path else []
 
     def fresh(self) -> "Config":
-        """This config with its controlled plans read again at next use: for a long-running reader (the page),
-        so a plan's Items, Status and a newly controlled plan show without a restart."""
+        """This config with every note read again at next use: for a long-running reader (the page, a watcher), so a
+        plan's Items, Status and a newly controlled plan show without a restart."""
         return replace(self)
 
     def status_folders(self) -> list[tuple[Path, str | None]]:
@@ -218,6 +264,35 @@ class Config:
         return self.state_dir / "asks"
 
     @property
+    def entries_dir(self) -> Path:
+        return self.state_dir / "entries"
+
+    @property
+    def copies_dir(self) -> Path:
+        """Old copies of datasets, kept until a brief told what changed (copies.py)."""
+        return self.state_dir / "copies"
+
+    @property
+    def briefs_dir(self) -> Path:
+        """The owner's briefs, `<when written>.json`; not a plan's `briefs/`, which holds its sessions' briefs."""
+        return self.state_dir / "briefs"
+
+    @property
+    def reads_dir(self) -> Path:
+        """Which briefs the owner has read, one file each (briefs.mark)."""
+        return self.state_dir / "reads"
+
+    @property
+    def writer_dir(self) -> Path:
+        """The last brief that was asked for: where it stands, what its writer was given and what it said (writer.py)."""
+        return self.state_dir / "writer"
+
+    @property
+    def rulings_dir(self) -> Path:
+        """Per question ruled on: the ruling `factory record --ask` wrote."""
+        return self.state_dir / "rulings"
+
+    @property
     def watchers_dir(self) -> Path:
         return self.state_dir / "watchers"
 
@@ -231,6 +306,16 @@ class Config:
         """Background commands past the tool budget a watcher already woke control for: {"<session> <started> <command>":
         when}. A watcher wakes once for each, not each time its session goes back to waiting on it."""
         return self.state_dir / "long-background.json"
+
+    @property
+    def listeners_dir(self) -> Path:
+        """One lock, live record and list of announced answers per Claude process and plan (listening.py)."""
+        return self.state_dir / "listeners"
+
+    @property
+    def nudges_dir(self) -> Path:
+        """What each plan's control was already told once: an unread wake, a gap in watching (state.nudged)."""
+        return self.state_dir / "nudges"
 
     @property
     def wakes_dir(self) -> Path:
@@ -314,9 +399,13 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
         for r in raw.get("guard", {}).get("rules", [])
     ]
 
+    repos = _repos(raw.get("repos", []), base, path)
+    brief_words, brief_repos = _brief(raw.get("brief", {}), {r.name for r in repos}, base, path)
     return Config(
         launch=_launch(raw.get("launch"), path),
-        repos=_repos(raw.get("repos", []), base, path),
+        repos=repos,
+        brief_words=brief_words,
+        brief_repos=brief_repos,
         timing_log=_path(raw.get("timing", {}).get("log"), base) or state_dir / "timing.jsonl",
         nightly=_nightly(raw.get("nightly"), base, path, raw.get("launch")),
         name=name,
@@ -377,9 +466,11 @@ def _repos(raw: list, base: Path, path: Path) -> list[Repo]:
             raise ConfigError(f"{where}: land_gates is for ci = \"local\"; CI decides here")
         goldens = []
         for g in raw_goldens if isinstance(raw_goldens, list) else [None]:
-            if not isinstance(g, dict) or set(g) != {"glob", "format"} or g["format"] not in GOLDEN_FORMATS or not g["glob"]:
-                raise ConfigError(f"{where}: each golden is exactly a glob and a format ({', '.join(GOLDEN_FORMATS)})")
-            goldens.append(Golden(glob=g["glob"], format=g["format"]))
+            if (not isinstance(g, dict) or set(g) - {"data"} != {"glob", "format"} or g["format"] not in GOLDEN_FORMATS
+                    or not g["glob"] or not isinstance(g.get("data", False), bool)):
+                raise ConfigError(f"{where}: each golden is exactly a glob and a format ({', '.join(GOLDEN_FORMATS)}), "
+                                  "and data = true when its files are the fingerprints of published datasets")
+            goldens.append(Golden(glob=g["glob"], format=g["format"], data=g.get("data", False)))
         prompt = r.get("system_prompt")
         if prompt is not None and (not isinstance(prompt, str) or not prompt):
             raise ConfigError(f"{where}: system_prompt must be a path (leave it out for Claude's default prompt)")
@@ -394,6 +485,27 @@ def _repos(raw: list, base: Path, path: Path) -> list[Repo]:
     if len(set(names)) != len(names):
         raise ConfigError(f"{path}: two [[repos]] entries share a name")
     return repos
+
+
+def _brief(raw: dict, landing: set[str], base: Path, path: Path) -> tuple[list[str], list[ToldRepo]]:
+    """[brief]: the project's record words, and the repos to tell that are not in [[repos]] (`landing`)."""
+    where = f"{path}: brief"
+    if not isinstance(raw, dict):
+        raise ConfigError(f"{where} must be a table")
+    unknown = set(raw) - {"words", "repos"}
+    if unknown:
+        raise ConfigError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
+    words = raw.get("words", [])
+    if not isinstance(words, list) or not all(isinstance(w, str) and w for w in words):
+        raise ConfigError(f"{where}.words must be a list of words")
+    repos, given = [], raw.get("repos", [])
+    for r in given if isinstance(given, list) else [None]:
+        if not isinstance(r, dict) or set(r) != {"name", "path", "main"} or not all(isinstance(v, str) and v for v in r.values()):
+            raise ConfigError(f"{where}.repos: each entry is exactly a name, a path and a main")
+        if r["name"] in landing | {x.name for x in repos}:
+            raise ConfigError(f"{where}.repos: {r['name']} is there already (every [[repos]] entry is told)")
+        repos.append(ToldRepo(r["name"], _path(r["path"], base), r["main"]))
+    return list(words), repos
 
 
 def _hhmm(value: str, what: str, path: Path) -> str:

@@ -145,6 +145,17 @@ class Kit(Project):
         self.git(main, "branch", "-q", "--set-upstream-to=origin/main", "main")
         return main
 
+    def merge(self, repo: str, number: int, at: str, title: str = "", branch: str = "b") -> None:
+        """A pull request merged on origin's main at a local time; `title` and `branch` are where GitHub puts them."""
+        main = self.repos[repo]
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": at, "GIT_AUTHOR_DATE": at}):
+            tree = self.git(main, "rev-parse", "HEAD^{tree}")
+            side = self.git(main, "commit-tree", tree, "-p", "HEAD", "-m", "work")
+            merge = self.git(main, "commit-tree", tree, "-p", "HEAD", "-p", side, "-m",
+                             f"Merge pull request #{number} from o/{branch}" + (f"\n\n{title}" if title else ""))
+        self.git(main, "reset", "-q", "--hard", merge)
+        self.git(main, "push", "-q", "origin", "main")
+
     def declare_no_goldens(self) -> None:
         """composite declares `goldens = []`, as the starter does; its golden files stay in the repo."""
         block = '[[repos.goldens]]\nglob = "tests/goldens/**/*.json"\nformat = "json"\n'
@@ -224,6 +235,18 @@ class Kit(Project):
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             code = cli.main(list(argv))
         return code, out.getvalue()
+
+    def entry(self, *argv: str, given: dict | None = None) -> tuple[int, dict]:
+        """`factory entry ... --json`, with `given` on stdin: the exit code and the JSON it prints."""
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(given))):
+            code, out = self.factory("entry", *argv, "--json")
+        return code, json.loads(out)
+
+    def done_entry(self, *sources: str, title: str = "Queues empty in order") -> dict:
+        code, out = self.entry("add", given={"kind": "done", "title": title, "detail": "Who comes first is served first.",
+                                             "sources": list(sources)})
+        self.assertEqual(code, 0, out)
+        return out["entry"]
 
     def snapshot_files(self) -> dict[str, bytes]:
         """Every file under the temp root but the call log (git's own files included): what a dry run must

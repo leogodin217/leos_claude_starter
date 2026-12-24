@@ -1,0 +1,11 @@
+{"kind": "promise", "said": "Every subscription user has an email address of their own.", "state": "not_done", "proof": "reported",
+ "rows": [{"what": "Users who share an address", "now": "681"}],
+ "sources": ["ruling:2026-12-22 20:19"],
+ "data": {
+  "sets": [{"name": "saas-billing", "old": "~/.cache/forge-control/emits/65e40fad5/saas-billing/bundle"}],
+  "changes": [
+   {"what": "The users' email addresses", "table": "records__user", "columns": ["prop__email"]}],
+  "numbers": [
+   {"what": "Addresses that more than one user has", "expect": {"is": 0},
+    "measure": "select count(*) from (select prop__email from records__user group by 1 having count(*) > 1)"}],
+  "rest": "same"}}

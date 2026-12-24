@@ -4,12 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import time
 import unittest
+from pathlib import Path
 from unittest import mock
 
-from factory import launching, records
+from factory import launching, records, state
 from factory.tests._kit import FAKES, Kit
+from factory.tests._support import Project
 
 
 class LaunchTests(Kit):
@@ -95,6 +98,87 @@ class LaunchTests(Kit):
         self.assert_refused("[launch] is not configured", "tst-a", str(self.wt), "briefs/sprint1.md")
 
 
+    TRUST = " Trust this repository?\n /somewhere\n Files here can run code without asking.\n ❯ No, exit\n   Yes, I trust it\n"
+
+    def test_a_session_that_asks_for_trust_is_left_to_the_owner(self):
+        with mock.patch.dict(os.environ, {"FAKE_TMUX_SCREEN": self.TRUST}):
+            code, out = self.factory("launch", "tst-a", str(self.wt), "briefs/sprint1.md")
+            self.assertEqual(code, 3, out)
+            self.assertIn("THE OWNER MUST ANSWER: claude-tst-a stands at Claude Code's question whether to trust its folder",
+                          out)
+            self.assertIn("tmux attach -t claude-tst-a", out)
+            self.assertFalse([c for c in self.calls("tmux") if c[1] == "send-keys"], "nobody answers it")
+            self.assertEqual(records.load(self.cfg, "tst-a").ended, None, "launched: nothing to do again")
+            code, out = self.factory("status")
+        self.assertRegex(out, r"! tst-a \[fin\] +needs input +Claude Code asks whether to trust this folder")
+
+    def test_a_heartbeat_of_an_earlier_session_does_not_hide_the_question(self):
+        asked = lambda beat, screen=self.TRUST, in_tmux=True: state.liveness(self.cfg, beat, in_tmux, screen, 1000.0)[0]
+        self.assertEqual(asked({"state": "ended"}), "needs input")
+        self.assertEqual(asked({"state": "idle", "pid": 4194300, "at": 1.0}), "needs input")
+        me = {"pid": os.getpid(), "pid_started": state.start_time(os.getpid()), "at": 990.0}
+        self.assertEqual(asked({"state": "working", **me}), "working", "a session that writes about the question")
+        self.assertEqual(asked(None, "do you trust this folder"), "no heartbeat")
+
+    def test_a_session_that_reports_is_not_looked_at_for_long(self):
+        state.write_json(self.cfg.beats_dir / "tst-a.json", {"at": time.time() + 60})
+        with mock.patch.object(state, "_screen_tail", return_value="") as looks:
+            code, out = self.factory("launch", "tst-a", str(self.wt), "briefs/sprint1.md")
+        self.assertEqual(code, 0, out)
+        self.assertIn("no: its hooks report", out)
+        self.assertEqual(looks.call_count, 1)
+
+
+RSESSION = Path(__file__).resolve().parents[3] / ".claude" / "skills" / "remote-session" / "rsession"
+
+TMUX_STUB = """#!/usr/bin/env bash
+echo "$*" >> "$STUB_DIR/calls"
+case "$1" in
+has-session) [ -e "$STUB_DIR/up" ];;
+new-session) touch "$STUB_DIR/up";;
+capture-pane) cat "$STUB_DIR/screen";;
+display) echo 0;;
+esac
+"""
+
+
+class SpawnTests(Project):
+    """rsession against a stand-in for tmux that shows one screen."""
+
+    def rsession(self, screen: str, *argv: str) -> tuple[subprocess.CompletedProcess, str]:
+        stub = self.root / "bin"
+        stub.mkdir(exist_ok=True)
+        for name, text in (("tmux", TMUX_STUB), ("claude", "#!/bin/sh\n"), ("sleep", "#!/bin/sh\n")):
+            (stub / name).write_text(text)
+            (stub / name).chmod(0o755)
+        (self.root / "screen").write_text(screen)
+        r = subprocess.run([str(RSESSION), *argv], capture_output=True, text=True, timeout=60,
+                           env=self.env(STUB_DIR=str(self.root), PATH=f"{stub}{os.pathsep}{os.environ['PATH']}"))
+        return r, (self.root / "calls").read_text()
+
+    def test_the_trust_question_is_left_unanswered(self):
+        for what in ("folder", "repository"):
+            with self.subTest(what):
+                (self.root / "up").unlink(missing_ok=True)
+                r, calls = self.rsession(LaunchTests.TRUST.replace("repository", what), "spawn", "x", str(self.root), "do it")
+                self.assertEqual(r.returncode, 2, r.stderr)
+                self.assertIn(f"THE OWNER MUST ANSWER: claude asks whether to trust {self.root}.", r.stderr)
+                self.assertIn("Not done: remote control, the prompt.", r.stderr)
+                self.assertIn("tmux attach -t claude-x", r.stderr)
+                self.assertNotIn("send-keys", calls)
+                self.assertNotIn("kill-session", calls)
+
+    def test_a_trusted_folder_starts_as_before(self):
+        r, calls = self.rsession("bypass permissions on\nhttps://claude.ai/code/s1", "spawn", "x", str(self.root), "do it")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("-l -- do it", calls)
+
+    def test_a_session_at_the_question_is_a_dialog(self):
+        (self.root / "up").touch()
+        r, _ = self.rsession(LaunchTests.TRUST + " enter to confirm · esc to cancel\n", "state", "x")
+        self.assertEqual(r.stdout, "dialog\n")
+
+
 class NextNameTests(unittest.TestCase):
     def test_the_last_letter_or_number_moves_on(self):
         self.assertEqual(launching.next_name("dates-a"), "dates-b")
@@ -124,6 +208,21 @@ class RelaunchTests(Kit):
     def relaunch(self, *extra: str) -> tuple[int, str]:
         return self.factory("relaunch", "tst-a", self.sha[:9], *extra)
 
+    def test_a_relaunch_that_asks_for_trust_is_done_and_waits_for_the_owner(self):
+        with mock.patch.dict(os.environ, {"FAKE_TMUX_SCREEN": LaunchTests.TRUST}):
+            code, out = self.relaunch()
+        self.assertEqual(code, 3, out)
+        self.assertIn("THE OWNER MUST ANSWER: claude-tst-b stands at", out)
+        self.assertIn("tst-b launched in", (self.control / "DECISIONS.md").read_text())
+
+    def test_a_resumed_relaunch_does_not_ask_for_an_answer_already_given(self):
+        with mock.patch.dict(os.environ, {"FAKE_TMUX_SCREEN": LaunchTests.TRUST}), \
+                mock.patch.object(launching.procedures, "append_decision", side_effect=OSError("disk full")):
+            self.assertEqual(self.relaunch()[0], 1)
+        code, out = self.relaunch()
+        self.assertEqual(code, 0, out)
+        self.assertNotIn("THE OWNER MUST ANSWER", out)
+
     def test_the_whole_relaunch(self):
         code, out = self.relaunch("--note", "Mind the gate.")
         self.assertEqual(code, 0, out)
@@ -146,6 +245,7 @@ class RelaunchTests(Kit):
         self.assertEqual(old.origin, "derived")
         self.assertIsNotNone(old.ended)
         self.assertEqual((nxt.continuation, nxt.brief, nxt.origin), (str(cont), old.brief, "launch"))
+        self.assertNotIn("THE OWNER MUST ANSWER", out)
         last = (self.control / "DECISIONS.md").read_text().splitlines()[-1]
         self.assertIn(f"tst-a HANDOFF READY at {self.sha[:9]} (pushed as a backup); tst-b launched in {self.wt}", last)
 

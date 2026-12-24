@@ -16,10 +16,13 @@ import urllib.error
 import urllib.request
 import unittest
 from http.server import ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
 
 from factory import state, timing
 from factory.server import make_handler
 from factory.tests._kit import PLAN, VaultKit
+from factory.tests._support import watcher_of
 
 PLAIN = """\
 ---
@@ -43,13 +46,15 @@ const snap = JSON.parse(fs.readFileSync(snapPath, "utf8"));
 const els = {};
 const el = id => els[id] || (els[id] = {id, innerHTML: "", textContent: "", hidden: false, className: "",
   value: "", style: {}, addEventListener() {}, contains: () => false});
-globalThis.document = {getElementById: el, querySelector: () => null, addEventListener() {}, activeElement: null,
-                       title: ""};
-globalThis.fetch = async () => ({ok: true, json: async () => snap});
+const listeners = {click: [], input: []}, posted = [];
+globalThis.document = {getElementById: el, querySelector: () => null, activeElement: null, title: "",
+                       addEventListener(kind, fn) { listeners[kind].push(fn); }};
+globalThis.fetch = async (url, init) => { if (init) posted.push(JSON.parse(init.body)); return {ok: true, json: async () => snap}; };
 globalThis.setInterval = () => 0;
 new Function(fs.readFileSync(script, "utf8"))();
-setTimeout(() => {
+setTimeout(async () => {
   const out = {};
+  /*AFTER*/
   for (const [id, e] of Object.entries(els)) out[id] = {html: e.innerHTML, text: e.textContent, hidden: e.hidden,
                                                         cls: e.className};
   out.title = document.title;
@@ -72,7 +77,7 @@ class PageTests(VaultKit):
         me = {"pid": os.getpid(), "pid_started": state._stat(os.getpid())[20]}
         state.write_json(self.cfg.beats_dir / "control-fin.json",
                          {**me, "role": "control", "plan": "fin", "state": "idle", "at": 1.0})
-        state.write_json(self.cfg.watchers_dir / "w.json", {**me, "plan": "fin", "since": 0})
+        state.write_json(self.cfg.watchers_dir / "w.json", watcher_of((me["pid"], me["pid_started"]), "fin"))
         with (self.control / "DECISIONS.md").open("a") as f:
             for n in range(25):
                 f.write(f"- 2026-12-19 10:{n:02d} fin ruling {n}\n")
@@ -167,6 +172,7 @@ class PageTests(VaultKit):
         self.assertEqual(next(s for s in snap["sessions"] if s["name"] == "tst-p")["plan"], None)
         self.assertIn("shared question?", [q["question"] for q in snap["asks"] if q["plan"] is None])
         self.assertEqual(sorted(p["slug"] for p in snap["plans"]), ["o", "plain", "the-plan"])
+        self.assertNotIn("status_text", snap["plans"][0], "a controlled plan's stands in its section")
         self.assertEqual([(r["series"], round(r["wall_change_pct"])) for r in snap["timings"]["drift"]],
                          [("make test", 100)])
 
@@ -175,6 +181,30 @@ class PageTests(VaultKit):
         self.note.write_text(self.note.read_text().replace("Building.", "Landing.").replace("| doing |", "| done |"))
         fin = self.plans(self.get("/api/state"))["fin"]
         self.assertEqual((fin["status_text"], fin["doing"], fin["ready"]), ("Landing.", [], ["A2", "B1"]))
+        self.question("asked-just-now", "forge", created="2026-12-02")
+        self.assertIn("asked-just-now", [q["slug"] for q in self.plans(self.get("/api/state"))["oth"]["questions"]])
+
+    def test_a_command_reads_each_note_once_and_the_page_once_a_request(self):
+        read, read_text = [], Path.read_text
+
+        def counted(path, *args, **kw):
+            if path.parent in (self.root / "plans", self.vault / "questions"):
+                read.append(path.name)
+            return read_text(path, *args, **kw)
+        plan_notes, questions = {"the-plan.md", "o.md", "plain.md"}, {p.name for p in (self.vault / "questions").iterdir()}
+        with mock.patch.object(Path, "read_text", counted):
+            for cmd, notes in ((["status", "--json"], plan_notes | questions), (["status", "--plan", "fin"], plan_notes | questions),
+                               (["listening", "--json"], plan_notes), (["check"], plan_notes),
+                               (["orient", "--plan", "fin"], plan_notes | questions),
+                               (["wake", "--plan", "fin", "--dry-run"], plan_notes | questions)):
+                with self.subTest(cmd):
+                    read.clear()
+                    self.factory(*cmd)
+                    self.assertEqual(sorted(read), sorted(notes))
+            for _ in range(2):
+                read.clear()
+                self.get("/api/state")
+                self.assertEqual(sorted(read), sorted(plan_notes | questions), "and again at the next request")
 
     def test_the_page_writes_nothing(self):
         running = timing.running_dir(self.cfg.timing_log)
@@ -199,7 +229,9 @@ class PageTests(VaultKit):
         self.assertTrue(by["fin"]["asks"][0]["answered"] and by["oth"]["asks"][0]["answered"],
                         "the page shows each answered, waiting for control")
 
-    def test_the_page_renders_every_section_from_the_served_snapshot(self):
+    def render(self, after: str = "") -> dict:
+        """The page's elements after its script ran on the served snapshot, then `after` (JavaScript that may use
+        `listeners`, `posted` and `out`)."""
         node = shutil.which("node") or shutil.which("nodejs")
         if node is None:
             self.skipTest("no node to run the page's script")
@@ -207,18 +239,24 @@ class PageTests(VaultKit):
         script = self.root / "page.js"
         script.write_text(page.split("<script>", 1)[1].split("</script>", 1)[0])
         harness, snap_path, out_path = self.root / "harness.js", self.root / "snap.json", self.root / "out.json"
-        harness.write_text(HARNESS)
+        harness.write_text(HARNESS.replace("/*AFTER*/", after))
         snap_path.write_text(json.dumps(self.get("/api/state")))
         r = subprocess.run([node, str(harness), str(script), str(snap_path), str(out_path)],
                            capture_output=True, text=True, timeout=60)
         self.assertEqual(r.returncode, 0, r.stderr)
-        el = json.loads(out_path.read_text())
+        return json.loads(out_path.read_text())
+
+    def test_the_page_renders_every_section_from_the_served_snapshot(self):
+        el = self.render()
         html = lambda i: el[i]["html"]
         for p in ("fin", "oth"):
             self.assertIn(f'id="plan-{p}-box"', html("controlled"), f"plan {p} gets a section")
         self.assertIn("A plan", html("plan-fin-head"))
         self.assertIn("watching (pid", html("plan-fin-head"))
-        self.assertIn("no watcher: an answer waits until control wakes", html("plan-oth-head"))
+        self.assertEqual({n: p["unwatched"] for n, p in self.plans(self.get("/api/state")).items()},
+                         {"fin": [], "oth": ["tst-f"]})
+        self.assertIn("no watcher while tst-f runs", html("plan-oth-head"))
+        self.assertIn('warn">not listening: no control session of oth was ever seen', html("plan-oth-head"))
         self.assertIn("33% (1/3 items done)", html("plan-oth-head"))
         self.assertEqual(html("plan-oth-status"), "Waiting on <b>forge</b>.")
         self.assertIn('<span class="lab">doing</span> <b>A1</b> Sprint one (tst-a; branch <code>sprint1</code>)',
@@ -253,6 +291,72 @@ class PageTests(VaultKit):
         self.assertIn("make test", html("timings"))
         self.assertEqual(el["machine"]["text"], "full use")
         self.assertTrue(el["night-sec"]["hidden"], "no [nightly] section: the card stays hidden")
+
+    FULL = {"weight": "large", "question": "Paint the shed?", "why_now": "Frost is due.",
+            "options": [{"id": "paint", "label": "Paint it", "result": "Two days of work."},
+                        {"id": "wait", "label": "Wait", "result": "A wet winter."}],
+            "recommended": "paint", "because": "Bare wood rots.", "recommended_by": "the neighbour",
+            "evidence": ["Two boards went last year."], "touches": "The fence.", "decides": 3, "whole_list": "file:~/boards.md", "waiting_costs": "Too late after the frost.",
+            "discuss": "control-fin", "sources": ["file:~/shed.md"]}
+    SMALL = {"weight": "small", "question": "Bin the brushes?", "decides": 1, "recommended": "yes", "say": "Yes, today.",
+             "because": "Nobody uses them.", "sources": ["file:~/shed.md"]}
+
+    def ask(self, q: dict) -> str:
+        path = self.root / "q.json"
+        path.write_text(json.dumps(q))
+        code, out = self.factory("ask", "--plan", "fin", "--session", "control-fin", "--file", str(path))
+        self.assertEqual(code, 0, out)
+        return out.strip()
+
+    def test_a_full_question_shows_its_reasons_and_a_button_per_option(self):
+        i = self.ask(self.FULL)
+        self.ask(self.SMALL)
+        html = self.render()["plan-fin-asks"]["html"]
+        for words in ("Paint the shed?", "Why now: Frost is due.", "Paint it (recommended)<small>Two days of work.</small>",
+                      'data-opt="wait"', "Why (recommended by the neighbour): Bare wood rots.",
+                      "Evidence: Two boards went last year.", "If you wait: Too late after the frost.", "Settles: 3 things at once; the whole list: file:~/boards.md",
+                      "Also touches: The fence.",
+                      "Discuss with: control-fin", 'data-opt="yes"', "Yes, today. (recommended)"):
+            self.assertIn(words, html)
+        self.assertIn('data-opt="1"', html, "the short form's options are buttons too")
+        self.assertEqual(self.post({"id": i, "option": "paint", "answer": "in green"}), 200)
+        html = self.render()["plan-fin-asks"]["html"]
+        self.assertIn("Answer: Paint it. in green", html)
+        self.assertIn("(the status page)", html)
+
+    def test_a_posted_option_is_stamped_as_the_status_pages(self):
+        i = self.ask(self.FULL)
+        self.assertEqual(self.post({"id": i, "option": "burn"}), 409, "no such option")
+        self.assertEqual(self.post({"id": i, "answer": " "}), 400)
+        self.assertEqual(self.post({"id": i, "answer": "half \ud83d"}), 409, "it could not be printed")
+        self.assertEqual(self.post({"id": "nope", "answer": "x"}), 404)
+        self.assertEqual(self.post({"id": i, "option": "wait"}), 200)
+        a = next(a for a in state.inbox(self.cfg, plan="fin") if a["id"] == i)
+        self.assertEqual((a["option"], a["answer"], a["from"], a["by"]), ("wait", "Wait", "status-page", None))
+        state.inbox(self.cfg, mark_seen=True)
+        self.assertEqual(self.post({"id": i, "option": "paint"}), 409, "control has read the first answer")
+
+    def test_a_pressed_option_and_the_words_are_sent_together(self):
+        el = self.render("""
+          const ta = {value: "in green", blur() {}}, msg = {}, dataset = {id: "x"};
+          const button = {dataset: {opt: "paint"}, set: {}, setAttribute(k, v) { this.set[k] = v; }};
+          const card = {dataset, querySelector: q => q === "textarea" ? ta : q === ".msg" ? msg : button,
+                        querySelectorAll: () => [button]};
+          button.closest = q => q === ".ask" ? card : q === "[data-opt]" ? button : null;
+          const send = {dataset: {send: ""}, closest: q => q === ".ask" ? card : null};
+          const click = async target => { for (const fn of listeners.click) await fn({target}); };
+          await click(button); out.pressed = button.set["aria-pressed"];
+          document.activeElement = {blur() { out.left = true; }};  // the Send button: with focus inside, no redraw
+          await click(send);
+          ta.value = ""; await click(send); out.empty = msg.textContent;
+          await click(button); await click(button); await click(send); out.takenBack = posted.length;
+          out.posted = posted;
+        """)
+        self.assertEqual(el["pressed"], "true")
+        self.assertTrue(el["left"], "the button lets go of the focus, so the card is drawn again as answered")
+        self.assertEqual(el["posted"], [{"id": "x", "option": "paint", "answer": "in green"}])
+        self.assertEqual(el["empty"], "Choose or write an answer first.")
+        self.assertEqual(el["takenBack"], 1, "pressed twice is not chosen")
 
 
 if __name__ == "__main__":

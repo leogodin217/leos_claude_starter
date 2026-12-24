@@ -84,6 +84,12 @@ if cmd == "show-environment":
     for k, v in S[t]["env"].items():
         print(f"{k}={v}")
     sys.exit(0)
+if cmd == "capture-pane":
+    t = target()
+    if t not in S:
+        sys.exit(1)
+    print(S[t].get("screen", os.environ.get("FAKE_TMUX_SCREEN", "")))
+    sys.exit(0)
 if cmd == "list-panes":
     t = target(pane=True)
     if t not in S:

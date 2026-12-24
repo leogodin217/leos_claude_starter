@@ -12,14 +12,11 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from . import plans, records, report, state
-from .config import Config
+from . import briefs, copies, entries, listening, plans, questions, records, report, state
+from .config import Config, kit_command
 
-KIT = Path(__file__).resolve().parent.parent
-
-
-def kit_command(args: str) -> str:
-    return f"cd {KIT} && python3 -m factory {args}"
+def watch_commands(short: str) -> list[str]:
+    return [f"  {kit_command(f'watch --plan {short}')}", f"  then at once: {kit_command(f'status --plan {short}')}"]
 
 
 def _ago(seconds: float) -> str:
@@ -34,18 +31,6 @@ def _days(age: int | None) -> str:
 def _home(p) -> str:
     s, home = str(p), str(Path.home())
     return "~" + s[len(home):] if s == home or s.startswith(home + "/") else s
-
-
-def section(path: str, title: str) -> str:
-    """The text under `## <title>` up to the next `## ` heading, trimmed."""
-    out, inside = [], False
-    for line in Path(path).read_text().splitlines():
-        if line.startswith("## "):
-            inside = line[3:].strip().lower() == title.lower()
-            continue
-        if inside:
-            out.append(line)
-    return "\n".join(out).strip()
 
 
 def last_report(cfg: Config, name: str, worktree: str | None) -> dict | None:
@@ -92,7 +77,7 @@ def session_view(cfg: Config, s: state.Session, running: list[records.Running]) 
     rec = state.read_json(records.record_path(cfg, s.name)) or {}
     worktree = (r.worktree if r else "") or rec.get("worktree") or (s.beat or {}).get("cwd") or ""
     return {
-        "name": s.name, "liveness": s.liveness, "detail": s.detail,
+        "name": s.name, "liveness": s.liveness, "detail": s.detail, "stopped": s.stopped,
         "where": "tmux running" if r else ("tmux, pane exited" if s.in_tmux else "no tmux session"),
         "worktree": worktree, "branch": (r.branch if r else None) or rec.get("branch"),
         "status": s.status, "status_mtime": s.status_mtime, "beat_at": (s.beat or {}).get("at"),
@@ -102,7 +87,8 @@ def session_view(cfg: Config, s: state.Session, running: list[records.Running]) 
 
 def plan_view(cfg: Config, plan: plans.Plan, sess: list[state.Session], running: list[records.Running],
               asks: list[dict], rulings: list[dict], now: float) -> dict:
-    """One controlled plan as the page shows it: its Status and Items, control and its watchers, its sessions
+    """One controlled plan as the page shows it: its Status and Items, control, whether it listens for answers, its
+    watchers and the running workers nobody watches, its sessions
     (as orient lists them, each with its last report), its finished sessions of the last two days, its open
     asks, the vault's open questions for its repos and its last 20 DECISIONS lines. `sess` is every session, `asks` and `rulings` every plan's."""
     short = plan.short_name
@@ -111,27 +97,26 @@ def plan_view(cfg: Config, plan: plans.Plan, sess: list[state.Session], running:
     control = next((s for s in sess if s.name == f"{state.CONTROL_PREFIX}{short}"), None)
     finished = [s for s in sess if s.plan == short and s.name not in names and s is not control
                 and (s.beat or {}).get("role") != "control" and state.is_current(s, now)]
+    watchers = state.live_watchers(cfg, short)
     counts: dict[str, int] = {}
     for i in plan.items:
         counts[i.status or "-"] = counts.get(i.status or "-", 0) + 1
-    try:
-        status = section(plan.path, "Status")
-    except OSError:
-        status = ""
     return {
         "short_name": short, "slug": plan.slug, "title": plan.title, "path": plan.path,
-        "control_dir": str(plan.control), "status_text": status,
+        "control_dir": str(plan.control), "status_text": plan.status_text,
         "fraction": plan.fraction, "counts": counts, "items": [asdict(i) for i in plan.items],
         "doing": [i.id for i in plan.items if i.status.lower() == "doing"],
         "ready": [i.id for i in plan.items if i.ready],
         "control": None if control is None else {
             "liveness": control.liveness, "detail": control.detail, "at": (control.beat or {}).get("at")},
-        "watchers": [{k: w.get(k) for k in ("pid", "plan", "since")} for w in state.live_watchers(cfg, short)],
+        "listening": listening.view(cfg, short, now),
+        "watchers": [{k: w.get(k) for k in ("pid", "plan", "since")} for w in watchers],
+        "unwatched": [] if watchers else [r.name for r in running if r.plan == short],
         "sessions": [session_view(cfg, s, running) for s in mine],
         "finished": [{"name": s.name, "phase": s.status.get("phase", ""), "status_mtime": s.status_mtime}
                      for s in finished],
         "asks": [a for a in asks if a["plan"] == short],
-        "questions": plans.open_questions(cfg.vault_path, plan.repos, now),
+        "questions": plans.open_questions(cfg.questions(), plan.repos, now),
         "decisions": [d for d in rulings if d.get("plan") == short and d["source"] != "answer"][:20],
     }
 
@@ -153,18 +138,54 @@ def listing(found: list[plans.Plan]) -> list[str]:
 
 
 def orient(cfg: Config, plan_name: str | None, mark_seen: bool) -> int:
+    """Exit 1 without a word marked as read when another live session is the plan's control."""
     found = cfg.controlled_plans()
     if plan_name is None and len(found) != 1:
         print("\n".join(listing(found) if found else ["no plan is controlled (a plan note with an active status "
                                                          "and a control field)"]))
         return 0 if found else 1
     try:
-        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
+        plan = cfg.plan(plan_name)
     except plans.PlanError as exc:
         print(f"orient: {exc}")
         return 2
+    if mark_seen and (why := state.not_its_control(cfg, plan.short_name)):
+        print(f"orient --mark-seen: {why}")
+        return 1
     print("\n".join(lines(cfg, plan, mark_seen)))
     return 0
+
+
+def _copies(cfg: Config, short: str) -> list[str]:
+    """The old copies of datasets that this plan may remove now: a brief has told each promise that held one, or none holds
+    it any more."""
+    try:
+        plan_of = {e["id"]: e["plan"] for e in entries.load_all(cfg)}
+        open_plans = {p.short_name for p in cfg.controlled_plans()}  # a closed plan's copies are anybody's to remove
+        found = [c for c in entries.kept_copies(cfg) if c["free"]
+                 and (not (of := {plan_of[h["entry"]] for h in c["held_by"]} & open_plans) or short in of)]
+    except (entries.EntryError, copies.CopyError, briefs.BriefError) as exc:
+        return [f"old copies: {exc}", ""]
+    if not found:
+        return []
+    return [f"old copies you may remove now: {len(found)} (a brief has told their promises, or no promise holds them)",
+            *(f"  {c['bytes'] / 1e6:,.1f} MB  {kit_command('copy remove ' + c['id'])}" for c in found), ""]
+
+
+def _road(cfg: Config, short: str, running: list[str]) -> list[str]:
+    """The plan's steps still ahead, as the owner's brief will have them, and whether somebody works on each."""
+    try:
+        steps = entries.road(cfg, entries.select(cfg, open_too=True, kind="step", plan=short)["entries"])
+    except (entries.EntryError, records.SessionError) as exc:
+        return [f"road: {exc}", ""]
+    if not steps:
+        return [f"road: no step ahead is written, so a brief can show none ({kit_command('entry add')}, kind step)", ""]
+    out = [f"road: {len(steps)} steps ahead (put right what is no longer so: {kit_command('entry set <id>')})"]
+    for e in steps:
+        who = entries.at_work(cfg, e, running)
+        by = f" ({who} works on it)" if who else f" ({e['session']} no longer runs)" if "session" in e else ""
+        out.append(f"  {e['place']}. {e['state']:<6} {e['what']}{by}  [{e['id']}]")
+    return [*out, ""]
 
 
 def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = None) -> list[str]:
@@ -179,8 +200,7 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
            f"  kit      {kit_command('<command>')}",
            ""]
 
-    status = section(p.path, "Status")
-    out += ["status", *(f"  {line}" for line in (status or "(the plan note has no ## Status section)").splitlines()), ""]
+    out += ["status", *(f"  {line}" for line in (p.status_text or "(the plan note has no ## Status section)").splitlines()), ""]
 
     if p.items:
         counts: dict[str, int] = {}
@@ -195,43 +215,57 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
         out.append("items: none (no ## Items table)")
     out.append("")
 
+    running = records.running_workers(cfg)
+    out += _road(cfg, short, [r.name for r in running])
     watchers = state.live_watchers(cfg, short)
     if watchers:
         for w in watchers:
             since = datetime.fromtimestamp(w.get("since", now)).strftime("%H:%M")
             out.append(f"watcher: pid {w['pid']}, {'plan ' + w['plan'] if w.get('plan') else 'every plan'}, since {since}")
-    else:
+    elif any(r.plan == short for r in running):
         out += ["watcher: NONE. Start one as a background task (run_in_background, never with &):",
-                f"  {kit_command(f'watch --plan {short} --timeout 60')}",
-                f"  then at once: {kit_command(f'status --plan {short}')}"]
+                *watch_commands(short)]
+    else:
+        out.append(f"watcher: none, and none is needed: no worker of {short} runs")
+    out.append(f"listener: {listening.in_words(listening.view(cfg, short, now))}")
     beat = state.read_json(cfg.beats_dir / f"{state.CONTROL_PREFIX}{short}.json") or {}
     prev = beat.get("previous") or {}
-    if prev and state.pid_alive(prev.get("pid"), prev.get("pid_started")):
+    if prev and prev.get("pid") != beat.get("pid") and state.pid_alive(prev.get("pid"), prev.get("pid_started")):
         out.append(f"older control of {short} still running: pid {prev['pid']} (session {prev.get('session_id')}, "
                    f"in {prev.get('cwd')}); the owner may close it")
     out.append("")
 
+    asks = [a for a in state.asks(cfg, state.sessions(cfg, now, screens=False)) if a["plan"] == short]
     answers = state.inbox(cfg, mark_seen=mark_seen, plan=short)
-    out.append(f"inbox: {len(answers)} answer(s) from the owner not yet picked up"
+    out.append(f"inbox: {len(answers)} answer(s) not yet picked up"
                + (" (now marked seen)" if answers and mark_seen else ""))
-    out += [f"  [{a['id']}] {a['session']}: {a['answer']}\n      asked: {a['ask']}" for a in answers]
-    asks = [a for a in state.open_asks(cfg, state.sessions(cfg, now, screens=False))
-            if a["plan"] == short and not a["answered"]]
-    out += [f"  open ask [{a['id']}] {a['session']}: {a['question'][:140]}" for a in asks]
+    out += [f"  [{a['id']}] {a['session']}: {a['answer']}\n      asked: {a['ask']}\n      from: {questions.origin(a)}"
+            for a in answers]
+    for a in (a for a in asks if a["state"] == questions.OPEN):
+        out.append(f"  open ask [{a['id']}] {a['session']}: "
+                   f"{a['question'] if a['form'] == questions.FULL else a['question'][:140]}")
+        out += [f"      {line}" for line in questions.short_lines(a)]
+    for a in (a for a in asks if a["state"] == questions.PICKED_UP and a["form"] != questions.LINE):
+        out += [f"  picked up, no ruling yet [{a['id']}] {a['session']}: {a['question']}",
+                f"      answer: {a['answer']['text']} (from {questions.origin(a['answer'])})",
+                f"      once you ruled: record --plan {short} --ask {a['id']} \"<ruling>\""]
+    out += [f"  settled, but still in {a['session']}'s status file [{a['id']}] ({a['state']}): {a['question'][:140]}"
+            for a in asks if a["in_status"] and a["state"] in (questions.RULED, questions.WITHDRAWN, questions.REPLACED)]
     out.append("")
 
+    out += _copies(cfg, short)
+
     if cfg.vault_path is not None:
-        questions = plans.open_questions(cfg.vault_path, p.repos, now)
-        out.append(f"open questions for the owner: {len(questions)} in the vault for "
+        in_vault = plans.open_questions(cfg.questions(), p.repos, now)
+        out.append(f"open questions for the owner: {len(in_vault)} in the vault for "
                    f"{', '.join(p.repos) or '(the plan names no repos)'} (answered in one sitting)")
-        out += [f"  {_days(q['age_days']):>6}  {q['title'][:110]}  ({q['slug']})" for q in questions]
+        out += [f"  {_days(q['age_days']):>6}  {q['title'][:110]}  ({q['slug']})" for q in in_vault]
         out.append("")
 
-    running = records.running_workers(cfg)
     mine = sessions_of(cfg, short, state.sessions(cfg, now, screens=False), running, now)
     out.append(f"sessions of {short}: {len(mine)}" + ("" if mine else " (none running or open)"))
     for v in (session_view(cfg, s, running) for s in mine):
-        out.append(f"  {v['name']:<20} {v['liveness']} ({v['where']}; {v['detail'][:60]})")
+        out.append(f"  {v['name']:<20} {v['liveness']} ({v['where']}; {v['detail'] if v['stopped'] else v['detail'][:60]})")
         out.append(f"  {'':<20} {_home(v['worktree']) or '?'}  branch {v['branch'] or '?'}")
         if v["status"].get("phase"):
             out.append(f"  {'':<20} phase: {v['status']['phase'][:120]}")

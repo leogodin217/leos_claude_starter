@@ -12,9 +12,9 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from factory import cli, config, state
+from factory import cli, config, listening, state
 from factory.tests._kit import PLAN, Kit
-from factory.tests._support import Project
+from factory.tests._support import Project, as_claude, watcher_of
 
 REPORT = """Phase 3 done at 1234abcd.
 
@@ -43,7 +43,7 @@ class WakeTests(Kit):
         state.write_answer(self.cfg, {"id": "a1", "session": "tst-a", "question": "Q?", "plan": "fin"}, "yes, go")
         code, out = self.wake()
         self.assertEqual(code, 0, out)
-        for words in ("plan fin: A plan", "items: 3", "inbox: 1 answer(s) from the owner not yet picked up "
+        for words in ("plan fin: A plan", "items: 3", "inbox: 1 answer(s) not yet picked up "
                       "(now marked seen)\n  [a1] tst-a: yes, go", "sessions of fin: 1",
                       "no wake recorded for fin yet: every session is shown (1)"):
             self.assertIn(words, out)
@@ -59,10 +59,19 @@ class WakeTests(Kit):
         self.assertIn("report, whole (2026-12-19T10:00:00Z,", out)
         self.assertIn("Started.\nControl session: PLAN READY abc1234\nthe plan's second line", out)
         lines = out.rstrip().splitlines()
-        self.assertIn("python3 -m factory watch --plan fin --timeout 60", lines[-3])
+        self.assertIn("python3 -m factory watch --plan fin", lines[-3])
         self.assertIn("then at once: cd ", lines[-2])
         self.assertIn("python3 -m factory status --plan fin", lines[-2])
         self.assertTrue(lines[-1].startswith("wake stamp written"))
+
+    def test_the_next_watcher_is_named_only_when_one_is_needed(self):
+        state.write_json(self.cfg.watchers_dir / "w.json", watcher_of(as_claude(self), "fin"))
+        self.assertIn("next watcher: one runs already", self.wake()[1])
+        (self.cfg.watchers_dir / "w.json").unlink()
+        self.add_tmux("claude-tst-a", self.wt, env={})
+        out = self.wake()[1]
+        self.assertIn("next watcher: none is needed, no worker of fin runs", out)
+        self.assertIn("watcher: none, and none is needed: no worker of fin runs", out, "orient's part")
 
     def test_a_changed_report_carrying_an_ask_is_printed_whole_with_the_status_ask(self):
         self.wake()
@@ -134,6 +143,10 @@ class WakeTests(Kit):
 
 
 class WatcherWokeTests(Kit):
+    def setUp(self):
+        super().setUp()
+        self.me = as_claude(self)
+
     def watch(self, *argv, change=None, timeout="0.002"):
         """Run the watcher; `change` runs at its first sleep (after it read the state). Only the watch's own
         sleep is patched: a global one would also run inside a subprocess's wait, before the watch read the state."""
@@ -157,6 +170,28 @@ class WatcherWokeTests(Kit):
         code, out = self.watch("--plan", "fin", change=self.answer, timeout="0")
         self.assertIn("answer for tst-a: yes", out)
 
+    def test_an_answer_the_listener_hears_wakes_control_once(self):
+        with mock.patch.object(listening, "left_to_watcher", return_value=False):
+            code, out = self.watch("--plan", "fin", change=self.answer)
+        self.assertEqual(out.strip(), "no change in 0.002 min")
+
+    def test_what_it_reports_is_noted_so_that_the_listener_does_not_ring_too(self):
+        self.watch("--plan", "fin", change=self.answer)
+        (told,) = listening.rung(self.cfg, "fin", *self.me)
+        self.assertTrue(told.startswith("a-fin@"))
+
+    def test_without_a_time_limit_it_waits_until_something_changes(self):
+        looks = []
+
+        def later():
+            looks.append(1)
+            if len(looks) == 50:
+                self.answer()
+        with mock.patch.object(cli, "time", mock.Mock(wraps=time, sleep=lambda _: later())):
+            code, out = self.factory("watch", "--plan", "fin", "--interval", "0")
+        self.assertIn("answer for tst-a: yes", out)
+        self.assertEqual(len(looks), 50)
+
     def test_no_change_writes_no_stamp(self):
         code, out = self.watch("--plan", "fin")
         self.assertEqual(out.strip(), "no change in 0.002 min")
@@ -166,6 +201,23 @@ class WatcherWokeTests(Kit):
         out = self.watch(change=self.answer)[1]
         self.assertEqual(out.rstrip().splitlines()[-1], "next: factory wake --plan fin")
         self.assertIsNotNone(state.unread_wake(self.cfg, "fin"))
+
+    def test_an_unfiltered_watcher_stamps_no_plan_that_another_session_controls(self):
+        state.write_json(self.cfg.beats_dir / "control-fin.json", {
+            "session_id": "x", "state": "idle", "role": "control", "pid": 1, "pid_started": state.start_time(1)})
+        out = self.watch(change=self.answer)[1]
+        self.assertIn("answer for tst-a: yes", out)
+        self.assertNotIn("next:", out)
+        self.assertIsNone(state.unread_wake(self.cfg, "fin"), "its guard would hold it to a wake it never had")
+
+    def test_a_plan_controlled_since_the_start_is_seen(self):
+        text = self.note.read_text()
+        self.note.write_text(text.replace("status: active", "status: draft"))
+
+        def later():
+            self.note.write_text(text)
+            self.answer()
+        self.assertIn("next: factory wake --plan fin", self.watch(change=later)[1])
 
     def test_a_background_command_past_the_budget_wakes_once(self):
         def session(live, background=None):

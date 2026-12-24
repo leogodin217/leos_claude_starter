@@ -4,8 +4,9 @@
 It prints what `orient --plan P --mark-seen` shows (the plan's inbox answers, now marked picked up, and its open
 asks), then each session of P whose liveness or report changed since the last wake, with its whole latest report
 and its status file's phase, waiting on and ask, then the exact command for the next watcher. It writes the plan's
-wake stamp (`<state_dir>/wakes/<P>.json`), which the watch guard compares with the watcher's woke stamp. Read only
-otherwise; `--dry-run` writes no stamp and marks nothing seen.
+wake stamp (`<state_dir>/wakes/<P>.json`), which the watch guard compares with the woke stamp of the watcher and the
+listener. Read only otherwise; `--dry-run` writes no stamp and marks nothing seen. In a session that is not the plan's
+control while another one is, it refuses.
 """
 
 from __future__ import annotations
@@ -42,10 +43,13 @@ def wake(cfg: Config, plan_name: str | None, dry_run: bool) -> int:
                                                                 "status and a control field)"]))
         return 2
     try:
-        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
+        plan = cfg.plan(plan_name)
     except plans.PlanError as exc:
         print(f"wake: {exc}")
         return 2
+    if not dry_run and (why := state.not_its_control(cfg, plan.short_name)):
+        print(f"wake: {why}")
+        return 1
     print("\n".join(lines(cfg, plan, dry_run)))
     return 0
 
@@ -84,7 +88,7 @@ def lines(cfg: Config, plan: plans.Plan, dry_run: bool, now: float | None = None
         if (old or {}).get("liveness") != new["liveness"]:
             what.append(f"{old['liveness'] if old else 'new'} -> {s.liveness}")
         what.append("a new report" if (old or {}).get("report") != new["report"] else "no new report")
-        out += ["", f"== {s.name} ({s.liveness}; {s.detail[:80]}): {', '.join(what)}"]
+        out += ["", f"== {s.name} ({s.liveness}; {s.detail if s.stopped else s.detail[:80]}): {', '.join(what)}"]
         if s.status:
             age = orient._ago(now - s.status_mtime) if s.status_mtime else "?"
             out.append(f"   status ({age} old):")
@@ -104,10 +108,13 @@ def lines(cfg: Config, plan: plans.Plan, dry_run: bool, now: float | None = None
     if unchanged:
         out += ["", "unchanged since the last wake: " + ", ".join(unchanged)]
 
-    out += ["", "next watcher, while a session of the plan runs: start it as a background task "
-                "(the Bash tool's run_in_background, never with &):",
-            f"  {orient.kit_command(f'watch --plan {short} --timeout 60')}",
-            f"  then at once: {orient.kit_command(f'status --plan {short}')}"]
+    if state.live_watchers(cfg, short):
+        out += ["", "next watcher: one runs already"]
+    elif any(r.plan == short for r in running):
+        out += ["", "next watcher: start it as a background task (the Bash tool's run_in_background, never with &):",
+                *orient.watch_commands(short)]
+    else:
+        out += ["", f"next watcher: none is needed, no worker of {short} runs"]
     if dry_run:
         out.append("dry run: no wake stamp written, no answer marked seen")
     else:

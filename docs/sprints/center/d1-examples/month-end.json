@@ -1,0 +1,18 @@
+{"kind": "promise", "said": "A cancelled company keeps working until the end of its last paid month.", "state": "not_done", "proof": "reported",
+ "rows": [{"what": "Companies that close on the first of a month", "now": "not tied to a date"}],
+ "sources": ["ruling:2026-12-22 20:19"],
+ "data": {
+  "sets": [{"name": "saas-billing", "old": "~/.cache/forge-control/emits/65e40fad5/saas-billing/bundle"}],
+  "changes": [
+   {"what": "Seats added while a company sees out its month", "table": "records__user", "how": "new", "rows": {"about": 140}},
+   {"what": "When a user's seat closes, and its state then", "table": "records__user",
+    "columns": ["prop__status", "prop__*__user_lifecycle", "active", "deactivated_at", "last_mutation_sim_time"]},
+   {"what": "When a company closes, its state, and how busy it was until then", "table": "records__company",
+    "columns": ["prop__status", "prop__*__company_lifecycle", "prop__engagement_score", "active", "deactivated_at", "last_mutation_sim_time"]},
+   {"what": "What users do in those last weeks", "table": "records__engine__decision", "how": "new"},
+   {"what": "The same, in who did what", "table": "membership__*", "how": "new"},
+   {"what": "Six rate bands that now meet", "table": "records__rate_tier", "columns": ["prop__from_units"], "rows": {"is": 6}}],
+  "numbers": [
+   {"what": "Companies that cancelled, and did not close on the first of a month at midnight", "expect": {"is": 0},
+    "measure": "select count(*) from records__company where prop__status = 'cancelled' and extract(day from timestamp '2026-01-01' + to_microseconds(prop__entered__company_lifecycle // 1000)) <> 1"}],
+  "rest": "same"}}

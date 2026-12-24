@@ -2,9 +2,10 @@
 
 At READY FOR ACCEPT <sha>: every check first (the tip, the report, the golden check, the main checkout,
 and for a repo with ci = "local" a passing run of each of its land_gates at exactly <sha> in the timing
-log), then push, open or reuse the PR, wait for CI (ci = "required": every check of the PR), merge, pull main,
-stop the session, close its status file, remove the worktree, delete the remote branch, one DECISIONS line. Resumable: a
-re-run continues from the journal. CI still pending after ci_wait_min exits 3; re-run to resume.
+log, an entry that names the landing, and a statement for each published dataset it changes), then push, open or reuse the PR, wait for CI (ci = "required":
+every check of the PR), merge, pull main, put the PR's number in the entries, stop the session, close its status
+file, remove the worktree, delete the remote branch, one DECISIONS line. Resumable: a re-run continues from the
+journal. CI still pending after ci_wait_min exits 3; re-run to resume.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from . import goldens, procedures, records, report
+from . import entries, goldens, procedures, records, report
 from .config import Config
 from .launching import close_step, old_session_check, push_step, remote_at, report_check, stop_step, tip_checks, worker_check
 from .steps import Failed, Procedure, Step, Waiting, sh
@@ -143,6 +144,9 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
                 else:
                     p.check(False, f"local gate {series}: no passing run (exit 0, not killed) at {p.key[:9]} in "
                             f"{cfg.timing_log}; run it through the gate, or --override \"<reason>\"")
+        entry_check(p, cfg, rec)
+        if statement_check(p, cfg, res, override):
+            overridden.append("statement")
         if override and not overridden:
             print("note: --override not needed (every check passed); not recorded")
         old_session_check(p, session)
@@ -226,6 +230,16 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
         data["main"] = records.git_out(main, "rev-parse", "HEAD")
         return f"main at {data['main'][:9]}"
 
+    def settle_entries():
+        pr = f"pr:{repo.name}#{data['pr']}"
+        when = records.git_out(main, "show", "-s", "--format=%ct", data.get("merge_commit") or "HEAD")
+        try:
+            named = entries.settle(cfg, rec, pr, float(when) if when else time.time())
+        except entries.EntryError as exc:
+            raise Failed(str(exc)) from None
+        return (f"{', '.join(named)}: {pr}" if named else
+                f"no entry names this landing (it began before entries were asked for): add one with source {pr}")
+
     remove_cmd = ["git", "-C", str(main), "worktree", "remove", str(wt)]
     delete_cmd = ["git", "-C", str(main), "push", "origin", "--delete", branch]
 
@@ -262,6 +276,10 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
         Step("merge", "merge" + (" on the local gates" if repo.ci == "local" else ""),
              lambda d: f"gh pr merge {d.get('pr', '<n>')} --merge --match-head-commit {landing}", merge, merged),
         Step("pull", "bring the main checkout up to the merge", shlex.join(pull_cmd), pull, pulled),
+        Step("entries", "put the PR's number in the entries that name this landing",
+             lambda d: f"(in the kit) in {cfg.entries_dir}: {entries.LANDING}{name} becomes "
+             f"pr:{repo.name}#{d.get('pr', '<n>')}", settle_entries,
+             lambda: "the entries have it" if entries.settled(cfg, rec, f"pr:{repo.name}#{data['pr']}") else None),
         stop_step(session),
         close_step(cfg, res),
         Step("worktree", "remove the worktree (stops if it is dirty)", shlex.join(remove_cmd),
@@ -278,6 +296,37 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
     if code == 0:
         left_to_control(plan, name, branch, accepted())
     return code
+
+
+def entry_check(p: Procedure, cfg: Config, rec: records.Record) -> None:
+    """An entry tells what the landing makes true. No override: it costs a sentence."""
+    try:
+        named = entries.telling(cfg, rec)
+    except entries.EntryError as exc:
+        p.check(False, f"entries: {exc}")
+        return
+    ahead = [] if named else [e["id"] for e in entries.naming(cfg, rec)]
+    p.check(bool(named), f"entry {', '.join(e['id'] for e in named)} names this landing" if named else
+            f"{', '.join(ahead)} names this landing, but stays a step ahead, so nothing tells what landed: give it --state done, or "
+            f"{entries.how_to_write(rec.name)}" if ahead else
+            f"no entry names this landing ({entries.LANDING}{rec.name}): {entries.how_to_write(rec.name)}")
+
+
+def statement_check(p: Procedure, cfg: Config, res: records.Resolved, override: str | None) -> bool:
+    """Work that changes published data said beforehand what would change. True when that was overridden."""
+    try:
+        changed = goldens.data_moves(res.repo, res.worktree)
+        bad = entries.unstated(cfg, res.record, changed)
+    except (goldens.GoldenError, entries.EntryError) as exc:
+        changed, bad = {}, [str(exc)]
+    if bad and override:
+        p.check(True, f"statement OVERRIDDEN ({override}): {'; '.join(bad)}")
+        return True
+    for fault in bad:
+        p.check(False, f"statement: {fault}")
+    if changed and not bad:
+        p.check(True, f"what changes in {', '.join(changed)} was stated beforehand")
+    return False
 
 
 def _golden_failure(g: goldens.Result) -> str:

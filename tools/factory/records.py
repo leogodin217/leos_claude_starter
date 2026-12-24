@@ -11,6 +11,7 @@ import subprocess
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import Iterator
 
 from . import plans, state
 from .config import Config, Repo
@@ -124,19 +125,29 @@ class Running:
     branch: str | None
 
 
-def running_workers(cfg: Config) -> list[Running]:
-    """Worker sessions running now: a live tmux session <prefix><name> with FACTORY_ROLE=worker whose pane has
-    not exited, each with its plan, worktree and branch (design D11: a session idle for hours still needs a
-    watcher, so tmux decides, not heartbeats)."""
-    out = []
+def _workers(cfg: Config) -> Iterator[tuple[str, str, str | None]]:
+    """(name, tmux session, plan) of each worker session running now: a live tmux session <prefix><name> with
+    FACTORY_ROLE=worker whose pane has not exited (design D11: a session idle for hours still needs a watcher, so tmux
+    decides, not heartbeats)."""
     for name in sorted(state._tmux_sessions(cfg.tmux_prefix)):
         session = f"{cfg.tmux_prefix}{name}"
         env = tmux_env(session)
-        if env.get("FACTORY_ROLE") != "worker" or pane_dead(session):
-            continue
+        if env.get("FACTORY_ROLE") == "worker" and not pane_dead(session):
+            yield name, session, plan_of(cfg, name, env)
+
+
+def workers_of(cfg: Config, plan: str) -> list[str]:
+    """The names of the plan's running workers, without asking git: for the hooks."""
+    return [name for name, _, of in _workers(cfg) if of == plan]
+
+
+def running_workers(cfg: Config) -> list[Running]:
+    """Every running worker with its plan, worktree and branch."""
+    out = []
+    for name, session, plan in _workers(cfg):
         r = tmux("display-message", "-p", "-t", f"={session}:", "#{session_path}")
         path = r.stdout.strip() if r.returncode == 0 else ""
-        out.append(Running(name, plan_of(cfg, name, env), path, branch_of(Path(path)) if path else None))
+        out.append(Running(name, plan, path, branch_of(Path(path)) if path else None))
     return out
 
 
@@ -191,13 +202,13 @@ def derive(cfg: Config, name: str) -> Record:
         raise SessionError(f"session {name}: tmux session {session} is not control's (no FACTORY_ROLE=worker)")
     plan_name = env.get("FACTORY_PLAN")
     if not plan_name:
-        holders = [p for p in plans.controlled(cfg.plans_dir, cfg.plan_statuses)
+        holders = [p for p in cfg.controlled_plans()
                    if (p.control / "status" / f"{name}.md").is_file()]
         if len(holders) != 1:
             raise SessionError(f"session {name}: no FACTORY_PLAN, and {len(holders)} controlled plans hold status/{name}.md")
         plan_name = holders[0].short_name or holders[0].slug
     try:
-        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
+        plan = cfg.plan(plan_name)
     except plans.PlanError as exc:
         raise SessionError(f"session {name}: {exc}") from None
     worktree = Path(path)
@@ -218,7 +229,7 @@ def resolve(cfg: Config, name: str) -> Resolved:
     if rec is None:
         rec = derive(cfg, name)
     try:
-        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, rec.plan)
+        plan = cfg.plan(rec.plan)
     except plans.PlanError as exc:
         raise SessionError(f"session {name}: {exc}") from None
     repo = cfg.repo(rec.repo)
