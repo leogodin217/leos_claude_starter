@@ -32,7 +32,7 @@ def check(cfg, ident, command: str, cwd: str | None = None) -> str | None:
             if fn is None:
                 from factory import state
                 state.record_error("factory_guard", f"rule check {rule.check!r} is not a known check")
-            elif reason := fn(command, cwd):
+            elif reason := fn(cfg, command, cwd):
                 return f"{reason}. {rule.message}"
             continue
         if not rule.pattern:  # an empty pattern would match every command

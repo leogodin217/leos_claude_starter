@@ -666,6 +666,10 @@ def check(cfg: Config) -> list[str]:
     if cfg.nightly is not None:
         from .nightly import problems as nightly_problems
         problems += nightly_problems(cfg.nightly)
+    if cfg.comparison is not None:
+        from . import gates
+        problems += [f"comparison: there is no {c}" for c in cfg.comparison.command if c.startswith("/") and not Path(c).exists()]
+        problems += gates.closed_unsettled(cfg)
     for e in recent_errors():
         problems.append(f"{e['source']} failed {e['count']}x, last {datetime.fromtimestamp(e['last']):%Y-%m-%d %H:%M}: {e['message']}")
     return problems

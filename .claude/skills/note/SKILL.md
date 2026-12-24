@@ -174,7 +174,7 @@ Output: `Created findings/state-store-resume-bug.md`
 
 ### `status <slug> <new-status> [--reason "<text>"]`
 
-Flip status. Validates transition is legal for the note's type. Appends to `## Log`.
+Flip status. Validates transition is legal for the note's type. Appends to `## Log`. Closing a plan that the factory kit runs (`short-name`) is refused while something about its data is not settled, here and with `set <slug> status`: `factory data check --plan <short-name>` gives the reasons (`docs/factory.md`, The two gates).
 
 ```
 python3 ~/.claude/skills/note/cli.py status state-store-resume-bug resolved \

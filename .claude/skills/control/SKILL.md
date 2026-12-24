@@ -19,7 +19,7 @@ it loads this skill (installed: `~/.claude/skills/control/factory`). Always pass
 
 **Dry run.** When the arguments hold `--dry-run`, this is a trial: run only what reads (`orient` without `--mark-seen`,
 `status`, `report`, `finding`, `check-goldens`, `asks`, `inbox` without `--mark-seen`, `entry list` and `check`, `copy
-list`, `brief list`, `show` and `status`, reading files) and the changing commands (`wake` among them) only with their own
+list`, `data list` and `show`, `brief list`, `show` and `status`, reading files) and the changing commands (`wake` among them) only with their own
 `--dry-run`. Do not start the watcher: print the exact command you would start. Send nothing to a session, ask nothing,
 answer nothing, record nothing, write no file or entry, push, kill or launch nothing. End with what you would do next.
 
@@ -145,6 +145,16 @@ you to start one.
   - At acceptance: `factory entry set <id> --source landing:<session>`. The state stays `not_done` until somebody other
     than the session has compared the two copies. A session that states its result afterwards has stated nothing; `land`
     refuses it where the project says which files stand for published data, and `--override` puts your reason on record.
+  - The night compares; nobody waits for it. `factory wake` and `factory orient` say what it found and is yours to settle. Look
+    (`factory data show <dataset>`), find out why each surprise is there, then write what the owner is to read: `factory data show <dataset>
+    --patch <id>` proposes the fields, you word them (`factory entry set <id> --file -`, the result as `--source file:<path>`). A result that
+    is not as it was said is `missed`, with the field `missed`, also when it is no worse.
+  - Settle each one: `factory data settle <id> <key> --because "<why>"` when you can explain it and nobody loses by it; else ask the owner, record
+    the ruling, and `--ask <question>`. A fault is not explained, it is fixed: the next comparison no longer finds it. What no promise
+    states goes on a `problem` that you write for it.
+  - Before you close a plan: `factory data check --plan P`. The note tool refuses to close it while something is open; do not edit
+    the status by hand around it. Before data is released: `factory data check --release <tag> <packs>`, on the very files that go out, and once
+    they are public `factory data released <tag> <packs>`. Only the owner lets either through with something open (`--ask`).
   - Once a brief has told the promise, `factory wake` and `factory orient` name the old copies you may remove: `factory copy
     remove <id>` for each. `factory copy list` says what the others wait for. Never delete one by hand.
 - **Fresh sessions at stage boundaries.** A sprint, a findings batch, a fold, a review: each gets a new session from

@@ -145,14 +145,15 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
                     p.check(False, f"local gate {series}: no passing run (exit 0, not killed) at {p.key[:9]} in "
                             f"{cfg.timing_log}; run it through the gate, or --override \"<reason>\"")
         entry_check(p, cfg, rec)
-        if statement_check(p, cfg, res, override):
+        unstated = statement_check(p, cfg, res, override)
+        if unstated is not None:
             overridden.append("statement")
         if override and not overridden:
             print("note: --override not needed (every check passed); not recorded")
         old_session_check(p, session)
         if p.refused:
             return p.refuse()
-        p.data.update(gates=gates, overridden=overridden, reason=override if overridden else None)
+        p.data.update(gates=gates, overridden=overridden, reason=override if overridden else None, unstated=unstated or [])
     if res.derived:
         p.before_first_step = lambda: records.save(cfg, rec)
     key, branch, data = p.key, rec.branch, p.data
@@ -312,21 +313,23 @@ def entry_check(p: Procedure, cfg: Config, rec: records.Record) -> None:
             f"no entry names this landing ({entries.LANDING}{rec.name}): {entries.how_to_write(rec.name)}")
 
 
-def statement_check(p: Procedure, cfg: Config, res: records.Resolved, override: str | None) -> bool:
-    """Work that changes published data said beforehand what would change. True when that was overridden."""
+def statement_check(p: Procedure, cfg: Config, res: records.Resolved, override: str | None) -> list[str] | None:
+    """Work that changes published data said beforehand what would change. When that was overridden: the datasets nobody spoke
+    for, which stay open until somebody explains them (entries.unsettled)."""
     try:
         changed = goldens.data_moves(res.repo, res.worktree)
-        bad = entries.unstated(cfg, res.record, changed)
+        faults = {name: entries.unstated(cfg, res.record, {name: how}) for name, how in changed.items()}
+        bad = [f for found in faults.values() for f in found]
     except (goldens.GoldenError, entries.EntryError) as exc:
-        changed, bad = {}, [str(exc)]
+        changed, faults, bad = {}, {}, [str(exc)]
     if bad and override:
         p.check(True, f"statement OVERRIDDEN ({override}): {'; '.join(bad)}")
-        return True
+        return [name for name, found in faults.items() if found]
     for fault in bad:
         p.check(False, f"statement: {fault}")
     if changed and not bad:
         p.check(True, f"what changes in {', '.join(changed)} was stated beforehand")
-    return False
+    return None
 
 
 def _golden_failure(g: goldens.Result) -> str:

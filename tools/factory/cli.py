@@ -18,6 +18,8 @@
   entry     what landed, broke or was promised, and the steps ahead, in plain words, as it happens (check, add, set,
             withdraw, list)
   copy      the old copies of datasets a promise will be compared with (list, remove)
+  data      old data against new: what is not settled (list, show, settle), compare one by hand, and the two gates: may a plan
+            close, may a release go out (check); what readers have now (released)
   brief     the owner's brief, written from the entries: have one written (write, status), what the owner has read (read),
             the store (check, add, list, show)
 
@@ -45,8 +47,8 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import (briefs, config, copies, entries, goldens, landing, launching, listening, orient, plans, procedures, pytest_runs,
-               questions, records, report, signals, state, timing, waking, words, writer)
+from . import (briefs, comparing, config, copies, entries, gates, goldens, landing, launching, listening, orient, plans, procedures, pytest_runs,
+               questions, records, report, signals, state, surprises, timing, waking, words, writer)
 
 
 class PlanArgError(Exception):
@@ -799,12 +801,66 @@ def cmd_copy(cfg, args) -> int:
     for c in found:
         print(f"{c['id']}  {c['bytes'] / 1e6:,.1f} MB  taken {c['taken'][:16].replace('T', ' ')} from {c['from']}"
               + ("  MISSING" if c["missing"] else ""))
-        print("\n".join(f"    {h['entry']}: {h['waits_for'] or 'done with it'}" for h in c["held_by"])
+        print("\n".join([*(f"    {h['entry']}: {h['waits_for'] or 'done with it'}" for h in c["held_by"]),
+                         *([f"    readers have it: it went out with {c['readers_have']}"] if c["readers_have"] else [])])
               or "    no promise holds it")
         if c["free"]:
             print(f"    may go: factory copy remove {c['id']}")
     print(f"{len(found)} copies, {sum(c['bytes'] for c in found) / 1e6:,.1f} MB" if found else "no copies")
     return 0
+
+
+def cmd_data(cfg, args) -> int:
+    say = (lambda line: print(line, file=sys.stderr)) if args.json else print
+    try:
+        out = _data(cfg, args, say)
+    except entries.EntryError as exc:
+        return _refused(f"data {args.action}", exc.problems, args.json)
+    except (comparing.CompareError, gates.GateError, copies.CopyError, surprises.StoreError, briefs.BriefError, plans.PlanError,
+            ValueError, OSError) as exc:
+        return _refused(f"data {args.action}", [str(exc)], args.json)
+    code, given, lines = out
+    print(json.dumps(given, indent=1) if args.json else "\n".join(lines))
+    return code
+
+
+def _data(cfg, args, say) -> tuple[int, object, list[str]]:
+    """The exit code, what `--json` prints and the lines for a reader."""
+    if args.action == "list":
+        plan = plan_arg(cfg, args.plan)
+        found = comparing.overview(cfg, plan.short_name if plan else None, args.all)
+        return 0, found, comparing.overview_lines(found) or ["nothing about data is open"]
+    if args.action == "show":
+        k = comparing.find(cfg, args.wanted)
+        if args.patch:
+            patch = comparing.proposal(cfg, args.patch)
+            return 0, patch, [json.dumps(patch, indent=1, ensure_ascii=False)]
+        return 0, k, comparing.result_lines(cfg, k)
+    if args.action == "compare":
+        k, another = comparing.compare(cfg, args.dataset, Path(args.new).expanduser().absolute(), "hand")
+        return 0, k, [*comparing.result_lines(cfg, k), *([] if another else ["the same as was found before"])]
+    if args.action == "settle":
+        e = entries.explain(cfg, args.entry, args.key, args.because, args.ask, state.calling_session(cfg))
+        return 0, {"ok": True, "entry": e}, [f"settled: {entries.as_text(e)}"]
+    if args.action == "released":
+        now = gates.released(cfg, args.tag, args.pack)
+        return 0, {"ok": True, **now}, [f"readers have {now['tag']}: {', '.join(sorted(now['sets']))}"]
+    if args.release:
+        rec = gates.check_release(cfg, args.release, args.pack, args.ask, say)
+        return _answer(f"release {rec['tag']}", rec["reasons"], rec["ok"], rec["owner"])
+    if args.pack:
+        raise ValueError("packs are for --release")
+    short = gates.plan_name(cfg, args.plan)
+    said = gates.let_close(cfg, short, args.ask) if args.ask else None
+    reasons = said["reasons"] if said else [text for _, text in gates.closing_left(cfg, short)]
+    return _answer(f"plan {short}", reasons, bool(said) or not reasons or not cfg.comparison or cfg.comparison.close == "warn", said)
+
+
+def _answer(what: str, reasons: list[str], ok: bool, said: dict | None) -> tuple[int, object, list[str]]:
+    """A gate's yes or no, with its reasons either way."""
+    how = f" by the owner's word ({said['ask']}, from {said['from']}): {said['word']}" if said else ", with a warning" if ok and reasons else ""
+    return 0 if ok else 1, {"ok": ok, "problems": reasons, "owner": said and {k: said[k] for k in ("ask", "word", "from")}}, [
+        f"{'YES' if ok else 'NO'}: {what}{how}", *(f"  {r}" for r in reasons)]
 
 
 def cmd_brief(cfg, args) -> int:
@@ -1086,6 +1142,36 @@ def parser() -> argparse.ArgumentParser:
     for x in (a, b):
         x.add_argument("--json", action="store_true")
         x.set_defaults(fn=cmd_copy)
+
+    p = sub.add_parser("data", help="old data against new: what was found, what is not settled, and the two gates")
+    act = p.add_subparsers(dest="action", required=True)
+    a = act.add_parser("list", help="per dataset: what is not settled and since when, and which promises wait for what")
+    a.add_argument("--plan", help="only this plan's and nobody's: short name, slug or unique slug prefix")
+    a.add_argument("--all", action="store_true", help="the datasets with nothing open too")
+    b = act.add_parser("show", help="one result, with the key of each surprise")
+    b.add_argument("wanted", metavar="DATASET|ID", help="the newest result of a dataset, or one by its id")
+    b.add_argument("--patch", metavar="ENTRY", help="the fields it proposes for this promise, for factory entry set ENTRY --file -")
+    c = act.add_parser("compare", help="compare one now, by hand, with the promises that landed")
+    c.add_argument("dataset")
+    c.add_argument("--new", required=True, metavar="DIR", help="the folder of the data as it is now")
+    d = act.add_parser("settle", help="say why surprises are right as they are, on the entry they are told under")
+    d.add_argument("entry", help="the promise; where none states it, the problem you wrote for it")
+    d.add_argument("key", nargs="+")
+    how = d.add_mutually_exclusive_group(required=True)
+    how.add_argument("--because", metavar="WHY", help="the reason, in plain words")
+    how.add_argument("--ask", metavar="ID", help="the owner accepted it: the question they answered and you ruled on")
+    e = act.add_parser("check", help="may this plan close, may this release go out: yes or no, with the reasons (exit 1: no)")
+    what = e.add_mutually_exclusive_group(required=True)
+    what.add_argument("--plan")
+    what.add_argument("--release", metavar="TAG")
+    e.add_argument("pack", nargs="*", help="with --release: each pack that goes out, <dataset>.tar.gz or NAME=PATH")
+    e.add_argument("--ask", metavar="ID", help="the owner lets it through as it is: the question they answered")
+    f = act.add_parser("released", help="a release is out: what readers have from now on")
+    f.add_argument("tag")
+    f.add_argument("pack", nargs="+", help="as for check")
+    for x in (a, b, c, d, e, f):
+        x.add_argument("--json", action="store_true")
+        x.set_defaults(fn=cmd_data)
 
     p = sub.add_parser("brief", help="the owner's brief, written from the entries")
     act = p.add_subparsers(dest="action", required=True)

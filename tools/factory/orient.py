@@ -12,7 +12,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from . import briefs, copies, entries, listening, plans, questions, records, report, state
+from . import briefs, comparing, copies, entries, gates, listening, plans, questions, records, report, state, surprises
 from .config import Config, kit_command
 
 def watch_commands(short: str) -> list[str]:
@@ -172,6 +172,18 @@ def _copies(cfg: Config, short: str) -> list[str]:
             *(f"  {c['bytes'] / 1e6:,.1f} MB  {kit_command('copy remove ' + c['id'])}" for c in found), ""]
 
 
+def _data(cfg: Config, short: str) -> list[str]:
+    """What comparisons of old and new data left for this plan's control to settle, and a release it has to record."""
+    try:
+        open_, out = comparing.for_control(cfg, short), gates.to_record(cfg)
+    except (entries.EntryError, copies.CopyError, surprises.StoreError, briefs.BriefError) as exc:
+        return [f"data compared: {exc}", ""]
+    if open_:
+        out = [*(f"  {line}" for line in open_), *(f"  {line}" for line in out)]
+        return [f"data compared, and yours to settle ({kit_command('data show <dataset>')}, then data settle):", *out, ""]
+    return [*out, ""] if out else []
+
+
 def _road(cfg: Config, short: str, running: list[str]) -> list[str]:
     """The plan's steps still ahead, as the owner's brief will have them, and whether somebody works on each."""
     try:
@@ -253,6 +265,7 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
             for a in asks if a["in_status"] and a["state"] in (questions.RULED, questions.WITHDRAWN, questions.REPLACED)]
     out.append("")
 
+    out += _data(cfg, short)
     out += _copies(cfg, short)
 
     if cfg.vault_path is not None:

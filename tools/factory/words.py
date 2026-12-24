@@ -12,7 +12,7 @@ CODES = re.compile(r"\bPR ?#?\d+|#\d+|\b[0-9a-f]{8,}\b", re.I)
 ITEM = re.compile(r"\b[A-PRTUW-Z]\d[a-z]?\b")
 """An item code (A1, K3, F2b). Not Q, S or V: Q4, S3 and V2 are ordinary words."""
 NOT_SHOWN = {"id", "sources", "session", "discuss", "ask", "decision", "road", "recommended", "recommended_by", "state",
-             "proof", "weight", "entry", "sets", "set", "table", "columns", "where", "measure", "plan", "whole_list"}
+             "proof", "weight", "entry", "sets", "set", "table", "columns", "where", "measure", "query", "plan", "whole_list"}
 """Fields that hold a name, an id or a query, not text of the page."""
 
 

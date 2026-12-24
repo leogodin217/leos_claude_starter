@@ -20,6 +20,7 @@ Background and evidence: the vault research note *the control session as an acci
 | Entry | One plain-word note when something lands, breaks or is promised, and one for each step of a plan's road ahead, written by control straight after reading the report | `entries.py`, `factory entry`; `<state_dir>/entries/` |
 | Statement | What work on data says beforehand will change, in a form a script can hold against the result: the `data` field of a promise entry | `statements.py`; `factory entry check` |
 | Old copy | A dataset as it was when a promise about it was made, kept until a brief told what changed | `copies.py`, `factory copy`; `<state_dir>/copies/` |
+| Surprise | What a comparison of old and new data found that nobody stated, or that is not as stated; open until somebody explains it, the owner accepts it, or it is gone | `comparing.py`, `surprises.py`, `factory data`; `<state_dir>/comparisons/` |
 | Brief | What the owner reads: one checked JSON file, written from the entries when the owner asks (not a session's brief, which control writes) | `briefs.py`, `factory brief`; `<state_dir>/briefs/` |
 | Guards | The rules a script can decide from the command alone | `hooks/factory_guard.py` with `[[guard.rules]]` from the project config |
 | Policy | Owner judgement no script can check | a file the project names (`paths.policy`); briefs point to it |
@@ -74,12 +75,12 @@ memory caps. Those stay in the project's control folder until a second project n
 
    Optional, for the owner's brief: `[brief]` with `words` (the project's record words a brief, an entry or a question for the owner may not
    use, beside the kit's own) and `[[brief.repos]]` (`name`, `path`, `main`: repos whose landings a brief must tell although `land`
-   does not land in them; every `[[repos]]` entry is told anyway).
+   does not land in them; every `[[repos]]` entry is told anyway). And `[comparison]` (§ Old data against new).
 
    A rule is a `pattern` (a Python regex on the command) or a `check`: a reading in `factory/guards.py` for what
    a pattern cannot say. A check's refusal names the case, then the rule's `message`. `factory check` reports a
-   rule with both, neither, or an unknown check name; the hook skips such a rule and records it. The one check
-   today, `rm` (RULES.md § Safety; finding *a-pretooluse-hook-should-enforce-the-rm-rule-the-briefs-could-only-state*),
+   rule with both, neither, or an unknown check name; the hook skips such a rule and records it. There are two:
+   `release` (§ Old data against new, The two gates) and `rm` (RULES.md § Safety; finding *a-pretooluse-hook-should-enforce-the-rm-rule-the-briefs-could-only-state*), which
    refuses: a command substitution in a target; rm in a for/while/until loop, through xargs or parallel, or as
    find's -exec; an unguarded variable in a target (`$X`, `${X}`, `${X:-y}`), or `"${X:?}"` of a variable the
    command does not set earlier (or sets from a command substitution other than `mktemp`); rm after another
@@ -118,6 +119,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `entry check\|add\|set\|withdraw\|list`, `brief check\|add\|list\|show` | The owner's entries and briefs (below) |
 | `brief write\|status\|read` | A brief when the owner asks, where it stands, and what they have read (below) |
 | `copy list\|remove` | The old copies of datasets that promises hold (below) |
+| `data list\|show\|compare\|settle\|check\|released` | Old data against new: what is not settled, and the two gates (§ Old data against new) |
 | `ui [--port 8765]` | The status page on localhost (below): a section per controlled plan, then the fleet's shared parts |
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
 | `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (below) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct`. pytest sessions are not series |
@@ -144,7 +146,7 @@ from `launch` or `relaunch` everything is done, and there is nothing to run agai
 | `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log, an entry that names the landing, which `--override` does not cover, and a statement for each published dataset the branch changes, below); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, the PR's number put in the entries, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
 | `record [--plan P] ["<text>"] [--ask ID]... [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing. `--ask` marks a question ruled and ends the line with `(ask <id>)` |
 | `report <name>` | The session's last `Control session:` text, with its transcript and time (land and relaunch read the latest that gives their verdict) |
-| `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or, while a worker runs, the commands to start one), whether control listens, inbox, open asks and picked-up ones without a ruling, the old copies it may remove now, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
+| `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or, while a worker runs, the commands to start one), whether control listens, inbox, open asks and picked-up ones without a ruling, what a comparison of its data left to settle, the old copies it may remove now, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
 | `wake [--plan P] [--dry-run]` | Control's wake in one command: what `orient --plan P --mark-seen` shows (the inbox answers, now marked picked up, and the open asks), then each session of P whose liveness or report changed since the last wake (the busy states working, in tool and background count as one), each with its status file's phase, waiting on and ask and its whole latest report (a report already printed by the last wake is named, not printed again), the sessions gone and unchanged since, and, while a worker runs that nobody watches, the exact commands for the next watcher. Writes the plan's wake stamp `<state_dir>/wakes/<P>.json` (when, and what each session showed). Read only otherwise; `--dry-run` writes no stamp and marks nothing seen |
 | `finding <slug>` | A vault note printed whole, its Log included, after its path: the slug or a unique prefix, resolved by the note CLI's `path` (the note CLI of the kit's repo) in the vault `[plans] vault` names. Read only. Exit 1 when the slug is unknown or ambiguous (the note CLI's words), 2 when the config names no vault |
 
@@ -414,6 +416,10 @@ again: its status file says it.
 **What stays wrong after a repair** is a problem's `left`. It is told in the brief that tells the repair and does not keep the
 problem open: a problem on which somebody will still do something is not handled.
 
+**A promise that did not come as it said** has the state `missed` and the field `missed`: `{"what", "detail"}`, and `because` (control explains it) or
+`word` (the owner's) once there is one; until then it is open. `beyond`, what else moved, works the same way, and a promise may have both. A
+brief tells it under "Done, but not as it said".
+
 **What a brief may say beside its parts.** `left` on a problem. `decides`, `whole_list` and `touches` on a decision. A `road` on a problem, a decision or an
 option names steps of the brief's own road, or the brief is refused. A step of the road has `id`, `what` and `state` (not `done`), and may have
 `session`, `decision` (the one it waits for), `plan` and `entry`; when the steps are of several plans, each plan's stand together and the text numbers them apart. `entry` on a problem, a promise or finished work names the entry it tells; one
@@ -489,7 +495,8 @@ outside the kit holds it against the old and the new copy.
 |---|---|
 | `sets` | The datasets, each with `old`: the full path of the copy readers have today (the published copy, not the run it came from). Left out: the dataset is new |
 | `changes` | What may differ: `table` (`*` for any part of a name), then `how`: `values` in `columns` (default), `new` or `gone` (rows; with `columns`, those columns), `anything`. `where`: which rows. `rows`: how many. An empty list: nothing changes |
-| `numbers` | How a number should move: one `select`, asked of both copies |
+| `numbers` | How a number should move: one `select`, asked of both copies. `unit`, if wanted: `cents` (told as $129.99), `percent`, or a word put behind the number |
+| `asked` | Questions whose answers readers rely on, `{"ask", "query"}`: one `select` that gives one row. Another answer is told |
 | `rest` | `same`: whatever `changes` does not name stays. `moves`, with `because`: it may move; then `same` lists what must stay all the same |
 | `expect`, `rows` | `is`, `about` (within 15 %, or `within_pct`), `at_least`, `at_most`; for a number also `moves`: `up`, `down`, `same` |
 | `set` | On a part that is about one of several datasets |
@@ -505,24 +512,100 @@ Where anything may move, a statement without a number is refused: it leaves noth
 | Accepting the plan, before the data is made | control | `factory entry add`. The kit keeps the old copy then |
 | The plan changes | control | `factory entry set ID --file -` with the whole new `data`, before the data is made. The old statement stays in `changes` |
 | Accepting the work | control | `factory entry set ID --source landing:<session>`; the state stays `not_done` until somebody compared |
-| It was compared | control | `factory entry set ID` with the state, a row before and after, and what else moved |
+| It was compared | control | `factory entry set ID` with the state, a row before and after, what missed and what else moved: `factory data show SET --patch ID` proposes it. Each surprise is settled (next section) |
 | After the brief | control | `orient` and `wake` name each copy that may go: `factory copy remove ID`. `factory copy list` says what the others wait for |
 
 A statement is given and changed only while its promise is `not_decided` or `not_done` and names no pull request. A
 statement made after the result is none.
 
 **The old copy** is the whole copy, read only, in `<state_dir>/copies/<dataset>-<fingerprint>/`; the same content is kept
-once. It may go when every promise that holds it is withdrawn, or settled, with nothing left for the owner to say, and told
-by a stored brief whose period reaches the promise's last change. The brief's promise names the entry: `"entry": "<id>"`.
+once. It may go when every promise that holds it is withdrawn, or settled, with nothing left for the owner to say and no open surprise, and told
+by a stored brief whose period reaches the promise's last change, and when it is not what readers have now. The brief's promise names the entry: `"entry": "<id>"`.
 `copy remove` refuses until then and says what it waits for. `copy list --json` gives `path`, `files` (with sha256),
-`held_by`, `free` and `missing`.
+`held_by`, `readers_have` (the release it went out with, or null), `free` and `missing`.
 
 **A landing that changes published data needs a statement.** The kit does not guess: a `[[repos.goldens]]` entry with
 `data = true` says that each of its files is the fingerprint of one published dataset, named by the file's name without
 its ending. When the branch moves such a file, `land` asks for a promise that names the landing and states that dataset,
 from before the first commit that moved the file; a late one beside it refuses too. A change of descriptions only counts too; its statement is short
-(`"changes": [], "rest": "same"`). `--override` lands without one and puts the reason in DECISIONS. A repo that keeps no
+(`"changes": [], "rest": "same"`). `--override` lands without one, puts the reason in DECISIONS, and leaves the dataset open as a surprise (next section). A repo that keeps no
 such file is not stopped: there the brief has to ask.
+
+## Old data against new, and the two gates
+
+Design and decisions: `docs/sprints/center/d5-nightly-comparison.md`. A program that the project names holds the statements
+against the old and the new copy. **No sprint and no landing waits for it.** A plan that changed published data, and a release of
+data, wait until what it found is settled.
+
+```toml
+[comparison]                                  # every key is needed; without the section nothing here happens
+command = ["python3", "~/projects/coord/compare"]
+check = "maker:examples"                      # the nightly check that publishes the new data...
+published = "{out}/published"                 # ...here, one folder per dataset, named as in the statements
+pack = "bundle"                               # where in a release's <dataset>.tar.gz the copy lies
+tags = "datasets-v*"                          # the releases that carry data
+close = "hold"                                # closing a plan: hold, or warn
+release = "hold"                              # a release: hold, or warn
+
+[[guard.rules]]
+check = "release"
+message = "data goes out only as it was checked"
+```
+
+The program is called as `<command> STATEMENT.json... --old DIR --new DIR --set NAME --json FILE`, a statement being `{"id", "said",
+"data"}`. Exit 0 or 1 with a result of the form `comparison/1` in FILE; anything else is a failure, told with the last line of its stderr. The kit
+takes each `unit` out and puts it back into the result, and stops a program that takes longer than five minutes.
+
+**The night.** `check` puts a copy at `<published>/<dataset>/` only when it is whole. After it, each dataset is compared that has a landed promise which is not finished, or
+one whose plan is open and whose old copy is still kept. The old copy is the earliest that such a promise began with; every promise that landed after that copy was taken counts, and those left out are named
+with the reason. A dataset without a copy (its run failed, or the check does not make it) and a comparison that fails are told, in the
+night's record (`comparisons`) and by `data list`; they are no signal and do not change the night's status. A copy the check sets apart in a folder of
+its own (`<published>/<some name>/<dataset>/`) is never compared; `data list` says where it lies. Of what the night published only two things stay: the
+new copy of a dataset with something unsettled (moved to `<state_dir>/comparisons/<dataset>/new/`, one each), and, until the night is
+pruned, a copy whose comparison failed.
+
+| Command | Does |
+|---|---|
+| `data list [--plan P] [--all] [--json]` | Per dataset, oldest trouble first: each unsettled surprise with its key, since when and under which promise; the promises that wait and for what; how the last try ended |
+| `data show DATASET\|ID [--json]` | A kept result: what each promise came to, every surprise, what was left out |
+| `data show DATASET --patch ENTRY` | The fields it proposes for that promise, for `entry set ENTRY --file -`. Control words them and decides |
+| `data compare DATASET --new DIR` | Compares now, by hand, main's data: after a failure, or without waiting for the night. DIR counts as made when its oldest file was, so an old copy hides nothing |
+| `data settle ENTRY KEY... --because WHY` | Explains surprises, in plain words |
+| `data settle ENTRY KEY... --ask ID` | The owner accepted them: their words are copied from the answer to that question, with where it came from. It must be ruled on (`record --ask`), and answered by no session. An answer given in the conversation is stored nowhere but in control's ruling; then that is copied, and `from` says that it is control who quotes them. The kit does not judge what the answer says |
+| `data check --plan P [--ask ID]` | May this plan close: YES or NO (exit 1) with every reason. `--ask`: the owner lets it close with what is open now |
+| `data check --release TAG PACK... [--ask ID]` | May this release go out (below) |
+| `data released TAG PACK...` | It is out: this is what readers have from now on |
+
+**A surprise** is one of four kinds: `missed` (a number, count or thing that must stay is not as stated, could not be measured, or nothing of the promise is
+there), `moved` (nobody stated it), `answer` (a question has another one), `unstated` (published data changed without any statement).
+Its key is made from what was found, so the same one is the same every night and is asked about once; another count or another row is another
+surprise. There is no word for "fixed": the next comparison does not find it any more. It is settled on the promise it is told under; one that no
+promise states, on a problem that control writes. The entry keeps it in `settled`: `key`, `set`, `kind`, `text`, `result`, `because` or `ask`, `word` and `from`,
+`at`, `by`. A promise keeps `landed`, when its last pull request was merged.
+
+**A promise about data is finished** when it has landed, each of its datasets was compared since (by a kept result on data made after its last landing, or by
+hand: `proof` `compared` and a `file:` source that is not the kit's own result, given after it), it has a state other than undone, waits for no word, and has no open
+surprise. Descriptions and other files that differ beside the rows are told by `data show` and held against no promise; where nobody stated anything they are a surprise.
+
+**The two gates**
+
+- **Closing a plan.** `note status <plan> complete` (and `wont-do`, and `note set <plan> status`) refuses while a promise about data of that
+  plan is not finished, or landed work of it changed data without a statement. When the kit cannot say, it refuses too.
+- **A release.** `data check --release` holds each pack against what readers have, itself, now: a night's result is not enough. A
+  dataset that differs and has no promise, one that comes without a promise, and one that is missing are surprises. Each promise counts until a recorded release showed its change. The answer, all it
+  found and the sha256 of each pack are kept in `<state_dir>/releases/<tag>.json`; `data list` shows what is open in the last check until that release is recorded or checked
+  again, and no plan waits for it. The guard `release` lets `gh release create` and `upload` for such a tag run only with those files, while readers have what they were
+  checked against. It reads variables set in the same command and globs; what only running would tell it refuses, and so it does when a command that could change a file runs before in the
+  same text: run the release as a command of its own. After publishing, `data released` keeps the copies readers have now and lets the ones before go. The first time there is nothing to hold it against: `data released` with the packs of the release that is out.
+- **`warn`** tells the reasons and holds nothing; the guard still asks that the check was run.
+- **What they cannot stop:** an edit of the note by hand (`factory check`, `status` and the page then name the plan until it is settled); a
+  release from the owner's own terminal, GitHub's page, `gh api` or a script; a session without the hooks. A yes says that the data
+  did what was stated, or that somebody explained it, not that the explanation is good.
+
+**For a page.** `data list --json` is a list of `{"set", "since", "unsettled": [{"key", "kind", "text", "entries", "plans", "since", "by", "result"}] (and `release`, the tag, on what a release's check found),
+"waiting": [{"entry", "plan", "said", "code", "why"}], "result": {"id", "by", "made", "first", "last", "times", "old", "promises", "left_out", "file"}, "new_copy",
+"last_attempt": {"at", "by", "how", "why"}}`; `since`, `result`, `new_copy` and `last_attempt` may be null. `data show ID --json` has the program's whole answer under
+`result`, null for a dataset that came or went with a release, and there each number its `unit`.
 
 ## The status page
 
@@ -886,7 +969,7 @@ A night: per repo, `git fetch origin main`, then `<worktrees>/nightly-<repo>` is
 (`{tree}` and `{out}` are filled in; kits' own inner gates must be switched off with `GATE=`, since a
 nested `--exclusive` waits forever). A timeout is a severe signal, and the night goes on. The run record is
 `<store>/runs/<night>.json`. A new repo joins by config alone; a new kind of output needs a reader in
-`nightly.py`.
+`nightly.py`. After the check that `[comparison]` names, the data it published is held against the old copies (§ Old data against new).
 
 Signals (`signals.py`): correctness problems (a failing test, a clean export or golden that moved, a
 real-emit step or MISSING) and failures or timeouts are `severe` at once; wall time and peak per check and

@@ -856,6 +856,54 @@ def validate_plan_control(
     return factory_plans.control_problems(fm, others, partial=partial)
 
 
+def hold_closing(config: Config, abs_path: Path, new_status: str) -> None:
+    """Refuse to close a plan while something about its data is not settled.
+
+    The question is the factory kit's (`factory data check --plan`); this is what
+    makes sure it is asked. Only a plan with control fields, in the vault the
+    kit's plans are in, is asked about. With the kit's setting `close = "warn"`
+    the reasons go to stderr and the plan closes.
+
+    Args:
+        config: Skill configuration.
+        abs_path: The note.
+        new_status: The status about to be written.
+
+    Raises:
+        ValidationError: When something holds it, or the kit cannot say.
+    """
+    fm = _parse_frontmatter_from_file(abs_path)
+    short = fm.get("short-name")
+    if fm.get("type") != "plan" or new_status == "active" or not short:
+        return
+    if str(_FACTORY_KIT) not in sys.path:
+        sys.path.insert(0, str(_FACTORY_KIT))
+    try:
+        from factory import config as factory_config
+        from factory import gates
+
+        kit = factory_config.load()
+        if kit.vault_path != config.vault_path:
+            return
+        reasons, holds = gates.closing_faults(kit, short)
+    except Exception as exc:  # whatever is wrong there, "nobody could look" is no yes
+        raise ValidationError(
+            f"whether plan {short} may close cannot be said "
+            f"({type(exc).__name__}: {exc}): factory data check --plan {short}"
+        ) from None
+    if not reasons:
+        return
+    said = f"plan {short}: its data is not settled:\n" + "\n".join(
+        f"  {r}" for r in reasons
+    )
+    if holds:
+        raise ValidationError(
+            f"{said}\nfactory data list --plan {short} shows it; the owner can let "
+            f"it close as it is: factory data check --plan {short} --ask <question>"
+        )
+    print(f"warning: {said}", file=sys.stderr)
+
+
 def _plan_frontmatters(config: Config) -> list[tuple[Path, dict]]:
     """(path, frontmatter) of every note in the plans folder."""
     folder = config.vault_path / FOLDER_BY_TYPE["plan"]
@@ -1342,6 +1390,7 @@ def cmd_status(
     note_type: NoteType = note_type_str  # type: ignore[assignment]
 
     validate_status(note_type, new_status)
+    hold_closing(config, config.vault_path / vault_path, new_status)
 
     today = date.today().isoformat()
 
@@ -1571,6 +1620,7 @@ def cmd_set(config: Config, slug: str, field: str, value: list[str]) -> None:
             )
         note_type: NoteType = note_type_str  # type: ignore[assignment]
         validate_status(note_type, scalar_value)
+        hold_closing(config, abs_path, scalar_value)
 
     elif field == "area":
         note_type_str = _read_note_property(config, vault_path, "type")

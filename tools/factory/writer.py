@@ -256,7 +256,8 @@ def _step(cfg: Config, e: dict, running: list[str]) -> dict:
 
 
 def _entry(e: dict, asked: dict[str, dict]) -> dict:
-    out = {k: v for k, v in e.items() if k not in ("schema", "changes", "written", "on_landing", "data", "stated", "ask_was", "road")}
+    out = {k: v for k, v in e.items() if k not in ("schema", "changes", "written", "on_landing", "data", "stated", "ask_was", "road",
+                                             "landed", "settled")}
     if "data" in e:
         out["statement"] = statements.text(e["data"])
     return _asking(out, asked)
@@ -420,11 +421,12 @@ def _unlike(x: dict, e: dict) -> list[str]:
     if e["kind"] == "promise":
         row = lambda r: (r.get("what"), r.get("before"), r.get("now"))
         bad += [f"the row {r.get('what')!r} is not as its record has it" for r in _dicts(x.get("rows")) if row(r) not in map(row, e["rows"])]
-        ours, was = next(iter(_dicts([x.get("beyond")])), {}), e.get("beyond") or {}
-        if bool(ours) != bool(was):
-            bad.append("beyond: its record says that something else moved" if was else "beyond: its record has none")
-        bad += [f"beyond: it has a {k} that its record has not" if ours.get(k) else f"beyond: its record has a {k}: {was[k]!r}"
-                for k in ("word", "because") if ours and was and bool(ours.get(k)) != bool(was.get(k))]
+        for part, says in (("missed", "that something did not come as it said"), ("beyond", "that something else moved")):
+            ours, was = next(iter(_dicts([x.get(part)])), {}), e.get(part) or {}
+            if bool(ours) != bool(was):
+                bad.append(f"{part}: its record says {says}" if was else f"{part}: its record has none")
+            bad += [f"{part}: it has a {k} that its record has not" if ours.get(k) else f"{part}: its record has a {k}: {was[k]!r}"
+                    for k in ("word", "because") if ours and was and bool(ours.get(k)) != bool(was.get(k))]
         if x.get("nothing_else") and not e.get("nothing_else"):
             bad.append("says that nothing else moved, and its record does not")
     return bad

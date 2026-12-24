@@ -1,0 +1,45 @@
+#!/usr/bin/env python3
+"""A stand-in for the comparison: `STATEMENT.json... --old DIR --new DIR --set NAME --json FILE`. What it finds is written in the new
+copy, `<new>/found.json`: {"moved": [...], "besides": {...}, "promises": {"<said>": {fields that differ from a kept promise}}}; without
+that file nothing differs. `{"error": "..."}` ends it with 2, `{"hang": true}` never ends it, `{"form": ...}` is its whole answer.
+It appends its arguments and the statements to $FAKE_LOG."""
+
+import argparse
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+p = argparse.ArgumentParser()
+p.add_argument("statement", nargs="+")
+for name in ("old", "new", "set", "json"):
+    p.add_argument(f"--{name}", required=True)
+args = p.parse_args()
+given = [json.loads(Path(f).read_text()) for f in args.statement]
+with open(os.environ["FAKE_LOG"], "a") as f:
+    f.write(json.dumps(["compare", args.set, args.old, args.new, given]) + "\n")
+there = Path(args.new, "found.json")
+found = json.loads(there.read_text()) if there.exists() else {}
+if "error" in found:
+    sys.exit(print("a line before", found["error"], sep="\n", file=sys.stderr) or 2)
+if "hang" in found:
+    time.sleep(60)
+if "form" in found:
+    Path(args.json).write_text(json.dumps(found["form"]))
+    sys.exit(0)
+
+
+def promise(x: dict) -> dict:
+    of = lambda part: [y for y in x["data"].get(part, []) if y.get("set", args.set) == args.set]
+    numbers = [{"what": n["what"], "before": n.get("before"), "now": 1, "expect": n["expect"], "status": "met"} for n in of("numbers")]
+    mine = {"entry": x.get("id"), "said": x["said"], "state": "kept", "why": [], "changes": [], "numbers": numbers, "same": [], "asked": [],
+            "rows": [{"what": n["what"], "before": f"{n['before']}", "now": f"{n['now']}"} for n in numbers], **found.get("promises", {}).get(x["said"], {})}
+    return {"patch": {"state": mine["state"], "proof": "compared", "rows": [dict(r) for r in mine["rows"]]}, **mine}
+
+
+moved = [{"kind": "values", "table": "t", "rows": 1, "columns": [], "shows": [], "told_under": [0], **m} for m in found.get("moved", [])]
+besides = found.get("besides", {"texts": {"changed": 0, "new": 0, "gone": 0}, "facts": {"changed": 0}})
+Path(args.json).write_text(json.dumps({"schema": "comparison/1", "set": args.set, "old": {"path": args.old}, "new": {"path": args.new},
+                                       "promises": [promise(x) for x in given], "moved": moved, "besides": besides}))
+sys.exit(0 if not moved else 1)

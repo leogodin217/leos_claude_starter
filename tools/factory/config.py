@@ -119,6 +119,23 @@ class Nightly:
         return next(r for r in self.repos if r.name == name)
 
 
+GATES = ("hold", "warn")
+"""What a gate about data does with its reasons: refuse, or only tell them."""
+
+
+@dataclass
+class Comparison:
+    """[comparison]: the program that holds statements about data against the old and the new copy (factory/comparing.py),
+    where a night leaves the new copies, and what the two gates do (factory/gates.py)."""
+    command: list[str]    # called with STATEMENT.json... --old DIR --new DIR --set NAME --json FILE
+    check: str            # the nightly check ("repo:name") that publishes the new copies
+    published: str        # where, one folder per dataset: "{out}/..."
+    pack: str             # where in a release's pack the copy lies
+    tags: str             # which releases carry datasets: a glob on the tag
+    close: str            # closing a plan, one of GATES
+    release: str          # a release, one of GATES
+
+
 GOLDEN_FORMATS = ("json", "file")
 """How check-goldens counts moves: each changed scalar leaf of a JSON golden, or each changed file."""
 
@@ -179,6 +196,7 @@ class Config:
     guard: list[GuardRule] = field(default_factory=list)
     timing_log: Path | None = None
     nightly: Nightly | None = None
+    comparison: Comparison | None = None
     launch: Launch | None = None
     repos: list[Repo] = field(default_factory=list)
     brief_words: list[str] = field(default_factory=list)       # [brief] words: record words a brief may not use
@@ -271,6 +289,21 @@ class Config:
     def copies_dir(self) -> Path:
         """Old copies of datasets, kept until a brief told what changed (copies.py)."""
         return self.state_dir / "copies"
+
+    @property
+    def comparisons_dir(self) -> Path:
+        """`<dataset>/`: what each comparison of old and new data found (surprises.py)."""
+        return self.state_dir / "comparisons"
+
+    @property
+    def releases_dir(self) -> Path:
+        """`<tag>.json`: what the check of a dataset release said, about which files (gates.py)."""
+        return self.state_dir / "releases"
+
+    @property
+    def closings_dir(self) -> Path:
+        """`<plan>.json`: what the owner let a plan close with (gates.py)."""
+        return self.state_dir / "closings"
 
     @property
     def briefs_dir(self) -> Path:
@@ -401,13 +434,15 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
 
     repos = _repos(raw.get("repos", []), base, path)
     brief_words, brief_repos = _brief(raw.get("brief", {}), {r.name for r in repos}, base, path)
+    nightly = _nightly(raw.get("nightly"), base, path, raw.get("launch"))
     return Config(
         launch=_launch(raw.get("launch"), path),
+        comparison=_comparison(raw.get("comparison"), nightly, path),
         repos=repos,
         brief_words=brief_words,
         brief_repos=brief_repos,
         timing_log=_path(raw.get("timing", {}).get("log"), base) or state_dir / "timing.jsonl",
-        nightly=_nightly(raw.get("nightly"), base, path, raw.get("launch")),
+        nightly=nightly,
         name=name,
         path=path,
         state_dir=state_dir,
@@ -434,6 +469,29 @@ def _launch(raw: dict | None, path: Path) -> Launch | None:
     if not isinstance(command, list) or not command or not all(isinstance(c, str) and c for c in command):
         raise ConfigError(f"{path}: launch.command must be a non-empty list of strings (the claude command line)")
     return Launch(command=command)
+
+
+def _comparison(raw: dict | None, nightly: Nightly | None, path: Path) -> Comparison | None:
+    if raw is None:
+        return None
+    where, keys = f"{path}: comparison", set(Comparison.__annotations__)
+    if not isinstance(raw, dict) or set(raw) != keys:
+        raise ConfigError(f"{where} has exactly {', '.join(Comparison.__annotations__)}")
+    command = raw["command"]
+    if not isinstance(command, list) or not command or not all(isinstance(c, str) and c for c in command):
+        raise ConfigError(f"{where}.command must be a non-empty list of strings")
+    if not all(isinstance(raw[k], str) and raw[k] for k in keys - {"command"}):
+        raise ConfigError(f"{where}: {', '.join(k for k in Comparison.__annotations__ if k != 'command')} must be texts")
+    if raw["check"] not in [c.key for c in nightly.checks] if nightly else True:
+        raise ConfigError(f"{where}.check {raw['check']!r} is no nightly check (repo:name)")
+    if not raw["published"].startswith("{out}/") or ".." in Path(raw["published"]).parts:
+        raise ConfigError(f"{where}.published must be a folder in the check's own: {{out}}/<folder>")
+    if Path(raw["pack"]).is_absolute() or ".." in Path(raw["pack"]).parts:
+        raise ConfigError(f"{where}.pack must be a folder inside the pack")
+    for k in ("close", "release"):
+        if raw[k] not in GATES:
+            raise ConfigError(f"{where}.{k} {raw[k]!r} is not one of {', '.join(GATES)}")
+    return Comparison(**{**raw, "command": [os.path.expanduser(os.path.expandvars(c)) for c in command]})
 
 
 REPO_KEYS = {"name", "path", "main", "system_prompt", "ci", "ci_check", "ci_wait_min", "land_gates", "goldens"}
