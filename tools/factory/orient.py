@@ -12,7 +12,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from . import briefs, comparing, copies, entries, gates, listening, plans, questions, records, report, state, surprises
+from . import briefs, comparing, copies, entries, gates, links, listening, plans, questions, records, report, state, surprises
 from .config import Config, kit_command
 
 def watch_commands(short: str) -> list[str]:
@@ -77,7 +77,7 @@ def session_view(cfg: Config, s: state.Session, running: list[records.Running]) 
     rec = state.read_json(records.record_path(cfg, s.name)) or {}
     worktree = (r.worktree if r else "") or rec.get("worktree") or (s.beat or {}).get("cwd") or ""
     return {
-        "name": s.name, "liveness": s.liveness, "detail": s.detail, "stopped": s.stopped,
+        "name": s.name, "liveness": s.liveness, "detail": s.detail, "stopped": s.stopped, "link": links.of(s.beat),
         "where": "tmux running" if r else ("tmux, pane exited" if s.in_tmux else "no tmux session"),
         "worktree": worktree, "branch": (r.branch if r else None) or rec.get("branch"),
         "status": s.status, "status_mtime": s.status_mtime, "beat_at": (s.beat or {}).get("at"),
@@ -108,7 +108,8 @@ def plan_view(cfg: Config, plan: plans.Plan, sess: list[state.Session], running:
         "doing": [i.id for i in plan.items if i.status.lower() == "doing"],
         "ready": [i.id for i in plan.items if i.ready],
         "control": None if control is None else {
-            "liveness": control.liveness, "detail": control.detail, "at": (control.beat or {}).get("at")},
+            "liveness": control.liveness, "detail": control.detail, "at": (control.beat or {}).get("at"),
+            "link": links.of(control.beat)},
         "listening": listening.view(cfg, short, now),
         "watchers": [{k: w.get(k) for k in ("pid", "plan", "since")} for w in watchers],
         "unwatched": [] if watchers else [r.name for r in running if r.plan == short],

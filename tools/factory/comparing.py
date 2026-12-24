@@ -16,7 +16,7 @@ import tempfile
 from pathlib import Path
 from typing import Callable
 
-from . import briefs, entries, state, statements, surprises
+from . import briefs, entries, questions, state, statements, surprises
 from .config import Config
 
 LIMIT_S = 300
@@ -42,6 +42,14 @@ class Records:
         self.copies = {c["id"]: c for c in entries.kept_copies(cfg)}
         self.unsettled = entries.unsettled(cfg)
         self.plans = {p.short_name for p in cfg.controlled_plans()}
+        self.questions = state.registered(cfg)
+        self.asked = {key: i for i, q in self.questions.items() if q["state"] in questions.UNSETTLED for key in (q.get("about") or {}).get("keys", [])}
+        """By the key of a surprise: the question that asks the owner about it, while it is not settled."""
+
+    def question(self, e: dict) -> str | None:
+        """The question this promise names, while it is not settled."""
+        i = questions.current(self.questions, e.get("ask", ""))
+        return i if i in self.questions and self.questions[i]["state"] in questions.UNSETTLED else None
 
     def old(self, e: dict, name: str) -> dict | None:
         """The copy of a dataset this promise began with; None when it is new, or its copy is not kept any more."""
@@ -246,6 +254,10 @@ def night(cfg: Config, published: Path, label: str, began: float, say=print) -> 
 # ---------------------------------------------------------------- what is open
 
 
+NOT_YET = ("not landed", "not compared")
+"""Codes of `why_open`: nobody can say yet how it came."""
+
+
 def why_open(r: Records, e: dict) -> tuple[str, str] | None:
     """Why a promise about data is not finished: a short code that stays the same, and the reason. None when it is."""
     if not has_landed(e):
@@ -262,7 +274,11 @@ def why_open(r: Records, e: dict) -> tuple[str, str] | None:
     if e["state"] in briefs.UNDONE:
         return "undecided", f"its state is still {e['state'].replace('_', ' ')} (factory data show {datasets(e)[0]} --patch {e['id']})"
     if part := briefs.waiting(e):
-        return part, f"{'what did not come as it said' if part == 'missed' else 'what else moved'} waits for a word: because, or the owner's"
+        whose = f"the owner's answer to question {i}" if (i := r.question(e)) else f"a word: because, or the owner's (factory ask --about {e['id']})"
+        return part, f"{'what did not come as it said' if part == 'missed' else 'what else moved'} waits for {whose}"
+    if i := e.get("not_accepted"):
+        return "not accepted", (f"the owner has not accepted how it came (question {i}): put it right and say how it stands then, or, when their words "
+                                f"accept it, factory data settle {e['id']} --ask {i}")
     if found := r.open_of(e):
         return "surprises", f"{len(found)} surprise(s) not settled"
     return None
@@ -289,12 +305,14 @@ def _decided(e: dict) -> str:
 
 def overview(cfg: Config, plan: str | None = None, all_: bool = False) -> list[dict]:
     """One object per dataset that something is open about (`all_`: every one), oldest trouble first: its unsettled surprises, the
-    promises that wait and why, the last result and the last attempt. `plan`: what is that plan's or nobody's."""
+    promises that wait and why, the last result and the last attempt. A surprise, and a promise that waits for a word, has `ask`: the
+    question that asks the owner about it, or None. `plan`: what is that plan's or nobody's."""
     r, out = Records(cfg), []
     wanted = r.wanted()
     for name in sorted({*r.unsettled, *surprises.names(cfg), *(n for e in r.promises for n in datasets(e))}):
-        found = [s for s in r.unsettled.get(name, []) if plan is None or not s["plans"] or plan in s["plans"]]
-        waiting = [{"entry": e["id"], "plan": e["plan"], "said": e["said"], "code": why[0], "why": why[1]} for e in r.about(name)
+        found = [{**s, "ask": r.asked.get(s["key"])} for s in r.unsettled.get(name, []) if plan is None or not s["plans"] or plan in s["plans"]]
+        waiting = [{"entry": e["id"], "plan": e["plan"], "said": e["said"], "code": why[0], "why": why[1],
+                    "ask": r.question(e) if why[0] in briefs.ASIDE else None} for e in r.about(name)
                    if (plan is None or e["plan"] == plan) and (why := why_open(r, e))]
         newest, new, last = next(iter(surprises.kept(cfg, name)), None), surprises.new_copy(cfg, name), surprises.last_attempt(cfg, name)
         # A night that could not look, although nothing was open: not for data that no night ever made (its promise was compared by hand).
@@ -320,7 +338,8 @@ def overview_lines(found: list[dict]) -> list[str]:
         out.append(f"{x['set']}: " + (f"{len(x['unsettled'])} unsettled since {_day(x['since'])}" if x["unsettled"] else "nothing unsettled")
                    + (f"  (compared by {r['by']}: {r['id']})" if r else ""))
         out += [f"  [{s['key']}] {s['kind']}{' in ' + s['release'] if 'release' in s else ''}: {s['text']}"
-                + (f"  [{', '.join(s['entries'])}]" if s["entries"] else "  [no promise states it]") for s in x["unsettled"]]
+                + (f"  [{', '.join(s['entries'])}]" if s["entries"] else "  [no promise states it]")
+                + (f"  asked: {s['ask']}" if s["ask"] else "") for s in x["unsettled"]]
         out += [f"  {w['entry']}: {w['why']}" for w in x["waiting"]]
         if (a := x["last_attempt"]) and a["how"] != surprises.COMPARED:
             out.append(f"  {a['by']} ({_day(a['at'])}): {a['how']}, {a['why']}")
@@ -331,12 +350,16 @@ SHOWN = 5
 
 
 def for_control(cfg: Config, plan: str) -> list[str]:
-    """What orient and wake tell a plan's control: the surprises and what waits for its word, not what only waits for a night."""
-    out = []
+    """What orient and wake tell a plan's control: the surprises and what waits for its word, not what only waits for a night. What the
+    owner is asked about is one line for each question."""
+    out, states = [], state.registered(cfg)
     for x in overview(cfg, plan):
-        told = [f"  [{s['key']}] {s['text'][:150]}" for s in x["unsettled"]]
+        told = [f"  [{s['key']}] {s['text'][:150]}" for s in x["unsettled"] if not s["ask"]]
         told = told[:SHOWN] + ([f"  and {len(told) - SHOWN} more"] if len(told) > SHOWN else [])
-        told += [f"  {w['entry']}: {w['why']}" for w in x["waiting"] if w["code"] in ("undecided", "missed", "beyond")]
+        asked = [s["ask"] for s in x["unsettled"] if s["ask"]]
+        told += [f"  {asked.count(i)} surprise(s) in question {i}, which waits for {'your ruling' if states[i]['state'] == questions.PICKED_UP else 'the owner'}"
+                 for i in dict.fromkeys(asked)]
+        told += [f"  {w['entry']}: {w['why']}" for w in x["waiting"] if w["code"] in ("undecided", "not accepted", *briefs.ASIDE) and not w["ask"]]
         if (a := x["last_attempt"]) and a["how"] != surprises.COMPARED:
             told.append(f"  not compared by {a['by']}: {a['how']}, {a['why'][:200]}")
         if told:

@@ -112,6 +112,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `listening [--plan P] [--json]` | Whether each controlled plan's control hears of an answer at once: since when, or why not (below) |
 | `inbox [--mark-seen] [--plan P]` | Answers control has not picked up, each with where it came from; `--plan`: only that plan's (an answer is stamped with its ask's plan; older answers without one show only unfiltered) |
 | `ask --plan P --session S --file F [--replace ID] [--json]` | Register a question for the owner from JSON (`-`: stdin); prints its id. Refused, naming everything missing, when it lacks what its weight needs. Its plan is the session's (`--plan` for a session the kit does not know; another plan than the session's refuses) |
+| `ask --about ENTRY [--file F] [--key KEY]... [--draft] [--replace ID] [--json]` | Ask about a promise that waits for the owner's word, in one step: the kit fills the question from what the comparison found, and the promise names it (§ Questions for the owner, A question about an entry) |
 | `ask --session S --question Q [--option O]... [--recommendation R] [--impact I] [--plan P]` | The short form, for a question that is not going into a brief |
 | `asks [--plan P] [--all] [--json]`, `asks show ID [--json]` | The questions that are open, answered, or picked up without a ruling (`--all`: every one), and where each stands |
 | `asks withdraw ID --reason R` | Take a question back |
@@ -144,7 +145,7 @@ from `launch` or `relaunch` everything is done, and there is nothing to run agai
 | `relaunch <name> <sha> [--name N] [--note T]...` | At `HANDOFF READY <sha>`, with `<handoffs>/<branch>/HANDOFF.md` naming the sha (the branch's name, not the sprint's: a base brief names this path): pushes the branch as a backup, stops the session, closes its status file, writes the continuation, launches the next session in the same worktree. Resumable |
 | `check-goldens <name> [--allowed FILE]` | The branch's golden moves since `merge-base(main, HEAD)`, judged against `<control>/allowed/<branch>.toml`. Globs are fnmatch (`*` spans folders); `**/`, and `*/` as a whole folder, also match no folder (`*/sidecar` takes a top-level `sidecar`). Exit 1 on a move not allowed, 2 on a bad allowed file. A repo with `goldens = []` needs no allowed file: it passes with "no goldens declared for <repo>". Names the published datasets that change (`data = true` below) |
 | `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log, an entry that names the landing, which `--override` does not cover, and a statement for each published dataset the branch changes, below); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, the PR's number put in the entries, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
-| `record [--plan P] ["<text>"] [--ask ID]... [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing. `--ask` marks a question ruled and ends the line with `(ask <id>)` |
+| `record [--plan P] ["<text>"] [--ask ID]... [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing. `--ask` marks a question ruled and ends the line with `(ask <id>)`; when an entry names the question, the owner's answer is put on it (§ Questions for the owner, A question about an entry) |
 | `report <name>` | The session's last `Control session:` text, with its transcript and time (land and relaunch read the latest that gives their verdict) |
 | `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or, while a worker runs, the commands to start one), whether control listens, inbox, open asks and picked-up ones without a ruling, what a comparison of its data left to settle, the old copies it may remove now, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
 | `wake [--plan P] [--dry-run]` | Control's wake in one command: what `orient --plan P --mark-seen` shows (the inbox answers, now marked picked up, and the open asks), then each session of P whose liveness or report changed since the last wake (the busy states working, in tool and background count as one), each with its status file's phase, waiting on and ask and its whole latest report (a report already printed by the last wake is named, not printed again), the sessions gone and unchanged since, and, while a worker runs that nobody watches, the exact commands for the next watcher. Writes the plan's wake stamp `<state_dir>/wakes/<P>.json` (when, and what each session showed). Read only otherwise; `--dry-run` writes no stamp and marks nothing seen |
@@ -265,6 +266,33 @@ another day, and a brief copies it word for word. The short form is not checked.
   and "before you answer". The refusal names them.
 - What is stored: the object with `~/` written out in each `where` (a shell knows `~`, other programs do not), or, for `"nothing"`, no `try` at all.
 
+**A question about an entry.** A promise that `missed`, or beside which something moved that nobody had mentioned, waits for a word. When control cannot give it, the
+owner is asked, in one step. Design: `docs/sprints/center/k13-what-the-pages-need.md`.
+
+```bash
+factory ask --about 20300102-a-price-fits --file - <<'END'
+{"recommended": "fine", "because": "Nobody has seen the old names.", "touches": "Nothing else.", "try": "nothing",
+ "entry": {"beyond": {"what": "Every person has a new first name", "detail": "Eric is Megan now."}}}
+END
+```
+
+- **The file is a question,** as above; what it leaves out the kit fills in from the promise and from the newest comparison: the question itself, `why_now`, `evidence` (the rows
+  before and now; the text of each surprise is put behind your own evidence too, as the comparison has it, so that a yes settles nothing it did not show), `waiting_costs` (as the two gates are set), `discuss`, `sources`, and two options: `fine` ("Fine") and `back` ("Not what I meant"). What only
+  control can say is not filled in, and is named when it is missing: `recommended`, `because`, `touches`, `try`. Options of your own are taken when one has the id `fine`.
+- **`entry` holds fields of the promise,** as `entry set` takes them; what it leaves out is what `data show --patch` proposes. So one command does what were three: write how it came, ask, and name the question.
+- **It is about** every unsettled surprise told under the promise, or those that `--key` names. For what no promise states, ENTRY is the `problem` that tells it, with its `--key`s; it
+  then `needs_you`. More than five need `decides` and `whole_list`. A promise that is not about data is asked about in the same way, from its own words.
+- `--draft` prints the filled question, in the form `--file` takes, and stores nothing; what is still wrong is told on stderr. The same command again is the same question; with another content it takes the
+  place of the earlier one about this entry, unless that one has an answer without a ruling: record that first.
+- **The answer is the owner's word.** `factory record --ask ID` puts it on the promise as a sentence with its day ("You accepted it on 23 December.", or "You said on 23 December: “Not what I meant”") and says what it did.
+  It goes only on what is still told as it was when the promise began to name the question; what was changed after that the owner has not seen, and has to be asked again.
+- **Only `fine` accepts.** It settles the surprises the question was about. After any other answer they stay open, and so does the promise: the entry has `not_accepted` (the question's id), and every brief tells it again. That ends when its state or
+  what is told of it changes, because it was put right; or when control says that the owner's words accept it: `data settle ENTRY [KEY...] --ask ID`.
+- An answer that a session gave is not put there. One given in the conversation is stored nowhere, so the kit does not know what it was: `data settle ENTRY [KEY...] --ask ID` puts control's quote of it there, and the sentence says that it is one.
+- A `problem` keeps its state when the answer is recorded: control says how it stands now.
+- A question registered in the ordinary way gives its answer to every promise that names it (`ask`), but accepts and settles nothing by itself: it does not say what its options mean, nor which surprises it is about.
+- **Refused:** an entry of another kind; one of which a change waits for its landing; a promise nobody compared since it landed; one of which nothing waits for a word; one that names a question about something else which is not settled (`--replace` that one, if you mean it). Nothing is stored then.
+
 **Half a character** (a lone surrogate: `"\ud83d"` is valid JSON, and no text) is refused, with its place, in every text of a
 question, an answer, a ruling, an entry and a brief, however it comes in: once stored, every command that prints it would crash.
 
@@ -295,7 +323,8 @@ page.
 
 The other fields of the first table are there when the question has them. `try` is absent or the whole object, in a question and in a brief's decision alike:
 `where` and each step's `do` are there, a step's `where`, `run` and `see` may be absent. A `where` that begins with `http://` or `https://` can be a link; every other
-`where`, and `run`, is text to copy as it stands.
+`where`, and `run`, is text to copy as it stands. `about` is there on a question about an entry: `{"entry": "<id>", "keys": ["<a surprise's key>", ...]}`. With it a page finds the promise of a question that
+was asked after its brief was written: the one whose `entry` is the same.
 
 **A page's host** reads with `asks --all --json` or `asks show ID --json`, and answers with
 
@@ -334,7 +363,7 @@ end of the turn, starts the next listener. It costs 20 MB and no measurable proc
 
 ```json
 [{"plan": "shed", "listening": false, "since": 1798013000.0, "reason": "cleared",
-  "text": "control was cleared (/clear) and is an ordinary session now: type `/control shed` there",
+  "text": "control was cleared (/clear) and is an ordinary session now: type “/control shed” there",
   "unread": 1, "called_at": null, "stopped": null}]
 ```
 
@@ -343,7 +372,7 @@ end of the turn, starts the next listener. It costs 20 MB and no measurable proc
 | `listening` | true only while a listener lives in the live process of the session that holds the plan, and that session could act on an answer |
 | `since` | epoch seconds: when that became so; null when unknown |
 | `reason` | null while it listens, else one of the below |
-| `text` | the same in a sentence for the owner; it never holds a command |
+| `text` | the same in a sentence for the owner, to be shown as it is: no markdown, and what the owner types stands in quotation marks (“ ”). It never holds a command of the session |
 | `unread` | how many answers control has not read |
 | `called_at` | when control was last woken for one of those; null when it was not. Minutes old: it was called and has not read |
 | `stopped` | its last turn failed or was interrupted (§ A turn that was cut short); null otherwise. It can be set while control listens: after Esc, or when Claude's service was down for a moment, an answer still starts it, and `text` says so |
@@ -455,7 +484,8 @@ A decision has the `try` of its question, word for word, or the brief is refused
 
 | Of | Part | Form |
 |---|---|---|
-| a promise | `beyond.shows` | a list of rows, each `what`, `now`, maybe `before` |
+| a promise | `ask` | the question whose answer is the owner's word on it (below) |
+| | `beyond.shows` | a list of rows, each `what`, `now`, maybe `before` |
 | | `beyond.back` | the decision it becomes when the owner sends it back: texts, `options` with `id` and `label`, `recommended` one of them. Its `question` is a text or not there: null would hide what moved |
 | | `beyond.word`, `beyond.because`, `note`, `decision`; `beyond.needs_word`, `nothing_else` | texts; true or false |
 | | `asked` | a list of `ask`, `before`, `now`, maybe `note` |
@@ -464,6 +494,10 @@ A decision has the `try` of its question, word for word, or the brief is refused
 | | `road`; on an option `road`, `fact`, `also`, `no_work` | `{"to"}`; `{"from", "to"}`, texts, true or false. No two options share an id |
 | a problem, a step | `road`, `decision`; `session`, `decision` | texts |
 | the brief | `invented` | a sentence or a list of them |
+
+**The question of a promise.** `ask` on a promise is the id of a registered question, and `decision` the `id` of the decision of this brief that asks it (the one with the same `ask`). A page sends the owner there, and
+the answer is their word on the promise. A brief is refused when the `decision` is none of the brief's or asks something else, and when no decision asks an `ask` that is not settled. A promise that waits for a word without either is a
+warning: no page can offer an answer.
 
 A promise that is `not_done` or `not_decided` has no `beyond` and no `asked`: nothing has moved yet. (The writer of a brief is not shown them on an older one.) `entry add` and `set` hold a promise and a problem to the same. A brief
 that was stored before is not checked again: `brief list` and `show` give it as it is.
@@ -487,7 +521,7 @@ stands. Neither takes anything from its caller. Both print, exit 0:
 | `asked` | The kit gathers the records |
 | `writing` | Claude Code is at work |
 | `ready` | Stored; `brief` is its name, for `brief show` |
-| `failed` | `why` says so in a sentence for the owner |
+| `failed` | `why` says so in a sentence for the owner, to be shown as it is (as `text` in § Listening for answers) |
 
 `write` adds `started`: whether this call started it. A failed one is no refusal (exit 0). `write` refuses, exit 1 with `problems`,
 inside a Claude session (the click is the owner's), without a `[launch]` command that is installed, and when nothing is stored
@@ -505,7 +539,7 @@ entry or question holds, the road from the steps, and the sessions that run with
 **What it is held to**, beside `brief check`: every entry and question is told once, under its own id; a problem has its entry's state, a promise its state,
 proof and rows; a number that is in no record is refused; so are a decision or a problem that
 no record holds; what stays wrong after a repair is told; every session at work that says anything of itself or is on a step is told once; what the last brief had open is told again as it was, or a record is named that settles it. What is wrong goes back to the same session, three times at most.
-The questions' own words and the road are put in by the kit, not by the writer. A question or entry that is taken back meanwhile ends the run as failed.
+The questions' own words, the road, and the question of each promise are put in by the kit, not by the writer. A question or entry that is taken back meanwhile ends the run as failed.
 
 `<state_dir>/writer/` keeps the last one: `records.json` (what it was given), `stream.jsonl` (what Claude Code said), `runner.log`.
 
@@ -555,7 +589,7 @@ Where anything may move, a statement without a number is refused: it leaves noth
 | Accepting the plan, before the data is made | control | `factory entry add`. The kit keeps the old copy then |
 | The plan changes | control | `factory entry set ID --file -` with the whole new `data`, before the data is made. The old statement stays in `changes` |
 | Accepting the work | control | `factory entry set ID --source landing:<session>`; the state stays `not_done` until somebody compared |
-| It was compared | control | `factory entry set ID` with the state, a row before and after, what missed and what else moved: `factory data show SET --patch ID` proposes it. Each surprise is settled (next section) |
+| It was compared | control | `factory entry set ID` with the state, a row before and after, what missed and what else moved: `factory data show SET --patch ID` proposes it. Each surprise is settled (next section). When only the owner can: `factory ask --about ID`, which does all of it |
 | After the brief | control | `orient` and `wake` name each copy that may go: `factory copy remove ID`. `factory copy list` says what the others wait for |
 
 A statement is given and changed only while its promise is `not_decided` or `not_done` and names no pull request. A
@@ -614,7 +648,7 @@ pruned, a copy whose comparison failed.
 | `data show DATASET --patch ENTRY` | The fields it proposes for that promise, for `entry set ENTRY --file -`. Control words them and decides |
 | `data compare DATASET --new DIR` | Compares now, by hand, main's data: after a failure, or without waiting for the night. DIR counts as made when its oldest file was, so an old copy hides nothing |
 | `data settle ENTRY KEY... --because WHY` | Explains surprises, in plain words |
-| `data settle ENTRY KEY... --ask ID` | The owner accepted them: their words are copied from the answer to that question, with where it came from. It must be ruled on (`record --ask`), and answered by no session. An answer given in the conversation is stored nowhere but in control's ruling; then that is copied, and `from` says that it is control who quotes them. The kit does not judge what the answer says |
+| `data settle ENTRY [KEY...] --ask ID` | The owner accepted them (no KEY is needed when the promise names the question): their words are copied from the answer to that question, with where it came from. It must be ruled on (`record --ask`), and answered by no session. An answer given in the conversation is stored nowhere but in control's ruling; then that is copied, and `from` says that it is control who quotes them. The kit does not judge what the answer says. Needed only where recording the ruling did not do it (§ Questions for the owner, A question about an entry) |
 | `data check --plan P [--ask ID]` | May this plan close: YES or NO (exit 1) with every reason. `--ask`: the owner lets it close with what is open now |
 | `data check --release TAG PACK... [--ask ID]` | May this release go out (below) |
 | `data released TAG PACK...` | It is out: this is what readers have from now on |
@@ -627,7 +661,7 @@ promise states, on a problem that control writes. The entry keeps it in `settled
 `at`, `by`. A promise keeps `landed`, when its last pull request was merged.
 
 **A promise about data is finished** when it has landed, each of its datasets was compared since (by a kept result on data made after its last landing, or by
-hand: `proof` `compared` and a `file:` source that is not the kit's own result, given after it), it has a state other than undone, waits for no word, and has no open
+hand: `proof` `compared` and a `file:` source that is not the kit's own result, given after it), it has a state other than undone, waits for no word, is not `not_accepted`, and has no open
 surprise. Descriptions and other files that differ beside the rows are told by `data show` and held against no promise; where nobody stated anything they are a surprise.
 
 **The two gates**
@@ -645,9 +679,9 @@ surprise. Descriptions and other files that differ beside the rows are told by `
   release from the owner's own terminal, GitHub's page, `gh api` or a script; a session without the hooks. A yes says that the data
   did what was stated, or that somebody explained it, not that the explanation is good.
 
-**For a page.** `data list --json` is a list of `{"set", "since", "unsettled": [{"key", "kind", "text", "entries", "plans", "since", "by", "result"}] (and `release`, the tag, on what a release's check found),
-"waiting": [{"entry", "plan", "said", "code", "why"}], "result": {"id", "by", "made", "first", "last", "times", "old", "promises", "left_out", "file"}, "new_copy",
-"last_attempt": {"at", "by", "how", "why"}}`; `since`, `result`, `new_copy` and `last_attempt` may be null. `data show ID --json` has the program's whole answer under
+**For a page.** `data list --json` is a list of `{"set", "since", "unsettled": [{"key", "kind", "text", "entries", "plans", "since", "by", "result", "ask"}] (and `release`, the tag, on what a release's check found),
+"waiting": [{"entry", "plan", "said", "code", "why", "ask"}], "result": {"id", "by", "made", "first", "last", "times", "old", "promises", "left_out", "file"}, "new_copy",
+"last_attempt": {"at", "by", "how", "why"}}`; `since`, `result`, `new_copy` and `last_attempt` may be null. `ask` is the question, not settled yet, that asks the owner about it, or null. `data show ID --json` has the program's whole answer under
 `result`, null for a dataset that came or went with a release, and there each number its `unit`.
 
 ## The status page
@@ -696,6 +730,12 @@ hold a command, so a page does not show it):
 | `beat.tool_started` | since when it is in its present command; null outside one. A command a guard refused never ran, and stands here until the session does its next step |
 | `stopped` | its last turn failed or was interrupted, and nothing began since (below); null otherwise. A plan's sessions (`controlled[].sessions`) carry it too |
 | `watching` | true when its turn is over and nothing of it runs but its `factory watch`: control that waits for its sessions. `liveness` is then `background` for as long as it takes, unless it is `blocked` or `paused` |
+| `link` | the web address where this very session can be opened and talked to (`https://claude.ai/code/session_...`), or null. `controlled[].control` and `controlled[].sessions` carry it too |
+
+**A link is there while Remote Control is on in the session** (`/remote-control`, or `claude --remote-control`), and null for every other one: `launch` does not turn it on. The kit reads it in Claude Code's own record of the
+process (`~/.claude/sessions/<pid>.json`), and only when that is of the same process, by its pid and start time, and of the same conversation as the heartbeat. Claude Code documents neither the file nor the field; when they change, there is no link, never a
+wrong one. A link is as old as the snapshot: after "Disconnect" and a new connection it is another one. Tried: `docs/sprints/center/k13-what-the-pages-need.md`, with why the documented variable
+`CLAUDE_CODE_BRIDGE_SESSION_ID` is not used.
 
 ### A turn that was cut short
 

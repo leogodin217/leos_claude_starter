@@ -7,6 +7,7 @@ or writes a file: the store is in state.py.
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from typing import Iterable
 
 from . import trying, words
@@ -27,6 +28,10 @@ OPTION_FIELDS = (*OPTION_TEXTS, "fact", "also", "no_work", "road")
 
 OPEN, ANSWERED, PICKED_UP, RULED = "open", "answered", "picked_up", "ruled"
 WITHDRAWN, REPLACED = "withdrawn", "replaced"
+UNSETTLED = (OPEN, ANSWERED, PICKED_UP)
+
+FINE = "fine"
+"""On a question about an entry (`about`): the option by which the owner accepts what is there."""
 
 FULL, SHORT, LINE = "full", "short", "line"
 """Where a question comes from: JSON with every field, today's flags, a worker's `ask:` status line."""
@@ -59,9 +64,10 @@ def to_store(q: dict) -> dict:
     return q if t == trying.NOTHING else {**q, "try": trying.whole(t)}
 
 
-def problems(q, own_words: Iterable[str] = ()) -> list[str]:
+def problems(q, own_words: Iterable[str] = (), as_found: Iterable[str] = ()) -> list[str]:
     """Everything that keeps `q` from being a full question, each naming its field; empty when it is one. Its texts
-    are in plain words, as a brief's are; `own_words` are the project's record words."""
+    are in plain words, as a brief's are; `own_words` are the project's record words. `as_found`: texts of a comparison, which
+    nobody can say in other words without hiding what a yes settles."""
     if not isinstance(q, dict):
         return ["the question must be a JSON object"]
     q = given(q)
@@ -94,7 +100,7 @@ def problems(q, own_words: Iterable[str] = ()) -> list[str]:
     if "options" not in q and _is_text(q.get("letter")):
         bad += letter_faults(q["letter"], [])
     texts = {k: v for k, v in q.items() if k in FIELDS}
-    return bad + words.faults(texts, own_words) + words.clock_faults(texts)
+    return bad + words.faults(texts, own_words, as_found) + words.clock_faults(texts, as_found)
 
 
 def size_faults(q: dict) -> list[str]:
@@ -171,12 +177,13 @@ def state_of(ask: dict, answer: dict | None, ruling: dict | None) -> str:
 
 def view(ask: dict, form: str, answer: dict | None, ruling: dict | None, in_status: bool) -> dict:
     """A stored ask (or a status line as one) with its answer, ruling and state, in the one shape of design §4.
-    `in_status`: a running session's `ask:` line says it now."""
+    `in_status`: a running session's `ask:` line says it now. `about`, where the kit filled it from an entry (asking.py): that
+    entry, and the keys of the surprises it asks about."""
     options = [o if isinstance(o, dict) else {"id": str(n), "label": str(o), "result": ""}
                for n, o in enumerate(ask.get("options") or [], 1)]
     closed = ask.get("closed")
     return {
-        **{k: ask[k] for k in FIELDS if k in ask},
+        **{k: ask[k] for k in (*FIELDS, "about") if k in ask},
         "id": ask["id"], "form": form, "state": state_of(ask, answer, ruling), "in_status": in_status,
         "session": ask.get("session", ""), "plan": ask.get("plan"), "created": ask.get("created"),
         "replaces": ask.get("replaces"), "weight": ask.get("weight"), "question": ask.get("question", ""),
@@ -220,6 +227,24 @@ def answer_text(ask: dict, option: str | None, words: str) -> str:
     if not words:
         return chosen
     return f"{chosen}{'' if chosen[-1:] in '.!?' else '.'} {words}"
+
+
+def accepts(v: dict) -> bool:
+    """The answer to a question about an entry takes what is there as it is. Words alone say yes or no to a reader only."""
+    return bool(v.get("about") and v["answer"] and v["answer"]["option"] == FINE)
+
+
+def as_word(v: dict) -> str:
+    """The owner's word as an entry and a brief have it: a sentence to them, with its day. When no answer is stored it is
+    control that quotes them, and the sentence says so."""
+    at = datetime.fromtimestamp((v["answer"] or v["ruling"])["at"])
+    day = f"{at.day} {at:%B}"
+    if v["answer"] is None:
+        return f"Control wrote down on {day} what you said: “{v['ruling']['text']}”"
+    said = v["answer"]["words"]
+    if accepts(v):
+        return f"You accepted it on {day}" + (f": “{said}”" if said else ".")
+    return f"You said on {day}: “{v['answer']['text']}”"
 
 
 # ---------------------------------------------------------------- as text
@@ -280,6 +305,8 @@ def lines(v: dict) -> list[str]:
             out.append(f"{label}: {v[key]}")
     if v.get("sources"):
         out.append(f"sources: {', '.join(v['sources'])}")
+    if v.get("about"):
+        out.append(f"about: {v['about']['entry']}" + (f", surprises {', '.join(v['about']['keys'])}" if v["about"]["keys"] else ""))
     if v["answer"]:
         out.append(f"answer: {v['answer']['text']} (from {origin(v['answer'])})")
     if v["ruling"]:

@@ -116,8 +116,7 @@ you to start one.
   - `{"kind": "promise", "said", "rows", "state", "proof", "sources"}`: what a piece of work says it will do to what
     people see, written when it is promised (`not_done`), changed when it is proven. `rows`: one or two a reader
     recognises, `{"what", "before", "now"}`, each a value and not a sentence ("$129.99", "$1.89"); `proof`: `compared` only
-    when someone other than the session looked. The owner's word on it (`beyond.word`) is a sentence to them, with its
-    day: "You accepted it on 23 December."
+    when someone other than the session looked.
   - `{"kind": "step", "what", "state", "sources"}`: one step of the plan's road to its goal, five or so in all, so the owner
     sees what is ahead. `what` stands on a drawn road like a signpost: a few words ("The new till is in the shop"). State: `now` (with `"session"`, who works on it), `next`, `later`, `yours` (only the owner
     can take it, such as the yes to a release; a question of theirs that a step waits for is its `"ask"`), `done`. A new one comes last, or `--after <id>`. `factory orient` shows the road: put it right when work starts, lands or
@@ -149,14 +148,15 @@ you to start one.
     (`factory data show <dataset>`), find out why each surprise is there, then write what the owner is to read: `factory data show <dataset>
     --patch <id>` proposes the fields, you word them (`factory entry set <id> --file -`, the result as `--source file:<path>`). A result that
     is not as it was said is `missed`, with the field `missed`, also when it is no worse.
-  - Settle each one: `factory data settle <id> <key> --because "<why>"` when you can explain it and nobody loses by it; else ask the owner, record
-    the ruling, and `--ask <question>`. A fault is not explained, it is fixed: the next comparison no longer finds it. What no promise
-    states goes on a `problem` that you write for it.
+  - Settle each one: `factory data settle <id> <key> --because "<why>"` when you can explain it and nobody loses by it; else
+    `factory ask --about <id> --file -` with `recommended`, `because`, `touches`, `try` and, under `entry`, your words for the promise: the kit
+    fills in the rest, and puts the owner's answer on it when you record your ruling. A fault is not explained, it is fixed: the next comparison no longer finds it. What no promise
+    states goes on a `problem` you write for it.
   - Before you close a plan: `factory data check --plan P`. The note tool refuses to close it while something is open; do not edit
     the status by hand around it. Before data is released: `factory data check --release <tag> <packs>`, on the very files that go out, and once
     they are public `factory data released <tag> <packs>`. Only the owner lets either through with something open (`--ask`).
   - Once a brief has told the promise, `factory wake` and `factory orient` name the old copies you may remove: `factory copy
-    remove <id>` for each. `factory copy list` says what the others wait for. Never delete one by hand.
+    remove <id>` for each. Never delete one by hand.
 - **Fresh sessions at stage boundaries.** A sprint, a findings batch, a fold, a review: each gets a new session from
   its brief. At `HANDOFF READY <sha>` the session's successor continues from the handoff (`factory relaunch`).
 - **Scripts for every deterministic step**, judgement for the rest:

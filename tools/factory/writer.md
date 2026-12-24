@@ -86,7 +86,8 @@ title in plain words.
 entry's own, unchanged; of several rows, keep the one or two that show it best, and any that answers what a decision or an earlier brief expected. `said`: the promise in one short sentence. When the entry has `missed` (what did
 not come as it said) or `beyond` (what else moved), so has yours: `what`, `detail`, and `word` or `because` if the entry has that one; `word` is what the owner said about it, as a sentence to them that names the day when the
 records do ("You accepted it on 23 December."). `nothing_else` only when the entry has it. `note`: only what the owner would misread without it, such as a result that
-missed what was planned. A slight one gets `"weight": "small"`, one row and no note.
+missed what was planned. One that has `ask` waits for the owner's word, and that question's decision asks for it: tell here only what is there now, and
+nothing of what they are to decide; the program joins the two. A slight one gets `"weight": "small"`, one row and no note.
 
 **`working_now`**: `{"session", "what"}` for each of `sessions`, once: what it makes for the projects and how far it is, in a few plain words
 without a full stop. Its own words are for its colleagues: leave out how it works, and say what its work is for. One that is done and waits is "done, waiting for ...".

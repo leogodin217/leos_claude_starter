@@ -12,7 +12,7 @@ import re
 import time
 from pathlib import Path
 
-from . import plans, questions, state, words
+from . import asking, copies, entries, plans, questions, state, surprises, words
 from .config import Config
 
 
@@ -141,4 +141,10 @@ def _record(cfg: Config, plan: plans.Plan, text: str | None, items: list[str], s
                         state.write_json(p, was)
                 print(f"FAILED: {decisions}: {exc}; the plan note is as it was")
                 return 1
+        for v in ruled:  # the ruling stands, whatever becomes of the entries
+            try:
+                told = asking.ruled(cfg, v["id"], dry_run)
+            except (entries.EntryError, copies.CopyError, surprises.StoreError, OSError) as exc:
+                told = [f"the owner's answer to {v['id']} is not on its entry yet; recording the ruling again puts it there: {exc}"]
+            print("".join(f"   {x}\n" for x in told), end="")
     return 0
