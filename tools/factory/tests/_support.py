@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import fcntl
+import json
 import os
 import shutil
 import signal
@@ -18,7 +19,7 @@ TOOLS = Path(__file__).resolve().parents[2]
 if str(TOOLS) not in sys.path:
     sys.path.insert(0, str(TOOLS))
 
-from factory import config, state, timing  # noqa: E402
+from factory import config, installed, state, timing  # noqa: E402
 
 GATE_SRC = TOOLS / "factory" / "gate"
 
@@ -51,6 +52,16 @@ def own_environment(test: unittest.TestCase, **env: str) -> None:
         os.environ.pop(k, None)  # the patch restores it
 
 
+def own_settings(test: unittest.TestCase, root: Path) -> Path:
+    """Until `test` ends, the owner's Claude settings are a file in `root` that holds the kit's hooks as the guide says."""
+    path = root / "claude-settings.json"
+    path.write_text(json.dumps(installed.block()))
+    p = mock.patch.object(installed, "SETTINGS", path)
+    p.start()
+    test.addCleanup(p.stop)
+    return path
+
+
 class Project(unittest.TestCase):
     """A temp project: factory.toml (plus `extra_toml`), a state dir, errors kept in the temp dir."""
 
@@ -73,6 +84,7 @@ class Project(unittest.TestCase):
         self.quiet = self.root / "quiet"
         self.kmsg = self.root / "kmsg"  # the kernel log the gate reads, empty
         self.kmsg.touch()
+        self.settings = own_settings(self, self.root)
         for p in (mock.patch.object(state, "ERRORS", self.errors),
                   mock.patch.object(state, "QUIET", self.quiet),
                   mock.patch.object(state, "_tmux_session_name", return_value=None)):
@@ -83,7 +95,8 @@ class Project(unittest.TestCase):
 
     def child_env(self, **extra) -> dict:
         env = {"FACTORY_CONFIG": str(self.cfg_path), "FACTORY_ERRORS": str(self.errors),
-               "FACTORY_KIT": str(TOOLS), "FACTORY_QUIET": str(self.quiet), "FACTORY_KMSG": str(self.kmsg)}
+               "FACTORY_KIT": str(TOOLS), "FACTORY_QUIET": str(self.quiet), "FACTORY_KMSG": str(self.kmsg),
+               "FACTORY_SETTINGS": str(self.settings)}
         return {**env, **extra}
 
     def env(self, **extra) -> dict:

@@ -88,7 +88,7 @@ def lines(cfg: Config, plan: plans.Plan, dry_run: bool, now: float | None = None
         if (old or {}).get("liveness") != new["liveness"]:
             what.append(f"{old['liveness'] if old else 'new'} -> {s.liveness}")
         what.append("a new report" if (old or {}).get("report") != new["report"] else "no new report")
-        out += ["", f"== {s.name} ({s.liveness}; {s.detail[:80]}): {', '.join(what)}"]
+        out += ["", f"== {s.name} ({s.liveness}; {s.detail if s.stopped else s.detail[:80]}): {', '.join(what)}"]
         if s.status:
             age = orient._ago(now - s.status_mtime) if s.status_mtime else "?"
             out.append(f"   status ({age} old):")

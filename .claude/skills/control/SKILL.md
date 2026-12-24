@@ -180,6 +180,9 @@ you to start one.
     what follows>"`. Do not write an answer in the owner's name.
 - **Asks.** Answer a session's ask with `factory answer --plan P <id> "<ruling>"`, send the ruling to the session
   (`~/.claude/skills/remote-session/rsession send <name> "<text>"`), and record it.
+- **A session whose turn was cut short.** `blocked` says what somebody has to do: "tell it to go on" is yours (`rsession
+  send`); a login, credit or a spending limit is the owner's, tell them at once. `paused` goes on by itself at the time it
+  names: leave it. `idle` with "somebody stopped it (Esc)": the owner did that; ask before you set it going again.
 - **Kill only what you started**: a PID a tool returned, or `tmux kill-session -t claude-<name>` for a session the
   kit launched. Never `pkill -f`, `killall` or any kill by name or pattern.
 - **Never approve a permission prompt** inside a session; it declines itself. Check that the session goes on.

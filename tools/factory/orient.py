@@ -77,7 +77,7 @@ def session_view(cfg: Config, s: state.Session, running: list[records.Running]) 
     rec = state.read_json(records.record_path(cfg, s.name)) or {}
     worktree = (r.worktree if r else "") or rec.get("worktree") or (s.beat or {}).get("cwd") or ""
     return {
-        "name": s.name, "liveness": s.liveness, "detail": s.detail,
+        "name": s.name, "liveness": s.liveness, "detail": s.detail, "stopped": s.stopped,
         "where": "tmux running" if r else ("tmux, pane exited" if s.in_tmux else "no tmux session"),
         "worktree": worktree, "branch": (r.branch if r else None) or rec.get("branch"),
         "status": s.status, "status_mtime": s.status_mtime, "beat_at": (s.beat or {}).get("at"),
@@ -230,7 +230,7 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
     mine = sessions_of(cfg, short, state.sessions(cfg, now, screens=False), running, now)
     out.append(f"sessions of {short}: {len(mine)}" + ("" if mine else " (none running or open)"))
     for v in (session_view(cfg, s, running) for s in mine):
-        out.append(f"  {v['name']:<20} {v['liveness']} ({v['where']}; {v['detail'][:60]})")
+        out.append(f"  {v['name']:<20} {v['liveness']} ({v['where']}; {v['detail'] if v['stopped'] else v['detail'][:60]})")
         out.append(f"  {'':<20} {_home(v['worktree']) or '?'}  branch {v['branch'] or '?'}")
         if v["status"].get("phase"):
             out.append(f"  {'':<20} phase: {v['status']['phase'][:120]}")

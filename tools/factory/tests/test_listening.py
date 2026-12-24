@@ -17,7 +17,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from factory import listening, records, state
+from factory import installed, listening, records, state
 from factory.tests._kit import Kit
 from factory.tests._support import as_claude, watcher_of
 
@@ -387,7 +387,7 @@ class ListenTests(Answers):
         code, out = self.factory("listening", "--json")
         self.assertEqual(code, 0)
         (v,) = json.loads(out)
-        self.assertEqual(set(v), {"plan", "listening", "since", "reason", "text", "unread", "called_at"})
+        self.assertEqual(set(v), {"plan", "listening", "since", "reason", "text", "unread", "called_at", "stopped"})
         self.assertEqual((v["plan"], v["listening"], v["reason"], v["unread"]), ("fin", False, "no_listener", 1))
         self.assertEqual(self.factory("listening", "--plan", "nope")[0], 2)
         for cmd in (["listening"], ["status"], ["orient"], ["wake", "--dry-run"]):
@@ -489,15 +489,8 @@ class GuideTests(Kit):
         self.assertEqual(set(re.findall(r"^\| `(\w+)` \|", table, re.M)), set(listening.REASONS))
 
     def test_the_settings_block_in_the_guide_installs_it_so_that_it_lives(self):
-        guide = (HOOKS.parents[1] / "docs" / "factory.md").read_text()
-        block = json.loads(re.search(r"## Installing the hooks\n.*?```json\n(.*?)```", guide, re.S).group(1))["hooks"]
-        found = {}
-        for event, groups in block.items():
-            for h in (h for g in groups for h in g["hooks"]):
-                script = re.search(r"/tools/hooks/(\w+\.py)", h["command"]).group(1)
-                self.assertTrue((HOOKS / script).is_file(), script)
-                if script == "factory_listener.py":
-                    found[event] = h
+        found = {event: h for event, groups in installed.block()["hooks"].items() for g in groups for h in g["hooks"]
+                 if "factory_listener.py" in h["command"]}
         self.assertEqual(set(found), {"SessionStart", "UserPromptSubmit", "Stop"})
         for h in found.values():
             self.assertTrue(h["asyncRewake"])
