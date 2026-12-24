@@ -171,6 +171,22 @@ def mark_control(cfg: Config, session_id: str | None, prompt: str) -> Identity |
     return ident
 
 
+def of_event(cfg: Config, event: dict) -> tuple[Identity | None, bool]:
+    """(the session a hook's event comes from, whether it takes its plan over: `/control [plan]` was typed).
+
+    `/clear` ends the control role, however the session came by it: the new conversation does not hold the skill.
+    The identity cache keeps that for the new session id, until `/control` is typed there."""
+    sid = event.get("session_id")
+    if event.get("hook_event_name") == "UserPromptSubmit":
+        if ident := mark_control(cfg, sid, event.get("prompt") or ""):
+            return ident, True
+    ident = identify(cfg, sid)
+    if ident and ident.role == "control" and event.get("source") == "clear" and sid:
+        _cache_identity(cfg.ids_dir / sid, None)
+        return None, False
+    return ident, False
+
+
 # ---------------------------------------------------------------- processes
 
 
@@ -223,9 +239,21 @@ def pid_alive(pid: int | None, started: str | None) -> bool | None:
     if not pid:
         return None
     st = _stat(pid)
-    if st is None:
+    if st is None or st[1] in "ZX":  # a zombie keeps its entry until its parent looks
         return False
     return started is None or st[20] == started
+
+
+def start_time(pid: int) -> str | None:
+    """When the process started, in the form `pid_alive` compares."""
+    st = _stat(pid)
+    return st[20] if st else None
+
+
+def pid_stopped(pid: int) -> bool:
+    """Stopped by Ctrl-Z or a signal: there, and doing nothing."""
+    st = _stat(pid)
+    return st is not None and st[1] in "Tt"
 
 
 def _children_map() -> dict[int, list[int]]:
@@ -323,6 +351,25 @@ def unread_wake(cfg: Config, plan: str) -> tuple[float, float | None] | None:
     return woke, read
 
 
+def nudged(cfg: Config, plan: str, session_id: str | None) -> dict:
+    """What this control session was already told, once each: `wake`, the woke stamp the watch guard blocked for; while
+    a gap in watching lasts, `gap` (the guard blocked for it) and `rung` (the listener rang for it)."""
+    rec = read_json(cfg.nudges_dir / f"{plan}.json") or {}
+    return rec if rec.get("session_id") == session_id else {"session_id": session_id}
+
+
+def nudge(cfg: Config, plan: str, session_id: str | None, **told) -> None:
+    write_json(cfg.nudges_dir / f"{plan}.json", {**nudged(cfg, plan, session_id), **told})
+
+
+def close_gap(cfg: Config, plan: str) -> None:
+    """The plan is watched, or needs no watcher: the next gap is a new one."""
+    path = cfg.nudges_dir / f"{plan}.json"
+    rec = read_json(path) or {}
+    if "gap" in rec or "rung" in rec:
+        write_json(path, {k: v for k, v in rec.items() if k not in ("gap", "rung")})
+
+
 # ---------------------------------------------------------------- heartbeat
 
 EVENT_STATE = {
@@ -355,24 +402,54 @@ def _is_idle_prompt(event: dict) -> bool:
     return "waiting for your input" in str(event.get("message") or "").lower()
 
 
-def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = None) -> dict:
-    """Fold one hook event into the session's beat file and return it."""
+def control_beat(cfg: Config, plan: str) -> dict | None:
+    """The heartbeat of the plan's control. It is also the record of which session that is: the one that typed
+    `/control P` last, until it ends or its process dies; then the next one with the role that does something."""
+    return read_json(cfg.beats_dir / f"{CONTROL_PREFIX}{plan}.json")
+
+
+def held_by_another(beat: dict | None, session_id: str | None, pid: int | None, started: str | None) -> bool:
+    """Whether a session in another live process holds the plan of this control heartbeat."""
+    return bool(beat and beat.get("session_id") not in (None, session_id) and beat.get("state") != "ended"
+                and (beat.get("pid"), beat.get("pid_started")) != (pid, started)
+                and pid_alive(beat.get("pid"), beat.get("pid_started")))
+
+
+def _leave_other_plans(cfg: Config, ident: Identity, pid: int | None, started: str | None, now: float) -> None:
+    """A process that took a plan over no longer controls the plan it had before."""
+    for p in cfg.beats_dir.glob(f"{CONTROL_PREFIX}*.json") if pid else []:
+        beat = read_json(p) or {}
+        if p.stem != ident.name and (beat.get("pid"), beat.get("pid_started")) == (pid, started) \
+                and beat.get("state") != "ended":
+            write_json(p, {**beat, "state": "ended", "end_reason": f"its session is {ident.name} now", "at": now})
+
+
+def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = None, takes_over: bool = False) -> dict:
+    """Fold one hook event into the session's beat file and return it. A control's beat takes events of the session
+    that holds the plan only (`control_beat`); `takes_over`: this event makes the session that one."""
     now = time.time() if now is None else now
     path = cfg.beats_dir / f"{ident.name}.json"
     beat = read_json(path) or {}
     name = event.get("hook_event_name", "")
+    pid, started = claude_pid()
+    new_session = beat.get("session_id") != event.get("session_id")
+    if ident.role == "control" and takes_over:
+        _leave_other_plans(cfg, ident, pid, started, now)
+    elif ident.role == "control" and new_session and (
+            held_by_another(beat, event.get("session_id"), pid, started)
+            # the end of the conversation before `/clear`, told after the new one took over
+            or name == "SessionEnd" and beat.get("state", "ended") != "ended"):
+        return beat
     # Events not listed (SubagentStop: internal agents also stop after the turn ends) keep the state.
     state = EVENT_STATE.get(name, beat.get("state", "working"))
     if name == "Notification" and _is_idle_prompt(event):
         state = "idle"  # "waiting for your input" after a minute idle is not a question
 
-    new_session = beat.get("session_id") != event.get("session_id")
-    if new_session and ident.role == "control" and beat.get("session_id") and pid_alive(beat.get("pid"), beat.get("pid_started")):
+    if ident.role == "control" and held_by_another(beat, event.get("session_id"), pid, started):
         # a new control of the plan takes over (D1); orient names the older one so the owner can close it
         beat["previous"] = {k: beat.get(k) for k in ("session_id", "pid", "pid_started", "cwd", "at")}
     # The process is the one this event came from, read at every event: a session resumed in a new process keeps
     # its session id, and an old pid would show it dead.
-    pid, started = claude_pid()
     if pid or new_session:
         beat.update(pid=pid, pid_started=started)
 
@@ -554,6 +631,15 @@ class Session:
     background: tuple[str, float] | None = None  # its oldest Bash call still running after its turn: (command, started)
 
 
+_TRUST = re.compile(r"trust (this|the files in this) (folder|repository|directory|project|workspace)", re.I)
+TRUST_ASKED = "Claude Code asks whether to trust this folder; the owner must answer it in its terminal"
+
+
+def asks_trust(screen: str) -> bool:
+    """The screen stands at Claude Code's question whether to trust the folder. Nobody but the owner answers it."""
+    return bool(_TRUST.search(screen)) and "No, exit" in screen
+
+
 _BUSY = re.compile(r"\b(agents?|tests?|gate|make|checks?|suite|runs?|build)\b", re.I)
 
 
@@ -568,6 +654,10 @@ def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: fl
     for pat in cfg.screen_patterns:
         if pat and pat in screen:
             return "blocked", f"screen shows {pat!r}"
+    # asked before the first hook runs: what a heartbeat says is then of an earlier session of the name
+    if in_tmux and asks_trust(screen) and (beat is None or beat.get("state") == "ended" or not
+                                           pid_alive(beat.get("pid"), beat.get("pid_started"))):
+        return "needs input", TRUST_ASKED
     if beat is None:
         return ("no heartbeat", "running in tmux; hooks not reporting") if in_tmux else ("not running", "")
     state = beat.get("state")

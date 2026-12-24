@@ -4,7 +4,8 @@
 It prints what `orient --plan P --mark-seen` shows (the plan's inbox answers, now marked picked up, and its open
 asks), then each session of P whose liveness or report changed since the last wake, with its whole latest report
 and its status file's phase, waiting on and ask, then the exact command for the next watcher. It writes the plan's
-wake stamp (`<state_dir>/wakes/<P>.json`), which the watch guard compares with the watcher's woke stamp. Read only
+wake stamp (`<state_dir>/wakes/<P>.json`), which the watch guard compares with the woke stamp of the watcher and the
+listener. Read only
 otherwise; `--dry-run` writes no stamp and marks nothing seen.
 """
 
@@ -104,10 +105,13 @@ def lines(cfg: Config, plan: plans.Plan, dry_run: bool, now: float | None = None
     if unchanged:
         out += ["", "unchanged since the last wake: " + ", ".join(unchanged)]
 
-    out += ["", "next watcher, while a session of the plan runs: start it as a background task "
-                "(the Bash tool's run_in_background, never with &):",
-            f"  {orient.kit_command(f'watch --plan {short} --timeout 60')}",
-            f"  then at once: {orient.kit_command(f'status --plan {short}')}"]
+    if state.live_watchers(cfg, short):
+        out += ["", "next watcher: one runs already"]
+    elif any(r.plan == short for r in running):
+        out += ["", "next watcher: start it as a background task (the Bash tool's run_in_background, never with &):",
+                *orient.watch_commands(short)]
+    else:
+        out += ["", f"next watcher: none is needed, no worker of {short} runs"]
     if dry_run:
         out.append("dry run: no wake stamp written, no answer marked seen")
     else:

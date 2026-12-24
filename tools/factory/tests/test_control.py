@@ -73,7 +73,7 @@ class IdentityTests(Kit):
             "session_id": "old", "pid": os.getpid(), "pid_started": state._stat(os.getpid())[20], "role": "control"})
         with mock.patch.object(state, "claude_pid", return_value=(None, None)):
             beat = state.record_beat(self.cfg, state.Identity("control-fin", "control"),
-                                     {"hook_event_name": "UserPromptSubmit", "session_id": "new"})
+                                     {"hook_event_name": "UserPromptSubmit", "session_id": "new"}, takes_over=True)
         self.assertEqual((beat["previous"]["session_id"], beat["previous"]["pid"]), ("old", os.getpid()))
 
 
@@ -116,6 +116,7 @@ class WatchGuardTests(Kit):
         state.mark_control(self.cfg, "sid-ctl", "/control fin")
 
     def stop(self, sid="sid-ctl", active=False, **env) -> tuple[str, dict]:
+        """`active`: what Claude Code sends as stop_hook_active, in every turn a hook woke; it decides nothing."""
         e = {**os.environ, **self.child_env(), **env}
         r = subprocess.run([sys.executable, str(HOOKS / "factory_watch_guard.py")],
                            input=json.dumps({"hook_event_name": "Stop", "session_id": sid, "stop_hook_active": active}),
@@ -132,7 +133,7 @@ class WatchGuardTests(Kit):
         block = json.loads(out)
         self.assertEqual(block["decision"], "block")
         self.assertIn("no watcher for plan fin while tst-a runs", block["reason"])
-        self.assertIn("python3 -m factory watch --plan fin --timeout 60", block["reason"])
+        self.assertIn("python3 -m factory watch --plan fin ;", block["reason"])
         self.assertIn("run_in_background, never with &", block["reason"])
         self.assertIn("python3 -m factory status --plan fin", block["reason"])
         self.assertEqual(errors, {})
@@ -148,13 +149,42 @@ class WatchGuardTests(Kit):
         self.watcher("other")
         self.assertIn('"block"', self.stop()[0])
 
-    def test_when_already_active_it_allows_and_records_the_gap(self):
-        out, errors = self.stop(active=True)
-        self.assertEqual(out, "")
+    def test_a_gap_blocks_once_then_is_on_record(self):
+        self.assertIn('"block"', self.stop(active=True)[0], "a woken turn is held to it like any other")
+        out, errors = self.stop()
+        self.assertEqual(out, "", "a session that cannot start one is not looped")
         (entry,) = errors.values()
         self.assertEqual(entry["source"], "factory_watch_guard")
         self.assertIn("control of plan fin ended a turn with no watcher while tst-a ran", entry["message"])
         self.assertTrue(any("factory_watch_guard failed" in p for p in state.check(self.cfg)))
+
+    def test_the_next_gap_blocks_again(self):
+        self.stop()
+        self.watcher("fin")
+        self.assertEqual(self.stop()[0], "")
+        (self.cfg.watchers_dir / "w-fin.json").unlink()
+        self.assertIn('"block"', self.stop()[0], "the guard saw a watcher in between")
+        self.assertEqual(self.stop()[0], "")
+        self.factory("watch", "--plan", "fin", "--timeout", "0", "--interval", "0")
+        self.assertIn('"block"', self.stop()[0], "a watcher ran and ended between two turns")
+        self.assertEqual(self.stop()[0], "")
+        with mock.patch.object(cli, "_watch", side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):
+                self.factory("watch", "--plan", "fin")
+        self.assertEqual(self.stop()[0], "", "one that crashed closes no gap, or control would start it for ever")
+        state.mark_control(self.cfg, "sid-new", "/control fin")
+        self.assertIn('"block"', self.stop(sid="sid-new")[0], "another session was told nothing yet")
+
+    def test_a_control_whose_plan_another_holds_is_not_held_to_its_wakes(self):
+        other = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(other.wait)
+        self.addCleanup(other.kill)
+        state.write_json(self.cfg.beats_dir / "control-fin.json", {
+            "role": "control", "session_id": "sid-newer", "state": "idle", "at": time.time(),
+            "pid": other.pid, "pid_started": state.start_time(other.pid)})
+        self.woke(2000.0)
+        self.assertEqual(self.stop(), ("", {}))
+        self.assertIn('"block"', self.stop(sid="sid-newer", FACTORY_ROLE="control", FACTORY_PLAN="fin")[0])
 
     def test_control_from_the_environment_is_guarded_too(self):
         out, _ = self.stop(sid="other-sid", FACTORY_ROLE="control", FACTORY_PLAN="fin")
@@ -191,15 +221,19 @@ class WatchGuardTests(Kit):
         self.woken(1000.0)
         self.woke(2000.0)
         reason = self.blocked()
-        self.assertIn("plan fin's watcher woke at ", reason)
-        self.assertIn(", before it: what it woke on is unread", reason)
+        self.assertIn("control of plan fin was woken at ", reason)
+        self.assertIn(", before it: what it was woken for is unread", reason)
         self.assertIn("python3 -m factory wake --plan fin and act on what it prints", reason)
         self.assertNotIn("watch --plan", reason, "a watcher runs: only the wake is named")
         self.assertEqual(state.read_json(self.errors), None)
-        out, errors = self.stop(active=True)
-        self.assertEqual(out, "", "once: an active hook allows")
-        self.assertEqual([e["message"][:79] for e in errors.values()],
-                         ["control of plan fin ended a turn without factory wake after its watcher woke at"])
+        out, errors = self.stop()
+        self.assertEqual(out, "", "once")
+        self.assertEqual([e["message"][:78] for e in errors.values()],
+                         ["control of plan fin ended a turn without factory wake after it was woken at " + time.strftime(
+                             "%H", time.localtime(2000.0))])
+        self.woke(3000.0)
+        self.assertIn('"block"', self.stop(active=True)[0], "the next wake, in a turn that a hook woke")
+        self.assertEqual(self.stop(active=True)[0], "")
 
     def test_a_wake_unread_blocks_with_no_wake_ever_and_no_worker_running(self):
         st = json.loads((self.root / "tmux.json").read_text())
@@ -207,7 +241,7 @@ class WatchGuardTests(Kit):
         (self.root / "tmux.json").write_text(json.dumps(st))
         self.woke(2000.0)
         reason = self.blocked()
-        self.assertIn("woke at ", reason)
+        self.assertIn("was woken at ", reason)
         self.assertIn("and no wake has run since", reason)
 
     def test_a_wake_after_the_woke_stamp_allows(self):
@@ -219,8 +253,8 @@ class WatchGuardTests(Kit):
     def test_both_apply_one_block_names_both_commands_in_order(self):
         self.woke(2000.0)
         reason = self.blocked()
-        self.assertIn("what it woke on is unread; and no watcher for plan fin while tst-a runs", reason)
-        wake, watch = reason.index("factory wake --plan fin"), reason.index("factory watch --plan fin --timeout 60")
+        self.assertIn("what it was woken for is unread; and no watcher for plan fin while tst-a runs", reason)
+        wake, watch = reason.index("factory wake --plan fin"), reason.index("factory watch --plan fin ;")
         self.assertLess(wake, watch, "the wake first, then the watcher it names")
         self.assertIn("run_in_background, never with &", reason)
         out, errors = self.stop(active=True)

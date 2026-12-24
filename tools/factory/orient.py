@@ -12,7 +12,7 @@ from dataclasses import asdict
 from datetime import datetime
 from pathlib import Path
 
-from . import plans, questions, records, report, state
+from . import listening, plans, questions, records, report, state
 from .config import Config
 
 KIT = Path(__file__).resolve().parent.parent
@@ -20,6 +20,10 @@ KIT = Path(__file__).resolve().parent.parent
 
 def kit_command(args: str) -> str:
     return f"cd {KIT} && python3 -m factory {args}"
+
+
+def watch_commands(short: str) -> list[str]:
+    return [f"  {kit_command(f'watch --plan {short}')}", f"  then at once: {kit_command(f'status --plan {short}')}"]
 
 
 def _ago(seconds: float) -> str:
@@ -102,7 +106,8 @@ def session_view(cfg: Config, s: state.Session, running: list[records.Running]) 
 
 def plan_view(cfg: Config, plan: plans.Plan, sess: list[state.Session], running: list[records.Running],
               asks: list[dict], rulings: list[dict], now: float) -> dict:
-    """One controlled plan as the page shows it: its Status and Items, control and its watchers, its sessions
+    """One controlled plan as the page shows it: its Status and Items, control, whether it listens for answers, its
+    watchers and the running workers nobody watches, its sessions
     (as orient lists them, each with its last report), its finished sessions of the last two days, its open
     asks, the vault's open questions for its repos and its last 20 DECISIONS lines. `sess` is every session, `asks` and `rulings` every plan's."""
     short = plan.short_name
@@ -111,6 +116,7 @@ def plan_view(cfg: Config, plan: plans.Plan, sess: list[state.Session], running:
     control = next((s for s in sess if s.name == f"{state.CONTROL_PREFIX}{short}"), None)
     finished = [s for s in sess if s.plan == short and s.name not in names and s is not control
                 and (s.beat or {}).get("role") != "control" and state.is_current(s, now)]
+    watchers = state.live_watchers(cfg, short)
     counts: dict[str, int] = {}
     for i in plan.items:
         counts[i.status or "-"] = counts.get(i.status or "-", 0) + 1
@@ -126,7 +132,9 @@ def plan_view(cfg: Config, plan: plans.Plan, sess: list[state.Session], running:
         "ready": [i.id for i in plan.items if i.ready],
         "control": None if control is None else {
             "liveness": control.liveness, "detail": control.detail, "at": (control.beat or {}).get("at")},
-        "watchers": [{k: w.get(k) for k in ("pid", "plan", "since")} for w in state.live_watchers(cfg, short)],
+        "listening": listening.view(cfg, short, now),
+        "watchers": [{k: w.get(k) for k in ("pid", "plan", "since")} for w in watchers],
+        "unwatched": [] if watchers else [r.name for r in running if r.plan == short],
         "sessions": [session_view(cfg, s, running) for s in mine],
         "finished": [{"name": s.name, "phase": s.status.get("phase", ""), "status_mtime": s.status_mtime}
                      for s in finished],
@@ -195,18 +203,21 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
         out.append("items: none (no ## Items table)")
     out.append("")
 
+    running = records.running_workers(cfg)
     watchers = state.live_watchers(cfg, short)
     if watchers:
         for w in watchers:
             since = datetime.fromtimestamp(w.get("since", now)).strftime("%H:%M")
             out.append(f"watcher: pid {w['pid']}, {'plan ' + w['plan'] if w.get('plan') else 'every plan'}, since {since}")
-    else:
+    elif any(r.plan == short for r in running):
         out += ["watcher: NONE. Start one as a background task (run_in_background, never with &):",
-                f"  {kit_command(f'watch --plan {short} --timeout 60')}",
-                f"  then at once: {kit_command(f'status --plan {short}')}"]
+                *watch_commands(short)]
+    else:
+        out.append(f"watcher: none, and none is needed: no worker of {short} runs")
+    out.append(f"listener: {listening.in_words(listening.view(cfg, short, now))}")
     beat = state.read_json(cfg.beats_dir / f"{state.CONTROL_PREFIX}{short}.json") or {}
     prev = beat.get("previous") or {}
-    if prev and state.pid_alive(prev.get("pid"), prev.get("pid_started")):
+    if prev and prev.get("pid") != beat.get("pid") and state.pid_alive(prev.get("pid"), prev.get("pid_started")):
         out.append(f"older control of {short} still running: pid {prev['pid']} (session {prev.get('session_id')}, "
                    f"in {prev.get('cwd')}); the owner may close it")
     out.append("")
@@ -236,7 +247,6 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
         out += [f"  {_days(q['age_days']):>6}  {q['title'][:110]}  ({q['slug']})" for q in in_vault]
         out.append("")
 
-    running = records.running_workers(cfg)
     mine = sessions_of(cfg, short, state.sessions(cfg, now, screens=False), running, now)
     out.append(f"sessions of {short}: {len(mine)}" + ("" if mine else " (none running or open)"))
     for v in (session_view(cfg, s, running) for s in mine):

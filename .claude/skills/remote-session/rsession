@@ -10,6 +10,7 @@ usage: rsession <command> [args]
 
   spawn <name> <dir> [prompt...]  start claude in <dir>, register /remote-control <name>,
                                   print the claude.ai URL, then send [prompt] if given
+                                  (exit 2: claude asks whether to trust <dir>; the owner answers that)
   peek  <name> [lines]            show the session's screen (lines = scrollback depth)
   send  <name> <text...>          type text into the session and press Enter
   state <name>                    print busy | background | dialog | idle | exited | gone
@@ -38,8 +39,8 @@ state() {
     tmux has-session -t "=$session" 2>/dev/null || { echo gone; return; }
     [ "$(tmux display -p -t "$session" '#{pane_dead}')" = 1 ] && { echo exited; return; }
     bottom="$(pane "$1" | grep -v '^[[:space:]]*$' | tail -15)"
-    if grep -qE 'Enter to select|Esc to cancel|Do you want to' <<<"$bottom"; then
-        echo dialog    # AskUserQuestion or a permission prompt
+    if grep -qE 'Enter to select|[Ee]nter to confirm|Esc to cancel|Do you want to' <<<"$bottom"; then
+        echo dialog    # AskUserQuestion, a permission prompt, or whether to trust the folder
     elif grep -qE '…[[:space:]]*\([0-9]+[ms]' <<<"$bottom"; then
         echo busy      # spinner or running tool: "Zesting… (3m 12s ·", "cmd… (13s ·"
     elif grep -qE '· [0-9]+ (shells?|agents?|tasks?|monitors?)\b' <<<"$bottom"; then
@@ -78,16 +79,23 @@ spawn)
     fi
     tmux set-window-option -t "$session" remain-on-exit on
 
-    # Wait for the TUI to be ready; answer the first-run folder-trust prompt
-    # (spawning here deliberately implies trusting the target directory)
+    # Wait for the TUI to be ready. A folder never opened before makes claude ask whether to trust it:
+    # that is the owner's to decide, so it is left unanswered.
     ready=0
     for _ in $(seq 1 30); do
         sleep 1
-        if pane "$name" | grep -q "trust this folder"; then
-            tmux send-keys -t "$session" Enter
-            continue
+        screen="$(pane "$name")"
+        if grep -qiE 'trust (this|the files in this) (folder|repository|directory|project|workspace)' <<<"$screen" &&
+            grep -q 'No, exit' <<<"$screen"; then
+            {
+                echo "THE OWNER MUST ANSWER: claude asks whether to trust $dir."
+                echo "$session stands at that question and does nothing until then. Not done: remote control${1:+, the prompt}."
+                echo "  answer it in a terminal: tmux attach -t $session"
+                echo "  after a Yes: rsession kill $name, and spawn it again (it does not ask twice)"
+            } >&2
+            exit 2
         fi
-        pane "$name" | grep -q "bypass permissions" && { ready=1; break; }
+        grep -q "bypass permissions" <<<"$screen" && { ready=1; break; }
     done
     if [ "$ready" -ne 1 ]; then
         echo "error: claude TUI not ready after 30s; inspect with: rsession peek $name" >&2

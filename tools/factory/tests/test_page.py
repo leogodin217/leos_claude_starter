@@ -225,7 +225,8 @@ class PageTests(VaultKit):
             self.assertIn(f'id="plan-{p}-box"', html("controlled"), f"plan {p} gets a section")
         self.assertIn("A plan", html("plan-fin-head"))
         self.assertIn("watching (pid", html("plan-fin-head"))
-        self.assertIn("no watcher: an answer waits until control wakes", html("plan-oth-head"))
+        self.assertIn("no watcher while tst-f runs", html("plan-oth-head"))
+        self.assertIn('warn">not listening: no control session of oth was ever seen', html("plan-oth-head"))
         self.assertIn("33% (1/3 items done)", html("plan-oth-head"))
         self.assertEqual(html("plan-oth-status"), "Waiting on <b>forge</b>.")
         self.assertIn('<span class="lab">doing</span> <b>A1</b> Sprint one (tst-a; branch <code>sprint1</code>)',

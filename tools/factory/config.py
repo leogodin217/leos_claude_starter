@@ -268,6 +268,16 @@ class Config:
         return self.state_dir / "long-background.json"
 
     @property
+    def listeners_dir(self) -> Path:
+        """One lock, live record and list of announced answers per Claude process and plan (listening.py)."""
+        return self.state_dir / "listeners"
+
+    @property
+    def nudges_dir(self) -> Path:
+        """What each plan's control was already told once: an unread wake, a gap in watching (state.nudged)."""
+        return self.state_dir / "nudges"
+
+    @property
     def wakes_dir(self) -> Path:
         """`<plan>.json`: the plan's last `factory wake`: when, and what each session showed then."""
         return self.state_dir / "wakes"

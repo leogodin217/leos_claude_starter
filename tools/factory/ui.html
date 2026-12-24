@@ -353,18 +353,25 @@ function planSkeleton(p) {
     </div></section>`;
 }
 
+const deaf = p => !p.listening.listening && p.listening.reason !== "busy";
+
 function planHead(p) {
   const done = p.items.filter(i => DONE.has(i.status.toLowerCase())).length;
   const progress = p.fraction === null ? `<span class="pct">not tracked</span>`
     : `<span class="pbar">${bar(p.fraction, p.fraction >= 1)}</span><span class="pct">${pct(p.fraction)}%${p.items.length ? ` (${done}/${p.items.length} items done)` : ""}</span>`;
   const c = p.control;
   const ctl = c ? `control ${esc(c.liveness)}${c.at ? ` (${ago(c.at)})` : ""}` : "no control session seen";
+  const l = p.listening;
+  const unread = l.unread ? `; ${l.unread} answer${l.unread > 1 ? "s" : ""} not read yet${l.called_at ? `, called ${ago(l.called_at)}` : ""}` : "";
+  const listen = (l.listening ? `listening for answers (since ${ago(l.since)})`
+    : l.reason === "busy" ? l.text : `not listening: ${l.text}`) + unread;
   const watch = p.watchers.length ? `watching (pid ${p.watchers.map(w => w.pid).join(", ")})`
-                                  : "no watcher: an answer waits until control wakes";
+    : p.unwatched.length ? `no watcher while ${p.unwatched.join(", ")} run${p.unwatched.length > 1 ? "" : "s"}` : "no worker to watch";
   return `<span class="short" id="${pid(p, "name")}">${esc(p.short_name)}</span>
     <span class="ptitle" title="${esc(p.title)}">${esc(p.title)}</span>${progress}
     <span class="ctl${c && ["dead", "ended", "not running"].includes(c.liveness) ? " warn" : ""}">${ctl}</span>
-    <span class="ctl${p.watchers.length ? "" : " warn"}">${watch}</span>`;
+    <span class="ctl${deaf(p) ? " warn" : ""}">${esc(listen)}</span>
+    <span class="ctl${p.unwatched.length ? " warn" : ""}">${esc(watch)}</span>`;
 }
 
 function planItems(p) {
@@ -389,7 +396,7 @@ function renderControlled(list) {
   if (keys !== planKeys) { box.innerHTML = list.map(planSkeleton).join(""); planKeys = keys; }
   for (const p of list) {
     const open = p.asks.filter(a => !a.answered).length;
-    const attention = open || p.sessions.some(v => ATTN.has(v.liveness)) || !p.watchers.length;
+    const attention = open || p.sessions.some(v => ATTN.has(v.liveness)) || p.unwatched.length || deaf(p);
     $(pid(p, "box")).className = "planbox" + (attention ? " attn" : "");
     $(pid(p, "head")).innerHTML = planHead(p);
     $(pid(p, "status")).innerHTML = p.status_text ? md(p.status_text) : `<span class="empty">The plan note has no ## Status section.</span>`;

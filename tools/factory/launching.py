@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import plans, procedures, records, report, state
 from .config import Config, Repo
-from .steps import Failed, Procedure, Step, sh
+from .steps import DONE, WAITING, Failed, Procedure, Step, sh
 
 CLAUDE_JSON = Path(os.environ.get("FACTORY_CLAUDE_JSON", "~/.claude.json")).expanduser()
 
@@ -103,8 +103,40 @@ def launch_checks(p: Procedure, cfg: Config, repo: Repo | None, name: str, brief
     return exe
 
 
+LOOK_S = 20
+
+
+def trust_step(cfg: Config, name: str, data: dict) -> Step:
+    """Look whether the new session stands at Claude Code's trust question. Trusting a folder is the owner's to decide:
+    it is left unanswered, and data["trust"] says that the owner is waited for."""
+    session = f"{cfg.tmux_prefix}{name}"
+    started = time.time()
+
+    def look():
+        for _ in range(LOOK_S):
+            if state.asks_trust(state._screen_tail(cfg.tmux_prefix, name)):
+                data["trust"] = session
+                return "it asks whether to trust its folder; left unanswered"
+            if ((state.read_json(cfg.beats_dir / f"{name}.json") or {}).get("at") or 0) >= started:
+                return "no: its hooks report"
+            time.sleep(1)
+        return f"not seen in {LOOK_S} s, and no heartbeat yet: look at its screen"
+    return Step(f"trust-{name}", "look whether it asks to trust its folder", f"(in the kit) read {session}'s screen", look)
+
+
+def started_or_waits(code: int, data: dict) -> int:
+    """`code`, or WAITING after saying that the owner has to answer the trust question."""
+    if code != DONE or not data.get("trust"):
+        return code
+    session = data["trust"]
+    print(f"THE OWNER MUST ANSWER: {session} stands at Claude Code's question whether to trust its folder, and does "
+          f"nothing until then. In a terminal: tmux attach -t {session} (choose Yes to go on, then Ctrl-b d to leave). "
+          "Nobody else answers it, and nothing needs to be launched again.")
+    return WAITING
+
+
 def launch_steps(cfg: Config, plan: plans.Plan, repo: Repo, name: str, worktree: Path, branch: str, brief: Path,
-                 continuation: Path | None, exe: str | None) -> list[Step]:
+                 continuation: Path | None, exe: str | None, data: dict) -> list[Step]:
     session = f"{cfg.tmux_prefix}{name}"
     ident = identity_line(plan, name)
     claude = [exe or cfg.launch.command[0], *cfg.launch.command[1:]] if cfg.launch else ["<claude>"]
@@ -145,6 +177,7 @@ def launch_steps(cfg: Config, plan: plans.Plan, repo: Repo, name: str, worktree:
              keep_pane),
         Step(f"record-{name}", f"write the session record (plan {plan.short_name})",
              f"(in the kit) write {records.record_path(cfg, name)}", write_record),
+        trust_step(cfg, name, data),
     ]
 
 
@@ -173,7 +206,7 @@ def launch(cfg: Config, plan_name: str | None, name: str, worktree: str, brief: 
     exe = launch_checks(p, cfg, repo, name, b)
     if p.refused:
         return p.refuse()
-    return p.run(launch_steps(cfg, plan, repo, name, wt, branch, b, None, exe))
+    return started_or_waits(p.run(launch_steps(cfg, plan, repo, name, wt, branch, b, None, exe, p.data)), p.data)
 
 
 # ---------------------------------------------------------------- relaunch
@@ -401,14 +434,14 @@ def relaunch(cfg: Config, name: str, sha: str, new_name: str | None, notes: list
         return f"wrote {cont}"
 
     line = f"{name} HANDOFF READY at {key[:9]} (pushed as a backup); {nxt} launched in {wt} from {brief} + {cont}"
-    return p.run([
+    return started_or_waits(p.run([
         push_step(wt, rec.branch, key, f"push {rec.branch} to origin as a backup"),
         stop_step(session),
         close_step(cfg, res),
         Step("continuation", f"write {nxt}'s continuation", f"(in the kit) write {cont}", write_continuation),
-        *launch_steps(cfg, plan, repo, nxt, wt, rec.branch, brief, cont, exe),
+        *launch_steps(cfg, plan, repo, nxt, wt, rec.branch, brief, cont, exe, p.data),
         Step("decision", "append the DECISIONS line", f"(in the kit) append to {plan.control / 'DECISIONS.md'}: "
              f"\"{line}\"", lambda: procedures.append_decision(plan, line),
              lambda: "already in DECISIONS.md" if procedures.decision_recorded(plan, f"{name} HANDOFF READY at {key[:9]}")
              else None),
-    ])
+    ]), p.data)

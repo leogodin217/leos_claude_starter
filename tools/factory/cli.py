@@ -3,6 +3,7 @@
   status    problems, running sessions (attention first), open asks, plan progress
   check     validate the config and guard patterns; report hook failures (exit 1 if any)
   watch     block until something needs control, then print only that (for a background task)
+  listening whether each controlled plan's control hears of an answer at once, since when, or why not
   inbox     owner answers control has not picked up yet
   ask       register a question for the owner: JSON from a file or stdin, or flags; --replace an earlier one
   asks      the questions and where each stands (open, answered, picked up, ruled); show or withdraw one
@@ -42,7 +43,7 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import (briefs, config, copies, entries, goldens, landing, launching, orient, plans, procedures, pytest_runs,
+from . import (briefs, config, copies, entries, goldens, landing, launching, listening, orient, plans, procedures, pytest_runs,
                questions, records, report, signals, state, timing, waking, words)
 
 
@@ -209,6 +210,10 @@ def cmd_status(cfg, args) -> int:
             print(f"     {s['name']:<24} {(s['status'].get('phase') or '')[:70]}  ({_ago(s['status_mtime'], now)} ago)")
     elif finished or snap["hidden_sessions"]:
         print(f"   ({len(finished) + snap['hidden_sessions']} finished sessions; --all lists them)")
+    if snap["controlled"]:
+        print("\ncontrol")
+        for p in snap["controlled"]:
+            print(f" {_listening_line(p['listening'])}")
     open_asks = [a for a in snap["asks"] if not a["answered"]]
     print(f"\ndecisions needed: {len(open_asks)}")
     for a in open_asks:
@@ -260,12 +265,12 @@ def cmd_check(cfg, args) -> int:
 
 
 def cmd_watch(cfg, args) -> int:
-    """Return when a session newly needs attention, goes idle, or the owner answers; with --plan, only that
-    plan's sessions and answers (factory problems always). Control sessions are never watched: their own turn
-    ending would wake them."""
+    """Return when a session newly needs attention, goes idle, or the owner answers and no listener tells control;
+    with --plan, only that plan's sessions and answers (factory problems always). Without --timeout it waits for as
+    long as it takes. Control sessions are never watched: their own turn ending would wake them."""
     plan = plan_arg(cfg, args.plan)
     short = plan.short_name if plan else None
-    deadline = time.time() + args.timeout * 60
+    deadline = None if args.timeout is None else time.time() + args.timeout * 60
 
     def view():
         sess = state.sessions(cfg, screens=True)
@@ -275,7 +280,10 @@ def cmd_watch(cfg, args) -> int:
 
     reg = state.register_watcher(cfg, short)
     try:
-        return _watch(cfg, args, short, deadline, view)
+        code = _watch(cfg, args, short, deadline, view)
+        for name in [short] if short else [p.short_name for p in cfg.controlled_plans()]:
+            state.close_gap(cfg, name)  # it watched, and ended as it should: a watcher missing from here on is a new gap
+        return code
     finally:
         reg.unlink(missing_ok=True)
 
@@ -313,13 +321,15 @@ def _watch(cfg, args, short, deadline, view) -> int:
         new_problems = [pr for pr in state.check(cfg) if pr not in problems_before]
         changes += [f"problem: {pr}" for pr in new_problems]
         problems_before.update(new_problems)
-        new_answers = [a for a in state.inbox(cfg, plan=short) if a["id"] not in seen_answers]
+        new_answers = [a for a in state.inbox(cfg, plan=short)
+                       if a["id"] not in seen_answers and listening.left_to_watcher(cfg, a)]
         changes += [f"answer for {a['session']}: {a['answer']} (from {questions.origin(a)})" for a in new_answers]
         if changes:
             if long_keys:
                 now = time.time()
                 woken = {k: t for k, t in woken.items() if now - t < LONG_BACKGROUND_KEEP_S}
                 state.write_json(cfg.long_background_file, {**woken, **{k: now for k in long_keys}})
+            listening.note_rung(cfg, new_answers, *state.claude_pid(), time.time())
             print("\n".join(changes))
             woke = [short] if short else [p.short_name for p in cfg.controlled_plans()]
             for plan in woke:
@@ -328,10 +338,28 @@ def _watch(cfg, args, short, deadline, view) -> int:
                 print(f"next: factory wake --plan {plan}")
             return 0
         before = now_view
-        if time.time() >= deadline:
+        if deadline is not None and time.time() >= deadline:
             break
     print(f"no change in {args.timeout:g} min")
     return 0
+
+
+def cmd_listening(cfg, args) -> int:
+    """Whether control listens, per controlled plan. It reads no screen, so a page may ask it often."""
+    plan = plan_arg(cfg, args.plan)
+    views = [listening.view(cfg, p.short_name) for p in ([plan] if plan else cfg.controlled_plans())]
+    if args.json:
+        print(json.dumps(views, indent=1))
+        return 0
+    for v in views:
+        print(_listening_line(v))
+    if not views:
+        print("no plan is controlled")
+    return 0
+
+
+def _listening_line(v: dict) -> str:
+    return f"{' ' if v['listening'] or v['reason'] == 'busy' else '!'} {v['plan']:<12} {listening.in_words(v)}"
 
 
 def cmd_inbox(cfg, args) -> int:
@@ -820,10 +848,15 @@ def parser() -> argparse.ArgumentParser:
     p.set_defaults(fn=lambda c, a: print(json.dumps(snapshot(c, a.all), indent=1, default=str)) or 0)
 
     p = sub.add_parser("watch")
-    p.add_argument("--timeout", type=float, default=30, help="minutes (default 30)")
+    p.add_argument("--timeout", type=float, help="minutes (default: until something changes)")
     p.add_argument("--interval", type=float, default=20, help="seconds between checks")
     p.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
     p.set_defaults(fn=cmd_watch)
+
+    p = sub.add_parser("listening")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
+    p.set_defaults(fn=cmd_listening)
 
     p = sub.add_parser("inbox")
     p.add_argument("--mark-seen", action="store_true")

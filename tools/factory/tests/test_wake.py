@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from factory import cli, config, state
+from factory import cli, config, listening, state
 from factory.tests._kit import PLAN, Kit
 from factory.tests._support import Project
 
@@ -59,10 +59,20 @@ class WakeTests(Kit):
         self.assertIn("report, whole (2026-12-19T10:00:00Z,", out)
         self.assertIn("Started.\nControl session: PLAN READY abc1234\nthe plan's second line", out)
         lines = out.rstrip().splitlines()
-        self.assertIn("python3 -m factory watch --plan fin --timeout 60", lines[-3])
+        self.assertIn("python3 -m factory watch --plan fin", lines[-3])
         self.assertIn("then at once: cd ", lines[-2])
         self.assertIn("python3 -m factory status --plan fin", lines[-2])
         self.assertTrue(lines[-1].startswith("wake stamp written"))
+
+    def test_the_next_watcher_is_named_only_when_one_is_needed(self):
+        state.write_json(self.cfg.watchers_dir / "w.json",
+                         {"pid": os.getpid(), "pid_started": state.start_time(os.getpid()), "plan": "fin"})
+        self.assertIn("next watcher: one runs already", self.wake()[1])
+        (self.cfg.watchers_dir / "w.json").unlink()
+        self.add_tmux("claude-tst-a", self.wt, env={})
+        out = self.wake()[1]
+        self.assertIn("next watcher: none is needed, no worker of fin runs", out)
+        self.assertIn("watcher: none, and none is needed: no worker of fin runs", out, "orient's part")
 
     def test_a_changed_report_carrying_an_ask_is_printed_whole_with_the_status_ask(self):
         self.wake()
@@ -156,6 +166,29 @@ class WatcherWokeTests(Kit):
     def test_a_timeout_spent_before_the_first_look_still_looks_once(self):
         code, out = self.watch("--plan", "fin", change=self.answer, timeout="0")
         self.assertIn("answer for tst-a: yes", out)
+
+    def test_an_answer_the_listener_hears_wakes_control_once(self):
+        with mock.patch.object(listening, "left_to_watcher", return_value=False):
+            code, out = self.watch("--plan", "fin", change=self.answer)
+        self.assertEqual(out.strip(), "no change in 0.002 min")
+
+    def test_what_it_reports_is_noted_so_that_the_listener_does_not_ring_too(self):
+        with mock.patch.object(state, "claude_pid", return_value=(4242, "7")):
+            self.watch("--plan", "fin", change=self.answer)
+        (told,) = listening.rung(self.cfg, "fin", 4242, "7")
+        self.assertTrue(told.startswith("a-fin@"))
+
+    def test_without_a_time_limit_it_waits_until_something_changes(self):
+        looks = []
+
+        def later():
+            looks.append(1)
+            if len(looks) == 50:
+                self.answer()
+        with mock.patch.object(cli, "time", mock.Mock(wraps=time, sleep=lambda _: later())):
+            code, out = self.factory("watch", "--plan", "fin", "--interval", "0")
+        self.assertIn("answer for tst-a: yes", out)
+        self.assertEqual(len(looks), 50)
 
     def test_no_change_writes_no_stamp(self):
         code, out = self.watch("--plan", "fin")
