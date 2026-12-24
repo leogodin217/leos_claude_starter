@@ -17,7 +17,7 @@ Background and evidence: the vault research note *the control session as an acci
 | Heartbeat | What the hooks see, whether or not the model remembers to write; with the pid and start time of the Claude process the latest event came from, so a session resumed in a new process is not shown dead; and when its turn began | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
 | Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, paused, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests. *Long tool*: a command runs for longer than `tool_budget_minutes`; a live `factory watch` never counts as one. *Blocked*: its last turn failed and somebody has to help, or the screen shows one of `screen_patterns` (below). *Paused*: it hit a usage limit and goes on by itself (§ A turn that was cut short) | `state.liveness` |
 | Ask → decision | A question for the owner, its answer, and the ruling recorded for it (§ Questions for the owner) | `factory ask`, or a worker's `ask:` line; `<state_dir>/asks/`, `answers/`, `rulings/`; `questions.py` says what one holds |
-| Entry | One plain-word note when something lands, breaks or is promised, written by control straight after reading the report | `entries.py`, `factory entry`; `<state_dir>/entries/` |
+| Entry | One plain-word note when something lands, breaks or is promised, and one for each step of a plan's road ahead, written by control straight after reading the report | `entries.py`, `factory entry`; `<state_dir>/entries/` |
 | Statement | What work on data says beforehand will change, in a form a script can hold against the result: the `data` field of a promise entry | `statements.py`; `factory entry check` |
 | Old copy | A dataset as it was when a promise about it was made, kept until a brief told what changed | `copies.py`, `factory copy`; `<state_dir>/copies/` |
 | Brief | What the owner reads: one checked JSON file, written from the entries when the owner asks (not a session's brief, which control writes) | `briefs.py`, `factory brief`; `<state_dir>/briefs/` |
@@ -232,7 +232,9 @@ a page, or in the conversation. Design and decisions: `docs/sprints/center/k2-qu
 | `why_now`, `options`, `evidence`, `waiting_costs`, `discuss` | needed | may | `options`: two or more, each `id`, `label`, `result`; `evidence` and `sources` are lists |
 | `say` | may | needed | the recommended answer as a sentence; with options, the recommended one's label |
 | `recommended_by` | may | may | whose recommendation, when not control's; filled in with the session's name when another session asks |
-| `short`, `letter`, `road`, `invented`; on an option `fact`, `also`, `no_work`, `road` | may | may | what the pages can use (the brief's `format-requests.md`) |
+| `decides` | may | needed | how many things it settles that the owner could want to answer differently. More than one is refused in a small question, and `whole_list` must say where all are listed (`file:<path>`) |
+| `touches` | needed | may | what else changes with it ("Nothing else." after a look) |
+| `short`, `letter`, `road`, `invented`; on an option `fact`, `also`, `no_work`, `road` | may | may | what the pages can use (the brief's `format-requests.md`). A `road` names steps by their entries' ids, and one that is not there is refused |
 
 Its texts are in plain words, by the same check as a brief's (`words.py`, and `[brief] words`): a question with a PR
 number, a hash, an item code or a record word in its text is refused, and so is "tonight", "this morning" or "tomorrow": it is read on
@@ -348,15 +350,16 @@ again meanwhile; `unread`, `called_at` and `failed` show it.
 
 Design, fields and decisions: `docs/sprints/center/k3-entries.md`. A brief written from raw records means digging, and
 context not written down at the time is lost. So control writes an **entry straight after reading a report**, when it
-knows the most: what is now true, what went wrong (when it breaks), what was promised and later whether it held. A
+knows the most: what is now true, what went wrong (when it breaks), what was promised and later whether it held, and what is
+still ahead. A
 question for the owner is not an entry; it is an ask. A problem that needs the owner names it by its id, and is refused
 when the plan has no such question or it is settled. When that question is replaced later, the entry follows: `entry
 list` gives the question that took its place.
 
 | Command | Use |
 |---|---|
-| `entry add [FILE] [--plan P]` | Checks and stores one entry (JSON; stdin by default). Everything wrong is named at once, and nothing is stored |
-| `entry set ID [--file FILE] [--state S] [--source X]...` | Changes a problem or promise, or corrects an entry: a field in FILE replaces the old one (`null` removes it), `--source` adds. What was replaced is kept in `changes` |
+| `entry add [FILE] [--plan P] [--after ID]` | Checks and stores one entry (JSON; stdin by default). Everything wrong is named at once, and nothing is stored. `--after`: a step's place on the road (default: last) |
+| `entry set ID [--file FILE] [--state S] [--source X]... [--after ID]` | Changes a problem, promise or step, or corrects an entry: a field in FILE replaces the old one (`null` removes it), `--source` adds. What was replaced is kept in `changes`. `--after` moves a step, which is no change |
 | `entry check [FILE] [--plan P]` | Every fault `add` would name; stores nothing. For a session that writes a statement (below) |
 | `entry withdraw ID REASON` | Takes back an entry that should not be there; its file stays |
 | `entry list [--since T] [--open] [--kind K] [--plan P]` | What became true or changed from T on, and with `--open` also what is still open, whatever its age. Entries whose landing has not happened are listed apart |
@@ -388,7 +391,32 @@ landing:<session>`) waits for the merge too: until then the problem is still ope
 Nothing refuses a pull request merged by hand; its entry is written after the merge with `pr:<repo>#<n>`, and the
 brief's check finds one that was forgotten.
 
-**What a brief may say beside its parts.** `entry` on a problem, a promise or finished work names the entry it tells; one
+**The road** is written as entries of the kind `step`, one for each step from now to the plan's goal. Design: `docs/sprints/center/k9-steps-and-size.md`.
+
+```bash
+factory entry add - <<'END'
+{"kind": "step", "what": "The till gets its new drawer", "state": "now", "session": "till-d", "sources": ["report:till-c"]}
+END
+```
+
+| Field | |
+|---|---|
+| `what`, `sources` | needed |
+| `state` | `now` (somebody is at it), `next`, `later`, `yours` (the owner's own step), `done` (it leaves the road, and a brief tells it once as finished work) |
+| `session` | who works on it; the kit must know it. When the work goes on in a relaunched session, the kit follows by the branch; when nobody runs, a brief names nobody |
+| `ask` | the question it waits for |
+
+A step changes and waits for a landing as a problem does, but one that stays ahead is no entry for a landing. A plan's steps keep the order they were
+written in unless `--after` says otherwise. `entry list --json` gives each step ahead its `place` (from 1, in its plan). `orient` prints the road, so control sees
+at every start and wake what is no longer so. A problem's `road` is the step it blocks. What a running session does is not written down
+again: its status file says it.
+
+**What stays wrong after a repair** is a problem's `left`. It is told in the brief that tells the repair and does not keep the
+problem open: a problem on which somebody will still do something is not handled.
+
+**What a brief may say beside its parts.** `left` on a problem. `decides`, `whole_list` and `touches` on a decision. A `road` on a problem, a decision or an
+option names steps of the brief's own road, or the brief is refused. A step of the road has `id`, `what` and `state` (not `done`), and may have
+`session`, `decision` (the one it waits for), `plan` and `entry`; when the steps are of several plans, each plan's stand together and the text numbers them apart. `entry` on a problem, a promise or finished work names the entry it tells; one
 that tells several names a list (a promise only one). `missing` is a list of sentences: what the records do not hold.
 
 ## A brief when the owner asks, and what they have read
@@ -423,12 +451,12 @@ instruction (`tools/factory/writer.md`), checks its reply and stores it. If Clau
 fetches the main branch of every repo a brief tells.
 
 **What it is given:** the entries of the period and all open ones, the questions that are not settled, what landed, what the last brief had open that no
-entry or question holds, its road, and the sessions that run. The period starts where what the owner has read ends.
+entry or question holds, the road from the steps, and the sessions that run with what their status files say. The period starts where what the owner has read ends.
 
 **What it is held to**, beside `brief check`: every entry and question is told once, under its own id; a problem has its entry's state, a promise its state,
-proof and rows; a number that is in no record is refused; so are a decision, a problem or a step of the road that
-no record holds; what the last brief had open is told again as it was, or a record is named that settles it. What is wrong goes back to the same session, three times at most.
-The questions' own words are put in by the kit, not by the writer. A question or entry that is taken back meanwhile ends the run as failed.
+proof and rows; a number that is in no record is refused; so are a decision or a problem that
+no record holds; what stays wrong after a repair is told; every session at work is told once; what the last brief had open is told again as it was, or a record is named that settles it. What is wrong goes back to the same session, three times at most.
+The questions' own words and the road are put in by the kit, not by the writer. A question or entry that is taken back meanwhile ends the run as failed.
 
 `<state_dir>/writer/` keeps the last one: `records.json` (what it was given), `stream.jsonl` (what Claude Code said), `runner.log`.
 

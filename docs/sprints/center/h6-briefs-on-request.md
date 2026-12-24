@@ -66,8 +66,9 @@ checks it and stores it. So "decides nothing, answers nothing, changes nothing" 
 | `questions` | every full question that is not ruled, withdrawn or replaced, with its state and answer |
 | `entries` | what became true or changed in the period, and what is open whatever its age; a promise with its statement in words |
 | `landings` | each merge of the period, its title, and the entries that name it. The kit fetches the told repos first |
-| `last_brief` | of the newest stored one: its road, and its open matters that no entry or question carries |
-| `sessions` | who runs now, and what its status file says |
+| `road` | the steps ahead, in order, with who works on each now |
+| `last_brief` | of the newest stored one: its open matters that no entry or question carries |
+| `sessions` | who runs now, what its status file says, and its steps. One that says nothing and is on no step is left out |
 | `words` | the words of the records it may not use |
 
 **What it is held to**, beside `brief check`. Each fault goes back to the same session, at most three times:
@@ -75,9 +76,11 @@ checks it and stores it. So "decides nothing, answers nothing, changes nothing" 
 1. every entry is named once by what tells it (`entry`; one that tells several names a list), and every question by one decision;
 2. a problem has its entry's state; a promise its entry's state, proof and rows;
 3. a number that is in no text of the records is refused;
-4. open matters and road steps of the last brief stay under their id, as they were, or the record that settles them is named.
+4. open matters of the last brief stay under their id, as they were, or the record that settles them is named;
+5. every session at work is told once, and what a repair leaves wrong (`left`) is told where its entry says so.
 
-The kit puts each question into its decision, word for word. The writer adds a name, a letter and facts to it.
+The kit puts each question into its decision, word for word. The writer adds a name, a letter and facts to it. **The kit also puts the
+road in,** from the steps (k9-steps-and-size.md); what the writer says about it is not used.
 
 **What is not in the records** goes into a new optional part of a brief, `missing`: plain sentences, told at the end of the
 text.
@@ -157,7 +160,8 @@ compared, one after run 1 and one after runs 3 and 4.
 - **Verdict:** the day's brief would do in place of the hand-written one; the later one "not quite" at run 4. Runs 5 and 6 answer its points and were read by
   their maker only.
 
-**The belief holds:** entries make a brief easy to write. **What the records should hold beside today's** (not built: it changes what control writes):
+**The belief holds:** entries make a brief easy to write. **What the records should hold beside today's.** 1, 2, 4 and 5 are built
+(k9-steps-and-size.md, where this day was written once more); 3 is left to the design rounds on the page:
 
 1. **The road and who works on it.** No entry says either; the brief can only carry an old road on. A fourth kind of entry, `step`
    (`what`, `state`, `sources`), changed like a problem. The most worth.

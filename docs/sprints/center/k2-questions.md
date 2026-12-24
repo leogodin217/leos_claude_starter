@@ -27,11 +27,14 @@ question into a brief and adds only the decision's own `id` and `ask` (the quest
 | `evidence` | yes | may | a list of facts |
 | `waiting_costs` | yes | may | what waiting costs |
 | `discuss` | yes | may | the session to talk it over with |
+| `decides` | may | yes | how many things it settles that the owner could want to answer differently. More than one is refused in a small one, and needs `whole_list` |
+| `whole_list` | may | may | where all of them are listed: `file:<path>` |
+| `touches` | yes | may | what else changes with it |
 | `sources` | yes | yes | a list: `pr:composite#223`, `ruling:2026-12-23 07:18`, `finding:<slug>`, `file:<path>` |
 | `recommended_by` | filled in | filled in | whose recommendation it is. Absent means control's own (brief rule 4). When a session that is not a control asks and does not say, the kit writes that session's name |
 
 Accepted, never demanded (format-requests.md): `short`, `letter`, `road` (`{"to": id}`), `invented`; on an option `fact`,
-`no_work`, `also`, `road` (`{"from": id, "to": id}`). `letter`, when given, must hold every option's id as `{id|words}`
+`no_work`, `also`, `road` (`{"from": id, "to": id}`), each a step of the plan's road (an entry's id). `letter`, when given, must hold every option's id as `{id|words}`
 and no other.
 
 A question that breaks this is refused, and the refusal lists everything wrong at once. An unknown field is refused by
@@ -152,6 +155,7 @@ Times are epoch seconds, as everywhere in the kit.
  "ruling": null,
  "closed": null,
 
+ "decides": 1, "touches": "…",
  "why_now": "…", "because": "…", "evidence": ["…"], "waiting_costs": "…", "discuss": "control-center", "sources": ["…"]
 }
 ```
@@ -244,3 +248,6 @@ Lost: dropping it everywhere, as today: an answer read just before a session end
 **D11 (center-k6). A small question with options says in `say` what its recommended option is called.** Accepting it stores
 that label, and the page's button shows `say`. Lost: storing `say` in place of the label (two texts for one option, and
 a button that shows the label would be the wrong one). No real brief has a small question with options yet.
+
+**D12 (center-k9). A small question says how many things it settles, and more than one is refused.** 26 renames had been asked as one
+small yes. Reasons and what lost: k9-steps-and-size.md, decisions 7 to 9.

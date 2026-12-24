@@ -3,8 +3,9 @@
 Plan center, item K3. Nothing here is live before item K5. The page's host calls these commands with `--json` and never
 reads the files. Code: `tools/factory/entries.py`, `tools/factory/briefs.py`, the check and the step in `landing.py`.
 
-An **entry** is one short plain-word note control writes when something lands, breaks or is promised. A **brief** is
-written later from the entries. A question is not an entry: it is an ask (K2).
+An **entry** is one short plain-word note control writes when something lands, breaks or is promised, and one for each step of
+the road ahead (`step`, added later: k9-steps-and-size.md). A **brief** is written later from the entries. A question is not an
+entry: it is an ask (K2).
 
 ## An entry
 
@@ -13,14 +14,16 @@ One file, `<state_dir>/entries/<id>.json`. What its writer gives:
 | Kind | Must have | May have |
 |---|---|---|
 | `done` | `title`, `detail` | |
-| `problem` | `what`, `cost`, `again`, `state` | `ask` |
+| `problem` | `what`, `cost`, `again`, `state` | `ask`, `left` (what stays wrong after the repair), `road` (the step it blocks) |
 | `promise` | `said`, `rows`, `state`, `proof` | `note`, `beyond`, `nothing_else`, `asked`, `weight`, `ask`, `data` (d1-statements.md) |
+| `step` | `what`, `state` | `session` (who works on it), `ask` (the question it waits for) |
 
 - Every kind: `kind`, `sources` (at least one), and `plan` when several plans are controlled and no source names a
   session.
 - The fields mean what they mean in a brief, and one function judges both, so an entry that was accepted fits a brief.
 - Problem states: `needs_you` (needs `ask`, the id of the question that asks), `not_started` (nobody is working on it),
-  `in_progress`, `handled`. Promise states: `not_decided`, `not_done`, `kept`, `more_moved`, `answers_changed`.
+  `in_progress`, `handled`. Promise states: `not_decided`, `not_done`, `kept`, `more_moved`, `answers_changed`. Step states: `now`, `next`,
+  `later`, `yours` (the owner's own), `done`.
 - `rows`: `{"what", "now", "before"?}`; no `before` while the work is not decided or not done. `beyond`: `{"what",
   "detail", ...}`. `proof`: `compared`, `fingerprint`, `reported`.
 - Text is plain: no PR numbers, hashes, item codes or record words, and no "last night", "this morning", "tonight",
@@ -54,14 +57,15 @@ land` takes. The session must be known to the kit and its work not landed yet, o
 on in another session on the same branch (a relaunch), the entry still names the landing.
 
 1. `land` checks, with its other checks and before anything is done, that an entry names the landing. If none does it
-   refuses and prints the command to write one. Any kind counts. `--override` does not cover it.
+   refuses and prints the command to write one. Any kind counts, but not a step that stays ahead: no brief tells
+   what landed by it. `--override` does not cover it.
 2. Until the merge such an entry is **waiting**: `list` shows it apart. It says what will be true, not what is.
 3. After the merge a step `entries` turns `landing:<session>` into `pr:<repo>#<n>` in every entry that has it, and sets
    `at` to the merge commit's time, the time a brief's own check goes by.
 4. The check runs only before the first step, so a resumed landing does not ask again. A landing that was already under
    way when this kit arrived finds no entry; the step says so, and how to write one with the PR's number.
 
-`entry set` with a `landing:` source changes nothing yet: the change waits in `on_landing`, and the problem stays open as
+`entry set` with a `landing:` source changes nothing yet: the change waits in `on_landing`, and the problem (or step) stays open as
 it is until the merge applies it. Control can write everything straight after reading the report. A second such change
 adds to the first (one that names two landings waits for both); `{"on_landing": null}` calls it off. A change that does
 not wait has the last word on its fields, and is refused when the entry would no longer be right after the landing.
@@ -73,8 +77,8 @@ refused, 2 usage or configuration. A refusal with `--json`: `{"ok": false, "prob
 
 | Command | Does |
 |---|---|
-| `entry add [FILE] [--plan P]` | Checks and stores one entry. The same entry twice on one day is one |
-| `entry set ID [--file FILE] [--state S] [--source X]...` | Changes a problem or promise, or corrects an entry. A field in FILE replaces the old one (`null` removes it); `--source` adds. The result is checked whole. `ID` may be a unique prefix |
+| `entry add [FILE] [--plan P] [--after ID]` | Checks and stores one entry. The same entry twice on one day is one. A step comes last on its plan's road, or straight after the step `--after` names (`start`: first) |
+| `entry set ID [--file FILE] [--state S] [--source X]... [--after ID]` | Changes a problem, promise or step, or corrects an entry. `--after` moves a step. A field in FILE replaces the old one (`null` removes it); `--source` adds. The result is checked whole. `ID` may be a unique prefix |
 | `entry withdraw ID REASON` | Takes back an entry that should not be there. The file stays |
 | `entry list [--since T] [--open] [--kind K] [--plan P]` | The entries, newest first |
 | `brief check FILE` | Every fault; or ok, how many landings it tells, and its warnings |
@@ -98,7 +102,8 @@ When the question an entry names (`ask`) was replaced, `list` gives in `ask` the
 if there were several, and the entry's own in `ask_was`. The file does not change.
 
 `open` is worked out at reading: a problem that is not handled; a promise not decided, not done, or with a `beyond`
-that has neither the owner's `word` nor a `because`. Finished work is never open.
+that has neither the owner's `word` nor a `because`; a step that is not done. Finished work is never open, nor is a handled
+problem with something `left`. A step ahead has its `place` on its plan's road, from 1.
 
 `--since T` gives what became true or changed at T or later. `--open` gives what is open, whatever its age. **Together
 they add up**: `entry list --since <the read brief's covers.to> --open --json` is what the page shows and what a brief
