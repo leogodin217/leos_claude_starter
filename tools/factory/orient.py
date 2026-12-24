@@ -225,6 +225,8 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
         out += [f"  picked up, no ruling yet [{a['id']}] {a['session']}: {a['question']}",
                 f"      answer: {a['answer']['text']} (from {questions.origin(a['answer'])})",
                 f"      once you ruled: record --plan {short} --ask {a['id']} \"<ruling>\""]
+    out += [f"  settled, but still in {a['session']}'s status file [{a['id']}] ({a['state']}): {a['question'][:140]}"
+            for a in asks if a["in_status"] and a["state"] in (questions.RULED, questions.WITHDRAWN, questions.REPLACED)]
     out.append("")
 
     if cfg.vault_path is not None:

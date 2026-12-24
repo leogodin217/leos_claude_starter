@@ -123,15 +123,22 @@ def _record(cfg: Config, plan: plans.Plan, text: str | None, items: list[str], s
         for v in ruled:
             print(f"{'would mark' if dry_run else 'marked'} as ruled: [{v['id']}] {v['question'][:120]}")
         if not dry_run:
-            try:
+            paths = [cfg.rulings_dir / f"{v['id']}.json" for v in ruled]
+            before = [state.read_json(p) for p in paths]
+            try:  # the line last: stopped before it, the same command again completes the record
+                for v, p in zip(ruled, paths):
+                    state.write_json(p, {"id": v["id"], "at": now, "text": text.strip(), "plan": plan.short_name,
+                                         "session": v["session"], "ask": v["question"]})
                 with open(decisions, "a") as f:
                     f.write(line + "\n")
-            except OSError as exc:  # all or nothing: the note goes back as it was
+            except OSError as exc:  # all or nothing: the note and the questions go back as they were
                 if old_text is not None:
                     state.write_text(note, old_text)
+                for p, was in zip(paths, before):
+                    if was is None:
+                        p.unlink(missing_ok=True)
+                    else:
+                        state.write_json(p, was)
                 print(f"FAILED: {decisions}: {exc}; the plan note is as it was")
                 return 1
-            for v in ruled:
-                state.write_json(cfg.rulings_dir / f"{v['id']}.json",
-                                 {"id": v["id"], "at": now, "text": text.strip(), "plan": plan.short_name})
     return 0

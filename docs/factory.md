@@ -215,8 +215,9 @@ a page, or in the conversation. Design and decisions: `docs/sprints/center/k2-qu
 | `recommended_by` | may | may | whose recommendation, when not control's; filled in with the session's name when another session asks |
 | `short`, `letter`, `road`, `invented`; on an option `fact`, `also`, `no_work`, `road` | may | may | what the pages can use (the brief's `format-requests.md`) |
 
-**A stored question never changes,** so an answer cannot land on options it was not given for. The same content again is
-the same question. Other content under the same open question, or `--replace ID`, closes the old one and gives a new id.
+**A stored question never changes,** so an answer cannot land on options it was not given for. The same content again
+is the same question, until it is ruled on or withdrawn. Other content under the same unsettled question, or
+`--replace ID`, closes the old one and gives a new id.
 
 **States:** `open`; `answered` (not read yet); `picked_up` (read by `wake`, `orient --mark-seen` or `inbox --mark-seen`);
 `ruled` (`factory record --ask`, with or without an answer before it); `withdrawn`; `replaced`. A question whose answer
@@ -233,6 +234,7 @@ page.
 | `state` | as above |
 | `weight`, `question`, `options`, `recommended` | null or empty where the form has none; the short form's options have the ids `1`, `2`, … |
 | `recommendation`, `impact` | the short form's texts, else empty |
+| `in_status` | whether a running session's `ask:` line says it now; a `line` question without it is past and takes no answer |
 | `answered` | whether there is an answer, read or not |
 | `answer` | null, or `text` (the option's label and the words), `option`, `words`, `from`, `by`, `at`, `picked_up_at` |
 | `ruling` | null, or `at`, `text` |

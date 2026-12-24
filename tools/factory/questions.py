@@ -61,7 +61,7 @@ def problems(q) -> list[str]:
         elif k not in FIELDS:
             bad.append(f"{k}: not a field of a question")
     weight = q.get("weight")
-    if weight not in NEEDS:
+    if not isinstance(weight, str) or weight not in NEEDS:
         bad.append("weight: say large (needs thought) or small (an answer to accept)")
     else:
         bad += [f"{k}: missing (a {weight} question needs it)" for k in NEEDS[weight] if k not in q]
@@ -129,14 +129,15 @@ def state_of(ask: dict, answer: dict | None, ruling: dict | None) -> str:
     return OPEN
 
 
-def view(ask: dict, form: str, answer: dict | None, ruling: dict | None) -> dict:
-    """A stored ask (or a status line as one) with its answer, ruling and state, in the one shape of design §4."""
+def view(ask: dict, form: str, answer: dict | None, ruling: dict | None, in_status: bool) -> dict:
+    """A stored ask (or a status line as one) with its answer, ruling and state, in the one shape of design §4.
+    `in_status`: a running session's `ask:` line says it now."""
     options = [o if isinstance(o, dict) else {"id": str(n), "label": str(o), "result": ""}
                for n, o in enumerate(ask.get("options") or [], 1)]
     closed = ask.get("closed")
     return {
         **{k: ask[k] for k in FIELDS if k in ask},
-        "id": ask["id"], "form": form, "state": state_of(ask, answer, ruling),
+        "id": ask["id"], "form": form, "state": state_of(ask, answer, ruling), "in_status": in_status,
         "session": ask.get("session", ""), "plan": ask.get("plan"), "created": ask.get("created"),
         "replaces": ask.get("replaces"), "weight": ask.get("weight"), "question": ask.get("question", ""),
         "options": options, "recommended": ask.get("recommended"),

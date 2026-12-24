@@ -189,7 +189,7 @@ def claude_pid(start: int | None = None) -> tuple[int | None, str | None]:
     Returns its pid and start time, so a reader can tell a live process from a reused pid.
     """
     pid = start or os.getppid()
-    for _ in range(8):
+    while True:
         st = _stat(pid)
         if st is None:
             return None, None
@@ -202,7 +202,6 @@ def claude_pid(start: int | None = None) -> tuple[int | None, str | None]:
         if ppid <= 1:
             return None, None
         pid = ppid
-    return None, None
 
 
 def calling_session(cfg: Config) -> str | None:
@@ -739,8 +738,8 @@ _NO_ASK = re.compile(r"^(none|no|n/a|-)\b", re.I)
 
 def asks(cfg: Config, sess: list[Session], past: bool = False) -> list[dict]:
     """Every question with its state, as `questions.view` gives it: the `ask:` field of each running session, then
-    the stored asks, oldest first. Each carries its plan: the session's, or the one it was raised with. With `past`,
-    also the answered status lines whose session has moved on, from their answers."""
+    the stored asks, oldest first. Each carries its plan: the session's, or the one it was raised with. A status
+    line whose session has moved on is there while its answer is unread; with `past`, every answered or ruled one."""
     plan_of = {s.name: s.plan for s in sess}
     answer_of = {a["id"]: a for a in answers(cfg)}
     ruling_of = {r["id"]: r for r in _records(cfg.rulings_dir)}
@@ -750,25 +749,29 @@ def asks(cfg: Config, sess: list[Session], past: bool = False) -> list[dict]:
             stored.append({**a, "id": a.get("id", p.stem), "plan": a.get("plan") or plan_of.get(a.get("session", ""))})
     stored.sort(key=lambda a: (a.get("created") or 0, a["id"]))
     known = {a["id"] for a in stored}
-    in_status = []
+    said, in_status = set(), []
     for s in sess:
         # A finished session's ask is history: control ruled on it or the session moved on.
         text = s.status.get("ask", "").strip() if is_running(s) else ""
-        if text and not _NO_ASK.match(text) and ask_id(s.name, text) not in known:
-            in_status.append({"id": ask_id(s.name, text), "session": s.name, "question": text, "plan": s.plan})
-    known |= {a["id"] for a in in_status}
-    if past:
-        in_status += [{"id": a["id"], "session": a["session"], "question": a["ask"], "plan": a.get("plan")}
-                      for a in answer_of.values() if a["id"] not in known]
+        if text and not _NO_ASK.match(text):
+            said.add(ask_id(s.name, text))
+            if ask_id(s.name, text) not in known:
+                in_status.append({"id": ask_id(s.name, text), "session": s.name, "question": text, "plan": s.plan})
+    known |= said
+    for r in (*answer_of.values(), *ruling_of.values()):
+        if r["id"] not in known and (past or r.get("seen") is False and r["id"] not in ruling_of):
+            known.add(r["id"])
+            in_status.append({"id": r["id"], "session": r["session"], "question": r["ask"], "plan": r.get("plan")})
     forms = [(a, questions.LINE) for a in in_status]
     forms += [(a, questions.FULL if a.get("weight") else questions.SHORT) for a in stored]
-    return [questions.view(a, form, answer_of.get(a["id"]), ruling_of.get(a["id"])) for a, form in forms]
+    return [questions.view(a, form, answer_of.get(a["id"]), ruling_of.get(a["id"]), a["id"] in said) for a, form in forms]
 
 
 def _answerable(v: dict) -> bool:
-    """A page may still answer it. A worker's status line stays until the worker rewrites it, read or not."""
-    return v["state"] in (questions.OPEN, questions.ANSWERED) or (
-        v["form"] == questions.LINE and v["state"] == questions.PICKED_UP)
+    """A page may still answer it. A worker's status line can be answered, read or not, until the worker rewrites it."""
+    if v["form"] == questions.LINE:
+        return v["in_status"] and v["state"] in (questions.OPEN, questions.ANSWERED, questions.PICKED_UP)
+    return v["state"] in (questions.OPEN, questions.ANSWERED)
 
 
 def open_asks(cfg: Config, sess: list[Session]) -> list[dict]:
@@ -793,6 +796,8 @@ def _why_closed(v: dict) -> str:
     at = lambda t: f" {datetime.fromtimestamp(t):%Y-%m-%d %H:%M}" if t else ""
     if v["state"] == questions.RULED:
         return f"a ruling was recorded{at(v['ruling']['at'])}: {v['ruling']['text']}"
+    if v["form"] == questions.LINE:
+        return f"{v['session']} no longer asks it"
     if v["state"] == questions.PICKED_UP:
         return f"control picked up the answer{at(v['answer']['picked_up_at'])}: {v['answer']['text']}"
     if v["state"] == questions.REPLACED:
@@ -816,19 +821,24 @@ def register_ask(cfg: Config, sess: list[Session], content: dict, session: str, 
     with asks_lock(cfg):
         by_id = {v["id"]: v for v in asks(cfg, sess, past=True)}
         live, new, n = None, None, 1
-        while new is None:  # the same words asked again after they were settled are a new question
+        while new is None:  # the same words asked again after a ruling or a withdrawal are a new question
             i = ask_id(session, content["question"] + (f"\n#{n}" if n > 1 else ""))
             v = by_id.get(i)
             if v is None or (v["form"] == questions.LINE and v["state"] == questions.OPEN):
                 new = i
-            elif v["state"] in (questions.OPEN, questions.ANSWERED):
+            elif v["state"] in (questions.OPEN, questions.ANSWERED) or (
+                    v["state"] == questions.PICKED_UP and v["form"] != questions.LINE):
                 live = v
             n += 1
+        old = find_ask(cfg, sess, replace, plan) if replace else live
         if live:
             stored = read_json(cfg.asks_dir / f"{live['id']}.json") or {}
             if {k: x for k, x in stored.items() if k not in ("id", "created", "replaces")} == content:
-                return live["id"]
-        old = find_ask(cfg, sess, replace, plan) if replace else live
+                if stored.get("replaces") == old["id"] and not old["closed"]:  # stopped before it closed the old one
+                    _closable(old)
+                    _close(cfg, old, {"at": now, "how": questions.REPLACED, "replaced_by": live["id"]})
+                if old["id"] in (live["id"], stored.get("replaces")):
+                    return live["id"]
         if old:
             if live and live["id"] != old["id"]:
                 raise AskError(f"the same question is open as {live['id']}; withdraw it first", live["state"])

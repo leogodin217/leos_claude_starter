@@ -30,7 +30,7 @@ LARGE = {
 }
 SMALL = {"weight": "small", "question": "Throw away the old brushes?", "recommended": "yes",
          "say": "Yes, once the new ones are here.", "because": "Nobody uses them.", "sources": ["file:~/shed.md"]}
-ALWAYS = {"id", "form", "state", "session", "plan", "created", "replaces", "weight", "question", "options", "recommended",
+ALWAYS = {"id", "form", "state", "in_status", "session", "plan", "created", "replaces", "weight", "question", "options", "recommended",
           "recommendation", "impact", "answered", "answer", "ruling", "closed"}
 
 
@@ -54,7 +54,8 @@ class FormatTests(unittest.TestCase):
                         bad = questions.problems({**changed(q, **{k: None}), **({} if empty is None else {k: empty})})
                         self.assertEqual(bad, [f"{k}: missing (a {q['weight']} question needs it)"])
         self.assertEqual(len(questions.problems({"weight": "large"})), 9, "all of them at once")
-        self.assertIn("weight: say large", questions.problems(changed(LARGE, weight=None))[0])
+        for weight in (None, "huge", ["large"]):
+            self.assertIn("weight: say large", questions.problems(changed(LARGE, weight=weight))[0])
 
     def test_the_optional_fields_are_accepted(self):
         q = changed(LARGE, short="The shed", letter="The shed is bare. {paint|Paint it now}, or {wait|leave it}.",
@@ -226,13 +227,31 @@ class AskTests(Asked):
         self.assertEqual(self.listed(), {i: "answered"})
         self.assertNotIn("Paint it", self.decisions_text())
 
-    def test_asked_again_after_it_was_settled_it_is_a_new_question(self):
+    def test_replacing_one_open_question_by_another_is_refused_not_ignored(self):
+        x, y = self.asked(), self.asked(SMALL)
+        code, out = self.ask(SMALL, "--replace", x)
+        self.assertEqual(code, 1)
+        self.assertIn(f"the same question is open as {y}", out)
+        self.assertEqual(self.listed(), {x: "open", y: "open"})
+
+    def test_a_replacement_stopped_halfway_is_completed_by_running_it_again(self):
+        first = self.asked()
+        with mock.patch.object(state, "_close", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            self.ask(SMALL, "--replace", first)
+        second = self.asked(SMALL, "--replace", first)
+        self.assertEqual(self.listed("--all"), {first: "replaced", second: "open"})
+        self.assertEqual(self.asked(SMALL, "--replace", first), second, "and once more changes nothing")
+
+    def test_asked_again_it_is_new_only_after_a_ruling(self):
         first = self.asked()
         self.factory("answer", first, "--option", "wait")
         self.pick_up()
+        code, out = self.ask()
+        self.assertIn("already asked and answered, and the answer was picked up: Leave it until spring", out)
+        self.assertEqual(self.listed(), {first: "picked_up"}, "a control that forgot does not ask the owner twice")
+        self.factory("record", "--plan", "fin", "--ask", first, "Spring")
         second = self.asked()
-        self.assertNotEqual(first, second)
-        self.assertEqual(self.listed(), {first: "picked_up", second: "open"})
+        self.assertEqual(self.listed("--all"), {first: "ruled", second: "open"})
 
     def test_a_picked_up_question_can_be_asked_better(self):
         first = self.asked()
@@ -360,16 +379,20 @@ class AnswerTests(Asked):
     def test_picking_up_and_answering_take_turns(self):
         i = self.asked()
         self.factory("answer", i, "first")
-        for step in (lambda: self.factory("answer", i, "second"), lambda: state.inbox(self.cfg, mark_seen=True)):
-            before = state.answers(self.cfg)
+        stored = lambda: [state._records(d) for d in (self.cfg.asks_dir, self.cfg.answers_dir, self.cfg.rulings_dir)]
+        for step in (lambda: self.factory("answer", i, "second"), lambda: state.inbox(self.cfg, mark_seen=True),
+                     lambda: state.register_ask(self.cfg, [], SMALL, "control-fin", "fin"),
+                     lambda: self.factory("record", "--plan", "fin", "--ask", i, "Second"),
+                     lambda: state.withdraw_ask(self.cfg, [], state.ask_id("control-fin", SMALL["question"]), "fin", "x")):
+            before = stored()
             t = threading.Thread(target=step)
             with state.asks_lock(self.cfg):
                 t.start()
                 t.join(0.3)
                 self.assertTrue(t.is_alive(), "it waits for the lock")
-                self.assertEqual(state.answers(self.cfg), before)
+                self.assertEqual(stored(), before)
             t.join(20)
-            self.assertNotEqual(state.answers(self.cfg), before)
+            self.assertNotEqual(stored(), before)
         self.assertEqual(self.show(i)["answer"]["text"], "second")
 
 
@@ -383,6 +406,8 @@ class CallerTests(Kit):
             self.assertEqual(state.claude_pid(10), (None, None))
             procs[9] = ("claude", "claude --model m", 8)
             self.assertEqual(state.claude_pid(10), (9, "77"))
+            procs.update({n: ("sh", "sh", n - 1) for n in range(11, 31)})
+            self.assertEqual(state.claude_pid(30), (9, "77"), "however deep the command is nested")
 
     def test_a_session_without_a_heartbeat_is_named_by_its_environment_or_not_at_all(self):
         with mock.patch.object(state, "claude_pid", return_value=(4242, "7")):
@@ -440,13 +465,38 @@ class RulingTests(Asked):
         after = self.snapshot_files()
         self.assertEqual(after, before)
 
+    def test_a_ruling_that_cannot_be_written_leaves_everything_as_it_was(self):
+        i = self.asked()
+        self.rule("--ask", i, "First")
+        j = self.asked(SMALL)
+        before = self.snapshot_files()
+        real = open
+
+        def refuse(path, mode="r", *a, **kw):
+            if str(path).endswith("DECISIONS.md") and mode == "a":
+                raise OSError("disk full")
+            return real(path, mode, *a, **kw)
+
+        with mock.patch("builtins.open", refuse):
+            code, out = self.rule("--ask", i, "--ask", j, "Second", "--item", "A1", "--status", "done")
+        self.assertEqual(code, 1)
+        self.assertIn("disk full", out)
+        self.assertEqual(self.snapshot_files(), before)
+
     def test_a_workers_status_line_can_be_ruled_on(self):
-        (self.control / "status" / "tst-a.md").write_text("session: tst-a\nphase: 1\nask: left or right?\n")
+        status = self.control / "status" / "tst-a.md"
+        status.write_text("session: tst-a\nphase: 1\nask: left or right?\n")
         self.add_tmux("claude-tst-a", self.root)
         i = state.ask_id("tst-a", "left or right?")
         self.assertEqual(self.listed(), {i: "open"})
         self.assertEqual(self.rule("--ask", i, "Left")[0], 0)
         self.assertEqual(self.listed(), {})
+        self.assertIn(f"settled, but still in tst-a's status file [{i}] (ruled): left or right?",
+                      self.factory("orient", "--plan", "fin")[1], "it may be asking again")
+        status.write_text("session: tst-a\nphase: 2\nask: none\n")
+        self.assertNotIn("still in", self.factory("orient", "--plan", "fin")[1])
+        self.assertEqual(self.listed("--all"), {i: "ruled"}, "kept after the line is gone")
+        self.assertEqual(self.show(i)["question"], "left or right?")
 
 
 class ShownTests(Asked):
@@ -513,7 +563,8 @@ class BeforeTests(Asked):
         code, out = self.factory("inbox", "--plan", "fin")
         self.assertIn("[e4d99ff7da4f] tst-b: Yes.\n    asked: May item 3 move? Recommend: yes.\n"
                       "    from: a source that was not recorded", out)
-        self.assertEqual(self.listed("--all"), {"e4d99ff7da4f": "answered"})
+        self.assertEqual(self.listed(), {"e4d99ff7da4f": "answered"}, "unread, though its session has moved on")
+        self.assertEqual(state.open_asks(self.cfg, []), [], "but no page asks it any more")
         v = self.show("125c")
         self.assertEqual((v["state"], v["form"], v["plan"], v["question"]), ("picked_up", "line", None, self.OLD_ANSWER["ask"]))
         self.assertEqual(v["answer"], {"text": "F3: option (a).", "option": None, "words": "F3: option (a).", "from": None,
@@ -548,6 +599,10 @@ class BeforeTests(Asked):
         self.assertIn("status file", self.factory("asks", "withdraw", i, "--reason", "x")[1])
         status.write_text("session: tst-a\nphase: 2\nask: none\n")
         self.assertEqual(self.listed(), {})
+        code, out = self.factory("answer", i, "yes, left")
+        self.assertEqual(code, 1)
+        self.assertIn("tst-a no longer asks it", out)
+        self.assertEqual(self.show(i)["answer"]["text"], "no, right")
 
     def test_a_question_in_a_status_line_and_registered_is_one(self):
         (self.control / "status" / "tst-a.md").write_text("session: tst-a\nphase: 1\nask: left or right?\n")

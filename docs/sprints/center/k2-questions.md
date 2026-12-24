@@ -81,9 +81,10 @@ Prints the id (`--json`: the question as §4 shows it). `session` and `plan` may
 A full question must have a plan, or its answer would reach nobody's inbox.
 
 The stored content never changes, so an answer can never land on options it was not given for:
-- the same session asking the same thing again: one question, same id, nothing written;
-- the same question text with other content while it is open: replaces it, with a new id;
-- the same text after the earlier one is settled: a new question, with a new id;
+- the same session asking the same thing again: one question, same id, nothing written. That holds for one picked up
+  without a ruling too (the command says so), so a control that lost its context does not ask the owner twice;
+- the same question text with other content while it is open or picked up: replaces it, with a new id;
+- the same text after the earlier one was ruled on or withdrawn: a new question, with a new id;
 - `--replace ID`: closes ID, which may have another text. ID must be open or picked up.
 
 ### `factory asks`
@@ -115,8 +116,9 @@ as `record` is today.
 
 ### Unchanged in use, richer in what they show
 
-`status`, `orient`, `wake`, `inbox`, `watch` and the page show the fields of §1, and beside each answer where it came
-from. `orient` (and so `wake`) also lists each registered question that was picked up and has no ruling, so an answer
+`status`, `orient` and `wake` show a full question uncut, with its options and the recommended one; `asks` shows every
+field, the page all but `sources`. `inbox`, `orient`, `wake`, `watch` and the page say beside each answer where it came
+from. `orient` also names a settled question that a session's status file still asks: it may be asking again. `orient` (and so `wake`) also lists each registered question that was picked up and has no ruling, so an answer
 read just before a context ends is not forgotten. The list of decisions says "Owner answered" only for an answer from a
 page. Until now it said so for every answer, a session's too.
 
@@ -128,7 +130,7 @@ Times are epoch seconds, as everywhere in the kit.
 
 ```json
 {
- "id": "3f2a9c1b7d04", "form": "full", "state": "picked_up",
+ "id": "3f2a9c1b7d04", "form": "full", "state": "picked_up", "in_status": false,
  "session": "control-center", "plan": "center", "created": 1798012345.6, "replaces": null,
  "weight": "large", "question": "Fix the prices before the release?",
  "options": [{"id": "fix", "label": "Fix them first", "result": "One edit, and one dataset is made again."},
@@ -145,6 +147,7 @@ Times are epoch seconds, as everywhere in the kit.
 }
 ```
 
+- `in_status`: a running session's `ask:` line says it now. A `line` question without it is past, and takes no answer.
 - `ruling`: `{"at", "text"}`. `closed`: `{"at", "how": "withdrawn" | "replaced", "reason", "replaced_by"}`.
 - `recommendation` and `impact` are the short form's texts; empty in a full question, which has `recommended`,
   `because` and `waiting_costs`.
@@ -182,7 +185,7 @@ session or a systemd service it works.
 |---|---|
 | `asks/<id>.json` | `ask`; `asks withdraw` and a replacement add `closed` |
 | `answers/<id>.json` | `answer`, the status page; picking up adds `seen`, `seen_at` |
-| `rulings/<id>.json` (new) | `record --ask`: `{"id", "at", "text", "plan"}`, the latest ruling |
+| `rulings/<id>.json` (new) | `record --ask`: `{"id", "at", "text", "plan", "session", "ask"}`, the latest ruling |
 
 An answer file keeps today's keys (`id`, `session`, `ask`, `answer`, `at`, `seen`, `plan`) and gains `option`, `words`,
 `from`, `by`. `answer` stays a whole sentence: the option's label, then the owner's words.

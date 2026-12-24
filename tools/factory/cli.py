@@ -404,7 +404,10 @@ def cmd_ask(cfg, args) -> int:
     except state.AskError as exc:
         print(f"ask: {exc}", file=sys.stderr)
         return 1
-    print(json.dumps(state.find_ask(cfg, sess, i), indent=1) if args.json else i)
+    v = state.find_ask(cfg, sess, i)
+    if v["state"] == questions.PICKED_UP:
+        print(f"ask: already asked and answered, and the answer was picked up: {v['answer']['text']}", file=sys.stderr)
+    print(json.dumps(v, indent=1) if args.json else i)
     return 0
 
 
