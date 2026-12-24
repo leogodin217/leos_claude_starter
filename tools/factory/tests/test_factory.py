@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import os
+import signal
 import subprocess
 import sys
 import tempfile
@@ -325,8 +326,41 @@ class BackgroundTests(Tmp):
                12: "node mcp-server.js", 13: "make check"}
         with mock.patch.object(state, "_cmdline", side_effect=lambda p: cmd[p]), \
              mock.patch.object(state, "_started_epoch", return_value=500.0):
-            self.assertEqual(state.background_shells(10, children), [("make check", 500.0)])
-            self.assertEqual(state.background_shells(99, children), [])
+            self.assertEqual(state.background_shells(10, children), ([("make check", 500.0)], []))
+            self.assertEqual(state.background_shells(99, children), ([], []))
+
+    def test_a_watcher_never_runs_too_long_and_hides_no_command_that_does(self):
+        def left_running(command, hours):
+            """A Bash call this process, standing in for Claude, started `hours` ago; the pid of the command in it."""
+            shell = subprocess.Popen(["bash", "-c", f": shell-snapshots; {command} & echo $!; wait"],
+                                     stdout=subprocess.PIPE, text=True, start_new_session=True)
+            self.addCleanup(shell.stdout.close)
+            self.addCleanup(shell.wait)
+            self.addCleanup(os.killpg, shell.pid, signal.SIGKILL)
+            began[shell.pid] = time.time() - hours * 3600
+            return int(shell.stdout.readline())
+
+        def session(**beat):
+            state.write_json(self.cfg.beats_dir / "control-fin.json", {
+                "role": "control", "plan": "fin", "state": "idle", "at": time.time(), "pid": os.getpid(),
+                "pid_started": state.start_time(os.getpid()), **beat})
+            (s,) = state.sessions(self.cfg)
+            return s.liveness, s.watching, s.detail
+        began = {}
+        p = mock.patch.object(state, "_started_epoch", began.get)
+        p.start()
+        self.addCleanup(p.stop)
+        watcher = left_running("sleep 61", hours=5)
+        self.assertEqual(session()[:2], ("long tool", False), "not registered: a command like any other")
+        state.write_json(self.cfg.watchers_dir / "w.json",
+                         {"pid": watcher, "pid_started": state.start_time(watcher), "plan": "fin"})
+        self.assertEqual(session(), ("background", True, "its watcher for 300 min"))
+        self.assertEqual(session(state="working")[:2], ("working", False), "in a turn, between two commands")
+        self.assertEqual(session(state="working", at=time.time() - 3600)[0], "stale", "its silence is not hidden")
+        left_running("sleep 62", hours=0.1)
+        self.assertEqual(session(), ("background", False, "sleep 62 for 6 min"), "the younger one is what it waits for")
+        left_running("sleep 63", hours=2)
+        self.assertEqual(session(), ("long tool", False, "background sleep 63 for 120 min (+1 more)"))
 
     def test_real_child_shell_is_seen(self):
         # this process stands in for Claude: a child bash whose cmdline names a shell snapshot
@@ -334,7 +368,7 @@ class BackgroundTests(Tmp):
         child = subprocess.Popen(["bash", "-c", "source /dev/null # shell-snapshots\nsleep 30; true"])
         self.addCleanup(lambda: (child.kill(), child.wait()))
         time.sleep(0.2)
-        shells = state.background_shells(os.getpid(), state._children_map())
+        shells, _ = state.background_shells(os.getpid(), state._children_map())
         self.assertEqual(len(shells), 1)
         self.assertEqual(shells[0][0], "sleep 30")
         self.assertLess(abs(shells[0][1] - time.time()), 30)

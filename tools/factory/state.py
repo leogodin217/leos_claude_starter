@@ -283,21 +283,27 @@ def _started_epoch(pid: int) -> float | None:
     return btime + int(st[20]) / os.sysconf("SC_CLK_TCK")
 
 
-def background_shells(pid: int | None, children: dict[int, list[int]]) -> list[tuple[str, float]]:
-    """Bash calls of this Claude process still running: (command, started epoch), oldest first.
+def background_shells(pid: int | None, children: dict[int, list[int]],
+                      watchers: frozenset[int] = frozenset()) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
+    """Bash calls of this Claude process still running: (command, started epoch), oldest first; apart from them those that
+    run one of `watchers` (the pids of live `factory watch` processes), which wait for as long as it takes.
 
     Claude Code runs each Bash call, background ones included, as a child
     `bash -c source ~/.claude/shell-snapshots/...`; the command itself is that shell's child.
     """
-    out = []
+    out, watching = [], []
     for c in children.get(pid or -1, []):
         cmd = _cmdline(c)
         if "shell-snapshots" not in cmd:
             continue  # MCP servers and other helpers
         grand = children.get(c, [])
         shown = _cmdline(grand[0]) if grand else "shell"
-        out.append((shown[:160], _started_epoch(c) or time.time()))
-    return sorted(out, key=lambda x: x[1])
+        below, look = set(), [c]
+        while look:
+            below.update(look)
+            look = [g for p in look for g in children.get(p, []) if g not in below]
+        (watching if below & watchers else out).append((shown[:160], _started_epoch(c) or time.time()))
+    return sorted(out, key=lambda x: x[1]), sorted(watching, key=lambda x: x[1])
 
 
 # ---------------------------------------------------------------- watchers (design D11)
@@ -695,6 +701,7 @@ class Session:
     detail: str = ""
     plan: str | None = None   # its launch record's plan, else its beat's, else the plan whose folder holds its status
     background: tuple[str, float] | None = None  # its oldest Bash call still running after its turn: (command, started)
+    watching: bool = False    # its turn is over and nothing of it runs but its `factory watch`
 
 
 _TRUST = re.compile(r"trust (this|the files in this) (folder|repository|directory|project|workspace)", re.I)
@@ -723,12 +730,13 @@ def _ends_with_message(screen: str, words: str) -> bool:
 
 def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: float,
              shells: list[tuple[str, float]] | None = None,
-             status: dict | None = None, status_mtime: float | None = None) -> tuple[str, str]:
+             status: dict | None = None, status_mtime: float | None = None,
+             watching_since: float | None = None) -> tuple[str, str]:
     """Classify a session: what its heartbeat, its processes and its status say, then its screen.
 
     The words of `screen_patterns` count when Claude Code itself says them at the end of a turn that never ended properly,
     and otherwise only when the session gives no sign of life: it may just be reading or writing them."""
-    live, detail = _liveness(cfg, beat, in_tmux, screen, now, shells, status, status_mtime)
+    live, detail = _liveness(cfg, beat, in_tmux, screen, now, shells, status, status_mtime, watching_since)
     shown = next((p for p in cfg.screen_patterns if p and p in screen), None)
     if shown is None:
         return live, detail
@@ -741,9 +749,11 @@ def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: fl
 
 
 def _liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: float,
-              shells: list[tuple[str, float]] | None, status: dict | None, status_mtime: float | None) -> tuple[str, str]:
+              shells: list[tuple[str, float]] | None, status: dict | None, status_mtime: float | None,
+              watching_since: float | None) -> tuple[str, str]:
     """A session whose turn has ended can still be busy: a Bash call running in the background (seen as a child shell of
-    its process), or a background agent (only its status says so)."""
+    its process), or a background agent (only its status says so). Its `factory watch` (`watching_since`) is no such call:
+    it never runs too long, and says nothing about a turn under way."""
     # asked before the first hook runs: what a heartbeat says is then of an earlier session of the name
     if in_tmux and asks_trust(screen) and (beat is None or beat.get("state") == "ended" or not
                                            pid_alive(beat.get("pid"), beat.get("pid_started"))):
@@ -777,6 +787,8 @@ def _liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: f
         return "background", f"per its status: waiting on {waiting}"
     if state == "working" and age > cfg.stale_minutes:
         return "stale", f"no event for {age:.0f} min"
+    if state == "idle" and watching_since:
+        return "background", f"its watcher for {(now - watching_since) / 60:.0f} min"
     if state == "idle":
         return "idle", f"for {age:.0f} min"
     return "working", f"last event {age:.0f} min ago"
@@ -816,14 +828,17 @@ def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> lis
         if rec and rec.get("plan"):
             s.plan = rec["plan"]
     children: dict[int, list[int]] | None = None
+    watchers = frozenset(w["pid"] for _, w in _watcher_files(cfg) if w)
     for s in found.values():
         screen = _screen_tail(cfg.tmux_prefix, s.name) if (screens and s.in_tmux) else ""
-        shells = []
+        shells, watching = [], []
         if s.beat and s.beat.get("state") in ("idle", "working") and pid_alive(s.beat.get("pid"), s.beat.get("pid_started")):
             children = _children_map() if children is None else children
-            shells = background_shells(s.beat.get("pid"), children)
-        s.background = shells[0] if shells else None
-        s.liveness, s.detail = liveness(cfg, s.beat, s.in_tmux, screen, now, shells, s.status, s.status_mtime)
+            shells, watching = background_shells(s.beat.get("pid"), children, watchers)
+        s.background = next(iter(shells + watching), None)
+        s.watching = bool(watching) and not shells and s.beat["state"] == "idle"
+        s.liveness, s.detail = liveness(cfg, s.beat, s.in_tmux, screen, now, shells, s.status, s.status_mtime,
+                                        watching[0][1] if watching else None)
     return sorted(found.values(), key=lambda s: -(s.status_mtime or (s.beat or {}).get("at") or 0))
 
 
