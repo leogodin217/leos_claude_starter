@@ -69,6 +69,7 @@ class TextTests(Briefs):
     def test_a_part_with_nothing_in_it_leaves_no_empty_sentence(self):
         self.b.update(also_landed=[], working_now=[])
         self.b["promises"][2]["rows"] = []
+        self.b["done"][0]["title"] += "."  # and one that ends itself, no second full stop
         code, out = self.brief("show", "-")
         whole = (FIXTURES / "brief-bakery.md").read_text()
         for line, instead in (("- Also: the price list is sorted.\n", ""), ("\nWorking now: oven-b (the cold oven).\n", ""),

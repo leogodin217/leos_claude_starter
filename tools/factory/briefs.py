@@ -335,7 +335,7 @@ def text(b: dict) -> str:
     for st, head in PROBLEM_STATES.items():
         out += [f"- **{head}.** {p['what']} *Cost:* {p['cost']} *Again?* {p['again']}"
                 for p in b["problems"] if p["state"] == st]
-    out += ["", "## What got done", ""] + [f"- **{x['title']}.** {x['detail']}" for x in b["done"]]
+    out += ["", "## What got done", ""] + [f"- **{x['title'].rstrip('.')}.** {x['detail']}" for x in b["done"]]
     if b["also_landed"]:
         out += [f"- Also: {'; '.join(_low(x['what']) for x in b['also_landed'])}."]
     out += ["", "## Did it do what it promised?", ""]

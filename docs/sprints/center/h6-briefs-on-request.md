@@ -135,3 +135,34 @@ or for every plan when no promise does. Nothing is removed by itself.
 13. **The kit fetches.** Lost: main as it was last seen here (a landing not fetched yet would fall between two periods).
 
 Escalations: none.
+
+## The trial
+
+Practice state: `~/.local/state/factory/center-practice-brief/` (README there; `./show <run>` prints a run's brief). The day of the
+brief of 2026-12-23 06:45 was written again as 54 entries and 8 questions by an agent that had the raw records and the control
+skill, and not that brief. The second real brief (07:38) followed, after the first was marked as read. Two fresh readers
+compared, one after run 1 and one after runs 3 and 4.
+
+| | By hand | Run 1 | Runs 3 and 4 | Runs 5 and 6 |
+|---|---|---|---|---|
+| The day: words, time | 1,325 | 3,974, 2 min 18 s | 3,374, 2 min 53 s | 3,372, 2 min 15 s |
+| The next fifty minutes | 665 | | 1,045, 1 min 14 s | 1,039, 56 s |
+
+- **Invented:** nothing in about 230 sentences and rows checked in runs 3 and 4. All six passed the checks, five of them at once.
+- **Better than by hand:** retail's prices, the new names of all users, growing hospital waits, what Composite answered on prices.
+- **Wrong:** a recommendation the owner later decided against, a road a day old, "prices now fit" while the data was still being made again. The first two came
+  from the records; the third is mended in the instruction.
+- **First instruction:** everything passed through at full length. It now sorts: an item for what changes what the owner decides or people get, a few
+  words for the rest. No length limit (owner's rule).
+- **Verdict:** the day's brief would do in place of the hand-written one; the later one "not quite" at run 4. Runs 5 and 6 answer its points and were read by
+  their maker only.
+
+**The belief holds:** entries make a brief easy to write. **What the records should hold beside today's** (not built: it changes what control writes):
+
+1. **The road and who works on it.** No entry says either; the brief can only carry an old road on. A fourth kind of entry, `step`
+   (`what`, `state`, `sources`), changed like a problem. The most worth.
+2. **How large a question is:** a field for what else it touches and where the whole list is. 26 renames were asked as one small yes.
+3. **A promise that missed its aim and was accepted.** No state says it; it hides in `note` under "kept".
+4. **What stays wrong after a repair:** on a problem, `left`: exports made before it, copies not yet delivered.
+5. **Guidance, no field:** `before` and `now` are values, not sentences; `word` is a sentence to the owner with the day; the recommendation is
+   control's own, or says whose it is.

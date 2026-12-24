@@ -73,7 +73,7 @@ Needs you first, then not started, in progress, handled; of one state, new ones 
 first what they share and then names each in a few words, `cost` and `again` speak for all of them. Two to four in an item can be read; more is a heap.
 A mishap among the agents that was put right the same day is always a small one.
 
-**`done`**: `{"id", "entry", "title", "detail", "sources"}`. `title`: what is now true, as a short sentence. `detail`: one or two sentences with what that means or
+**`done`**: `{"id", "entry", "title", "detail", "sources"}`. `title`: what is now true, as a short sentence without its full stop. `detail`: one or two sentences with what that means or
 how far it goes, not the title again.
 
 **`also_landed`**: `{"what", "entry", "sources"}`. `what` has no full stop and does not start with a project's name, since several are read as one sentence: "Clearer messages for author mistakes in <project>". A landing without an entry goes here, by its
