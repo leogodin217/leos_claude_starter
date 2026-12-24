@@ -432,27 +432,42 @@ def _is(cfg: Config, source: str, landing: records.Record) -> bool:
 def settle(cfg: Config, landing: records.Record, pr: str, merged_at: float) -> list[str]:
     """The landing happened: `pr` takes the place of `landing:<session>`, waiting changes are applied, and what no
     longer waits is true as of the merge. The ids of the entries that named it."""
+    with _lock(cfg):
+        named = naming(cfg, landing)
+        for e in named:
+            _settle_one(cfg, e, landing, pr, merged_at)
+            _save(cfg, e)
+        state.write_json(cfg.entries_dir / LANDED, {**_landed(cfg), _work(landing): {"pr": pr, "at": time.time()}})
+    return [e["id"] for e in named]
+
+
+def _settle_one(cfg: Config, e: dict, landing: records.Record, pr: str, merged_at: float) -> None:
     at = _iso(merged_at)
 
     def swap(sources: list[str]) -> list[str]:
         return list(dict.fromkeys(pr if _is(cfg, s, landing) else s for s in sources))
 
-    with _lock(cfg):
-        named = naming(cfg, landing)
-        for e in named:
-            waiting = e.get("on_landing")
-            if waiting:
-                waiting["sources"] = swap(waiting["sources"])
-                if not _landings(waiting["sources"]):
-                    del e["on_landing"]
-                    _apply(e, {**waiting, "sources": _after(e, waiting)["sources"]}, at)
-            if _landings(e["sources"]):
-                e["sources"] = swap(e["sources"])
-                if not _landings(e["sources"]):
-                    e["at"] = at
-            _save(cfg, e)
-        state.write_json(cfg.entries_dir / LANDED, {**_landed(cfg), _work(landing): {"pr": pr, "at": time.time()}})
-    return [e["id"] for e in named]
+    waiting = e.get("on_landing")
+    if waiting:
+        waiting["sources"] = swap(waiting["sources"])
+        if not _landings(waiting["sources"]):
+            del e["on_landing"]
+            _apply(e, {**waiting, "sources": _after(e, waiting)["sources"]}, at)
+    if _landings(e["sources"]):
+        e["sources"] = swap(e["sources"])
+        if not _landings(e["sources"]):
+            e["at"] = at
+
+
+def _as_landed(cfg: Config, found: list[dict], merged: dict[str, float]) -> None:
+    """Give the entries of a landing that is on main but between two steps of `land` the form its last steps will give
+    them. `merged`: each landing on main, `<repo>#<n>`, with its time."""
+    for p in (cfg.state_dir / "landings").glob("*.json"):
+        landing = records.load(cfg, p.stem)
+        number = ((state.read_json(p) or {}).get("data") or {}).get("pr")
+        if landing and (pr := f"{landing.repo}#{number}") in merged:
+            for e in found:
+                _settle_one(cfg, e, landing, f"pr:{pr}", merged[pr])
 
 
 LANDED = ".landed"
@@ -515,10 +530,14 @@ def is_open(e: dict) -> bool:
 
 
 def select(cfg: Config, since: datetime | None = None, open_too: bool = False, kind: str | None = None,
-           plan: str | None = None) -> dict[str, list[dict]]:
+           plan: str | None = None, merged: dict[str, float] | None = None) -> dict[str, list[dict]]:
     """`entries`, newest first, and apart from them `waiting`: those whose landing has not happened. `since` keeps what
-    became true or changed from then on; `open_too` keeps, or adds to that, what is open whatever its age."""
-    found = [{**e, "open": is_open(e), **({"stated": stated(e)} if "data" in e else {})} for e in load_all(cfg)
+    became true or changed from then on; `open_too` keeps, or adds to that, what is open whatever its age. `merged`: see
+    `_as_landed`."""
+    stored = load_all(cfg)
+    if merged:
+        _as_landed(cfg, stored, merged)
+    found = [{**e, "open": is_open(e), **({"stated": stated(e)} if "data" in e else {})} for e in stored
              if (kind is None or e["kind"] == kind) and (plan is None or e["plan"] == plan)]
     asked = state.registered(cfg)
     for e in found:  # a replaced question's entry follows; its file keeps the id it was written with

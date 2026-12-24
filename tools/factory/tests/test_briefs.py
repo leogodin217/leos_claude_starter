@@ -49,17 +49,6 @@ class Briefs(Kit):
         state.write_json(self.cfg.asks_dir / f"{ask}.json",
                          {"id": ask, **question, "session": "control-fin", "plan": "fin", "created": 1.0})
 
-    def merge(self, repo: str, number: int, at: str) -> None:
-        """A pull request merged on origin's main at a local time."""
-        main = self.repos[repo]
-        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": at, "GIT_AUTHOR_DATE": at}):
-            tree = self.git(main, "rev-parse", "HEAD^{tree}")
-            side = self.git(main, "commit-tree", tree, "-p", "HEAD", "-m", "work")
-            merge = self.git(main, "commit-tree", tree, "-p", "HEAD", "-p", side, "-m",
-                             f"Merge pull request #{number} from o/b")
-        self.git(main, "reset", "-q", "--hard", merge)
-        self.git(main, "push", "-q", "origin", "main")
-
     def brief(self, action: str, *argv: str, given=None) -> tuple[int, str]:
         with mock.patch("sys.stdin", io.StringIO(json.dumps(self.b if given is None else given))):
             return self.factory("brief", action, *argv)
@@ -289,12 +278,12 @@ class StoreTests(Briefs):
         code, out = self.brief("list", "--json")
         found = json.loads(out)
         self.assertEqual([b["name"] for b in found], ["2030-01-03T0905", "2030-01-03T0730"], "newest first")
-        self.assertEqual(found[1], {"name": "2030-01-03T0730", **{k: BAKERY[k] for k in (
+        self.assertEqual(found[1], {"name": "2030-01-03T0730", "read_at": None, **{k: BAKERY[k] for k in (
             "written_at", "written_by", "covers", "headline")},
             "counts": {"decisions": 2, "problems": 4, "done": 1, "promises": 3}})
         self.assertEqual(json.loads(self.brief("show", "2030-01-03T0730", "--json")[1]), BAKERY)
         self.assertIn("\nLater.\n", self.brief("show")[1], "the newest, when none is named")
-        self.assertIn("2030-01-03T0905  Later.", self.brief("list")[1])
+        self.assertIn("2030-01-03T0905  unread  Later.", self.brief("list")[1])
 
     def test_a_stored_brief_is_not_edited(self):
         self.add()

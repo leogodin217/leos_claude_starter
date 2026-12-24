@@ -145,6 +145,17 @@ class Kit(Project):
         self.git(main, "branch", "-q", "--set-upstream-to=origin/main", "main")
         return main
 
+    def merge(self, repo: str, number: int, at: str, title: str = "") -> None:
+        """A pull request merged on origin's main at a local time; `title` is where GitHub puts it."""
+        main = self.repos[repo]
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": at, "GIT_AUTHOR_DATE": at}):
+            tree = self.git(main, "rev-parse", "HEAD^{tree}")
+            side = self.git(main, "commit-tree", tree, "-p", "HEAD", "-m", "work")
+            merge = self.git(main, "commit-tree", tree, "-p", "HEAD", "-p", side, "-m",
+                             f"Merge pull request #{number} from o/b" + (f"\n\n{title}" if title else ""))
+        self.git(main, "reset", "-q", "--hard", merge)
+        self.git(main, "push", "-q", "origin", "main")
+
     def declare_no_goldens(self) -> None:
         """composite declares `goldens = []`, as the starter does; its golden files stay in the repo."""
         block = '[[repos.goldens]]\nglob = "tests/goldens/**/*.json"\nformat = "json"\n'

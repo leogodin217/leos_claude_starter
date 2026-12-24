@@ -7,8 +7,10 @@ same functions, so an entry that was accepted fits a brief.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import re
+import time
 from datetime import datetime
 from pathlib import Path
 
@@ -109,12 +111,14 @@ FAULTS = {
     "working_now": lambda x: text_faults(x, "session", "what"),
 }
 NAMES = {"decisions": "decision", "problems": "problem", "promises": "promise"}
+TELLS = {"problems": "problem", "done": "done", "also_landed": "done", "promises": "promise"}
+"""Which kind of entry each part tells (its `entry`)."""
 
 
 # ---------------------------------------------------------------- the whole brief
 
 
-def _shape(b) -> list[str]:
+def shape(b) -> list[str]:
     """What must hold before anything else can be read."""
     if not isinstance(b, dict):
         return ["a brief is a JSON object"]
@@ -130,19 +134,25 @@ def _shape(b) -> list[str]:
     for part in PARTS:
         if not isinstance(b.get(part), list) or not all(isinstance(x, dict) for x in b[part]):
             bad.append(f"{part} is not a list of entries")
+    missing = b.get("missing", [])
+    if not isinstance(missing, list) or not all(isinstance(m, str) and m.strip() for m in missing):
+        bad.append("missing is not a list of sentences")
     return bad + words.halves(b)
 
 
-def landings(cfg: Config, b: dict) -> tuple[set[str], list[str]]:
-    """What landed in the brief's period, `<repo>#<n>` for each merge on each told repo's main, and what went wrong."""
-    found, bad = set(), []
+def landings(cfg: Config, b: dict) -> tuple[dict[str, dict], list[str]]:
+    """What landed in the brief's period, `<repo>#<n>` for each merge on each told repo's main with its title and time,
+    and what went wrong."""
+    found, bad = {}, []
     for r in cfg.told_repos():
-        log = records.git(r.path, "log", f"origin/{r.main}", "--first-parent", "--merges", "--format=%s",
+        log = records.git(r.path, "log", f"origin/{r.main}", "--first-parent", "--merges", "--format=%ct %s%n%b%x00",
                           f"--since={when(b['covers']['from']).isoformat()}",
                           f"--until={when(b['covers']['to']).isoformat()}")
         if log.returncode:
             bad.append(f"{r.name}: cannot read what landed in {r.path}: {log.stderr.strip()[:200]}")
-        found |= {f"{r.name}#{n}" for n in re.findall(r"^Merge pull request #(\d+)", log.stdout, re.M)}
+        for one in log.stdout.split("\0"):
+            if m := re.match(r"(\d+) Merge pull request #(\d+)[^\n]*\n(.*)", one.strip() + "\n", re.S):
+                found[f"{r.name}#{m[2]}"] = {"title": m[3].strip().split("\n")[0], "at": float(m[1])}
     return found, bad
 
 
@@ -152,7 +162,7 @@ def _told(parts) -> set[str]:
 
 def faults(cfg: Config, b) -> list[str]:
     """Every fault of a brief that shows without asking what landed."""
-    bad = _shape(b)
+    bad = shape(b)
     if bad:
         return bad
     for part in PARTS:
@@ -164,7 +174,7 @@ def faults(cfg: Config, b) -> list[str]:
                                         and all(isinstance(s, str) for s in sources)):
                 found.append("no source")
             bad += [f"{name}: {f}" for f in found]
-    bad += [f"headline: {f}" for f in words.faults(b["headline"], cfg.brief_words)]
+    bad += [f"{k}: {f}" for k in ("headline", "missing") for f in words.faults(b.get(k), cfg.brief_words)]
     asked = [d.get("id") for d in b["decisions"]]
     if len({str(i) for i in asked}) != len(asked):
         bad.append("two decisions share an id")
@@ -218,7 +228,7 @@ def warnings(cfg: Config, b: dict) -> list[str]:
 
 def _gap(cfg: Config, b: dict) -> list[str]:
     """The time between the end of what the briefs written before this one cover, and its start."""
-    before = [load(cfg, n)["covers"]["to"] for n in names(cfg) if n < _name(b)]
+    before = [load(cfg, n)["covers"]["to"] for n in names(cfg) if n < name_of(b)]
     end, start = max(before, key=when, default=None), b["covers"]["from"]
     if end is None or when(start) <= when(end):
         return []
@@ -226,16 +236,30 @@ def _gap(cfg: Config, b: dict) -> list[str]:
             f"(factory entry list --since {end})"]
 
 
-def _is_promise(cfg: Config, ident) -> bool:
-    if not isinstance(ident, str) or not re.fullmatch(r"[a-z0-9-]+", ident):
-        return False
-    e = state.read_json(cfg.entries_dir / f"{ident}.json") or {}
-    return e.get("kind") == "promise" and not e.get("withdrawn")
+def told_entries(x: dict) -> list:
+    """The ids of the entries this part of a brief tells: its `entry` is one, or a list when it tells several."""
+    named = x.get("entry", [])
+    return named if isinstance(named, list) else [named]
+
+
+def _entry_faults(cfg: Config, part: str, x: dict) -> list[str]:
+    if "entry" not in x:
+        return []
+    if part == "promises" and not isinstance(x["entry"], str):  # its state and rows are one entry's
+        return ["entry is not one entry's id"]
+    kind = {i: (state.read_json(cfg.entries_dir / f"{i}.json") or {}) if isinstance(i, str) and
+            re.fullmatch(r"[a-z0-9-]+", i) else {} for i in map(_key, told_entries(x))}
+    return [f"no {TELLS[part]} has the entry {i!r}" for i, e in kind.items()
+            if e.get("kind") != TELLS[part] or e.get("withdrawn")]
+
+
+def _key(x):
+    return x if isinstance(x, str) else repr(x)
 
 
 def check(cfg: Config, b) -> tuple[list[str], int]:
     """Every fault of a brief, and how many landings its period had."""
-    if bad := _shape(b):
+    if bad := shape(b):
         return bad, 0
     bad = faults(cfg, b)
     asked = state.registered(cfg)
@@ -243,11 +267,11 @@ def check(cfg: Config, b) -> tuple[list[str], int]:
     # Everything that landed in the period is somewhere in the brief (rule 2).
     landed, unread = landings(cfg, b)
     # The entry it names is what lets go of the old copy (entries.kept_copies).
-    bad += [f"promise {p.get('id')}: no promise has the entry {p['entry']!r}" for p in b["promises"]
-            if "entry" in p and not _is_promise(cfg, p["entry"])]
-    bad += unread + [f"landed but not told: {x}" for x in sorted(landed - _told(b))]
+    bad += [f"{NAMES.get(part, part)} {x.get('id') or str(x.get('what', ''))[:30]}: {f}" for part in TELLS
+            for x in b[part] for f in _entry_faults(cfg, part, x)]
+    bad += unread + [f"landed but not told: {x}" for x in sorted(set(landed) - _told(b))]
     # Finished work belongs to this period. A promise may be proven later than its work landed.
-    bad += [f"told but not landed in the period: {x}" for x in sorted(_told([b["done"], b["also_landed"]]) - landed)]
+    bad += [f"told but not landed in the period: {x}" for x in sorted(_told([b["done"], b["also_landed"]]) - set(landed))]
     return bad, len(landed)
 
 
@@ -294,13 +318,15 @@ def text(b: dict) -> str:
     out += [f"{n}. {r['what']}{' (now)' if r['state'] == 'now' else ''}" for n, r in enumerate(b["road"], 1)]
     if b["working_now"]:
         out += ["", "Working now: " + "; ".join(f"{w['session']} ({_low(w['what'])})" for w in b["working_now"]) + "."]
+    if b.get("missing"):
+        out += ["", "## Not in the records", "", *(f"- {m}" for m in b["missing"])]
     return "\n".join(out) + "\n"
 
 
 # ---------------------------------------------------------------- stored
 
 
-def _name(b: dict) -> str:
+def name_of(b: dict) -> str:
     return f"{when(b['written_at']):%Y-%m-%dT%H%M}"
 
 
@@ -321,7 +347,7 @@ def load(cfg: Config, name: str) -> dict:
 
 def add(cfg: Config, b: dict) -> str:
     """Store a brief that passed its check; its name, the time it was written."""
-    name = _name(b)
+    name = name_of(b)
     if name in names(cfg):
         if load(cfg, name) != b:
             raise BriefError(f"brief {name} is there already, and it differs: a brief is not edited; write a new one")
@@ -330,6 +356,46 @@ def add(cfg: Config, b: dict) -> str:
     return name
 
 
-def summary(name: str, b: dict) -> dict:
-    return {"name": name, **{k: b[k] for k in ("written_at", "written_by", "covers", "headline")},
+def summary(cfg: Config, name: str, b: dict) -> dict:
+    return {"name": name, "read_at": read_at(cfg, name), **{k: b[k] for k in ("written_at", "written_by", "covers", "headline")},
             "counts": {k: len(b[k]) for k in ("decisions", "problems", "done", "promises")}}
+
+
+# ---------------------------------------------------------------- read
+
+
+def _reads(cfg: Config, name: str) -> list[dict]:
+    """Every click, oldest first: `{"at", "read"}`."""
+    return (state.read_json(cfg.reads_dir / f"{name}.json") or {}).get("clicks", [])
+
+
+def read_at(cfg: Config, name: str) -> str | None:
+    """When the owner said that they had read this brief; None when they have not, or took it back."""
+    last = next(iter(_reads(cfg, name)[-1:]), {})
+    return last["at"] if last.get("read") else None
+
+
+def mark(cfg: Config, name: str, read: bool) -> str | None:
+    """Record that the owner read a brief, or takes that back; when it was read. The same click again changes nothing."""
+    load(cfg, name)
+    cfg.reads_dir.mkdir(parents=True, exist_ok=True)
+    with open(cfg.reads_dir / ".lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        if bool(read_at(cfg, name)) != read:
+            now = datetime.fromtimestamp(time.time()).astimezone().isoformat(timespec="seconds")
+            state.write_json(cfg.reads_dir / f"{name}.json",
+                             {"brief": name, "clicks": [*_reads(cfg, name), {"at": now, "read": read}]})
+        return read_at(cfg, name)
+
+
+def unread_from(cfg: Config) -> datetime | None:
+    """The point up to which the owner has read everything: from the beginning of the first brief to the end of each read
+    one that reaches back to where the ones before it end. So what a brief left unread tells is told again, and so is what
+    happened between two briefs. None when no brief is stored."""
+    spans = sorted((when(b["covers"]["from"]), when(b["covers"]["to"]), read_at(cfg, n) is not None)
+                   for n in names(cfg) for b in [load(cfg, n)])
+    point = spans[0][0] if spans else None
+    for start, end, read in spans:
+        if read and start <= point:
+            point = max(point, end)
+    return point

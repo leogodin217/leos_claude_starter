@@ -256,6 +256,16 @@ class Config:
         return self.state_dir / "briefs"
 
     @property
+    def reads_dir(self) -> Path:
+        """Which briefs the owner has read, one file each (briefs.mark)."""
+        return self.state_dir / "reads"
+
+    @property
+    def writer_dir(self) -> Path:
+        """The last brief that was asked for: where it stands, what its writer was given and what it said (writer.py)."""
+        return self.state_dir / "writer"
+
+    @property
     def rulings_dir(self) -> Path:
         """Per question ruled on: the ruling `factory record --ask` wrote."""
         return self.state_dir / "rulings"

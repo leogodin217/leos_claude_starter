@@ -93,12 +93,19 @@ class SkillTests(unittest.TestCase):
         for state in briefs.PROBLEM_STATES:
             self.assertIn(f"`{state}`", flat)
 
+    def test_the_brief_is_the_owners_to_ask_for_and_to_clear(self):
+        flat = " ".join(TEXT.split())
+        self.assertIn("The owner asks for one on their page; a fresh session without tools writes it from the entries and "
+                      "questions, and can look nothing up.", flat)
+        self.assertIn("Only the owner says that they have read it (`factory brief write` and `factory brief read` refuse in a "
+                      "session).", flat)
+
     def test_data_work_is_stated_before_it_is_made(self):
         flat = " ".join(TEXT.split())
         for rule in ("**Work that changes data says beforehand what will change.**",
                      "Store it with `factory entry add` before the data is made",
                      "The state stays `not_done` until somebody other than the session has compared",
-                     "`factory copy list` says which old copies may go", "Never delete one by hand"):
+                     "name the old copies you may remove: `factory copy remove <id>` for each", "Never delete one by hand"):
             self.assertIn(rule, flat)
         guide = (REPO / "docs" / "factory.md").read_text()
         section = guide.split("## Statements about data, and the old copies\n")[1].split("\n## ")[0]

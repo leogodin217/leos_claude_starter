@@ -393,6 +393,31 @@ class RemoveTests(Shop):
         self.assertIn("no promise holds it", self.factory("copy", "list")[1])
         self.assertEqual(self.remove()[0], 0)
 
+    def test_control_is_told_which_copies_it_may_remove_and_whose_they_are(self):
+        other = self.root / "plans" / "other.md"
+        other.write_text(self.note.read_text().replace("short-name: fin", "short-name: oth").replace(
+            f"control: {self.control}", f"control: {self.root / 'other'}"))
+        for d in ("status", "briefs", "allowed"):
+            (self.root / "other" / d).mkdir(parents=True)
+        (self.root / "other" / "DECISIONS.md").write_text("# D\n")
+        (self.root / "other" / "STATE.md").write_text("# S\n")
+
+        def told(plan: str, command: str = "orient") -> bool:
+            code, out = self.factory(command, "--plan", plan)
+            self.assertEqual(code, 0, out)
+            self.assertEqual("old copies" in out, f"python3 -m factory copy remove {self.copy}" in out)
+            return "old copies you may remove now: 1" in out
+
+        self.ok("set", self.id, "--state", "kept")
+        self.assertFalse(told("fin"), "no brief has told it")
+        self.assertEqual(self.tell(self.id, minutes=1)[0], 0)
+        self.assertTrue(told("fin") and told("fin", "wake"))
+        self.assertFalse(told("oth"), "another plan's promise held it")
+        self.ok("withdraw", self.id, "not needed")
+        self.assertTrue(told("fin") and told("oth"), "nobody's any more")
+        self.assertEqual(self.remove()[0], 0)
+        self.assertFalse(told("fin"))
+
     def test_a_removed_copy_is_made_again_when_it_is_asked_for(self):
         self.ok("withdraw", self.id, "not needed")
         self.remove()
