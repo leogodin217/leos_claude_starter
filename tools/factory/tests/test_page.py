@@ -59,7 +59,7 @@ globalThis.fetch = async (url, init) => {
 globalThis.setInterval = fn => { tick = fn; return 0; };
 // What the owner does in the card of question `id`; each gives back what then stands by the send button.
 const cards = {};
-const cardFor = id => cards[id] || (cards[id] = {dataset: {id}, bar: {innerHTML: "", offsetHeight: 0},
+const cardFor = id => cards[id] || (cards[id] = {dataset: {id}, bar: {innerHTML: "", offsetHeight: 0, scrollIntoView() {}},
   closest: () => null, querySelector() { return this.bar; }});
 const act = async (kind, id, target) => {
   const card = cardFor(id);
@@ -67,7 +67,11 @@ const act = async (kind, id, target) => {
     closest: q => q === ".ask" ? card : {style: {}, scrollIntoView() {}}, ...target}});
   return card.bar.innerHTML;
 };
-const choose = (id, value) => act("change", id, {type: "radio", value});
+const choose = async (id, value) => {  // a click on the chosen one changes nothing, so there is no change event
+  if (cardFor(id).chosen !== value) await act("change", id, {type: "radio", value});
+  cardFor(id).chosen = value;
+  return act("click", id, {type: "radio", value, dataset: {part: `opt:${value}`}});
+};
 const write = (id, value) => act("input", id, {tagName: "TEXTAREA", value});
 const press = (id, part) => act("click", id, {dataset: {part}});
 const saved = (answer, at) => () => ({ok: true, json: async () => ({answer, at})});
@@ -370,7 +374,7 @@ class PageTests(VaultKit):
           out.both = await write(id, "in green");
           for (const p of [snap, ...snap.controlled]) for (const a of p.asks) if (a.id === id) a.why_now = "Rain is due.";
           await tick(); out.tick = asks();
-          await press(id, "clear"); out.cleared = asks();
+          await press(id, "clear"); cardFor(id).chosen = null; out.cleared = asks();
           out.blank = await write(id, " "); await press(id, "send"); out.posted = posted.length;
           await choose(id, "wait"); await write(id, "in green");
           let arrive; reply = () => new Promise(r => arrive = () => r(saved("Wait. in green", 5)()));
@@ -439,7 +443,10 @@ class PageTests(VaultKit):
           await tick(); out.left = asks();
           const answer = {{text: "Paint it. in green", option: "paint", words: "in green", from: "status-page", at: snap.now}};
           snap.asks.push({{...a, answered: true, answer}}); mine.asks.push(snap.asks.at(-1));
-          await tick(); out.arrived = asks();
+          await tick(); out.arrived = asks(); out.after = el("said").textContent;
+          await choose(id, "wait"); reply = refused("no"); await press(id, "send"); out.again = asks();
+          await press(id, "clear"); out.dropped = asks();
+          await write(id, "too late"); snap.asks.pop(); mine.asks.pop(); await tick(); out.late = asks();
         """)
         kept = (' checked', "in green</textarea>", ">Send: Paint it + your words</button>")
         for words in ("<b>Not saved</b> because: the &lt;i&gt;shed&lt;/i&gt; burned down", *kept):
@@ -447,10 +454,36 @@ class PageTests(VaultKit):
         self.assertEqual(el["told"], "Not saved because: the <i>shed</i> burned down")
         for words in ("its server did not answer (no line)", *kept):
             self.assertIn(words, el["offline"])
-        self.assertIn("Your answer that was not sent:</b>\nPaint it\nin green", el["left"], "the question left, the words did not")
+        self.assertIn("Your answer, which may have arrived:</b>\nPaint it\nin green", el["left"], "the question left, the words did not")
         self.assertIn("Answer: Paint it. in green", el["arrived"])
         self.assertNotIn("Not saved", el["arrived"], "it had arrived after all")
         self.assertNotIn(" checked", el["arrived"])
+        self.assertEqual(el["after"], "Saved after all, for control of fin: Paint it. in green")
+        self.assertIn("<b>Not saved</b> because: no", el["again"])
+        self.assertNotIn("Not saved", el["dropped"], "nothing is left of what was refused")
+        self.assertIn("Your answer that was not sent:</b>\ntoo late", el["late"])
+
+    def test_what_is_changed_while_an_answer_is_on_its_way_is_the_next_answer(self):
+        i = self.ask(self.FULL)
+        el = self.render(f"""
+          const id = "{i}", mine = snap.controlled.find(p => p.short_name === "fin");
+          let arrive; reply = () => new Promise(r => arrive = () => r(saved("Paint it. a", 5)()));
+          await choose(id, "paint"); await write(id, "a");
+          let sent = press(id, "send");
+          out.other = await choose(id, "wait"); await choose(id, "paint"); await write(id, "ab");
+          arrive(); await sent; out.next = asks();
+          sent = press(id, "send");
+          snap.asks = snap.asks.filter(x => x.id !== id); mine.asks = mine.asks.filter(x => x.id !== id);
+          await tick(); out.left = asks(); arrive(); await sent; out.end = asks();
+        """)
+        self.assertIn(">Sending: Paint it + your words…</button>", el["other"], "what is on its way, not what is chosen now")
+        self.assertNotIn("Clear the choice", el["other"])
+        for words in ("<b>Saved</b> for control of fin: Paint it. a", "ab</textarea>", ">Send: Paint it + your words</button>"):
+            self.assertIn(words, el["next"], "the choice stays with the words")
+        self.assertIn(">Sending: Paint it + your words…</button>", el["left"])
+        for words in ("not sent", "Remove from this page"):
+            self.assertNotIn(words, el["left"], "nobody knows yet")
+        self.assertIn("<b>Saved</b> for control of fin: Paint it. a", el["end"])
 
     def test_a_redraw_puts_the_focus_and_the_caret_back(self):
         i = self.ask(self.FULL)

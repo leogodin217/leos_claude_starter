@@ -96,7 +96,7 @@
   .ask .how { margin-bottom: 6px; }
   /* Below a long list of options the button would be out of sight: it stays at the window's edge until it is reached. */
   .ask .send { padding: 8px 0; font-size: 13px; overflow-wrap: anywhere; }
-  .ask .send:has(.primary) { position: sticky; bottom: 0; background: var(--panel); }
+  .ask .opts ~ .send:has(.primary) { position: sticky; bottom: 0; background: var(--panel); }
   .ask .send .row { flex-wrap: wrap; margin: 0; }
   .ask .send .primary { font-size: 14px; font-weight: 600; padding: 6px 14px; text-align: left; }
   .ask .send .primary[aria-disabled="true"] { opacity: .6; cursor: default; }
@@ -194,8 +194,8 @@ const BAD = new Set(["blocked", "dead"]);
 const DONE = new Set(["done", "complete", "completed", "merged", "accepted", "resolved"]);
 const drafts = {};   // per question, until saved: the words typed
 const picked = {};   // and the option chosen
-const sending = {};  // the answer is on its way
-const notes = {};    // what became of it: {saved, text, at}, until the question shows an answer from `at` or later
+const sending = {};  // the answer that is on its way: {option, typed}
+const notes = {};    // what became of it: {saved, unsure, text, at}, until the question shows an answer from `at` or later
 const seen = {};     // every question as it was last read, for those that leave while they hold one of these
 let snap = null;
 let asked = 0, got = 0;  // reads of the state, so that a slow one does not bring back an older state
@@ -310,13 +310,14 @@ function howTo(a) {
 
 // Below the choice: what became of the last answer, and the button that sends the next one.
 function sendBox(a) {
-  const id = a.id, note = noteHtml(notes[id]), some = choices(a).length > 0;
-  if (!unsent(id)) return note;
-  const chosen = picked[id] !== undefined, both = chosen && words(id);
-  const what = chosen ? `: ${label(a, picked[id])}${both ? " + your words" : ""}` : " your words";
-  const button = sending[id] ? `Sending${what}…` : `${a.answered ? "Replace the answer with" : "Send"}${what}`;
+  const id = a.id, note = noteHtml(notes[id]), some = choices(a).length > 0, way = sending[id];
+  if (!way && !unsent(id)) return note;
+  const option = way ? way.option : picked[id], typed = way ? way.typed.trim() : words(id);
+  const chosen = option !== undefined, both = chosen && typed;
+  const what = chosen ? `: ${label(a, option)}${both ? " + your words" : ""}` : " your words";
+  if (way) return `<div class="row"><button class="primary" type="button" data-part="send" aria-disabled="true">${esc(`Sending${what}…`)}</button></div>`;
   const goes = both ? "Your choice and your words both go" : chosen ? "Your choice goes" : some ? "Only your words go, with nothing chosen," : "Your words go";
-  return `${note}<div class="row"><button class="primary" type="button" data-part="send"${sending[id] ? ' aria-disabled="true"' : ""}>${esc(button)}</button>
+  return `${note}<div class="row"><button class="primary" type="button" data-part="send">${esc((a.answered ? "Replace the answer with" : "Send") + what)}</button>
       ${chosen ? `<button type="button" data-part="clear">Clear the choice</button>` : ""}
       <span class="hint">Not sent yet. ${goes} to ${esc(toControl(a))}.</span></div>`;
 }
@@ -342,27 +343,29 @@ function askCard(a) {
 function leftCard(a) {
   const id = a.id, n = notes[id];
   const lost = [picked[id] === undefined ? "" : label(a, picked[id]), words(id)].filter(Boolean).join("\n");
+  const why = n && n.saved ? "Control has read the answer, or the session that asked has moved on."
+    : `It was ${n && n.unsure ? "answered, " : ""}settled, withdrawn or replaced, or the session that asked has moved on.`;
+  const rest = `${noteHtml(n)}<div class="rec">${why}</div>
+      ${lost ? `<div class="unsent"><b>${n && n.unsure ? "Your answer, which may have arrived:" : "Your answer that was not sent:"}</b>\n${esc(lost)}</div>` : ""}
+      <button type="button" data-part="close">Remove from this page</button>`;
   return `<div class="ask" data-id="${esc(id)}" role="group" aria-labelledby="q-${esc(id)}" tabindex="-1">
       <div class="who">${esc(a.session)} · ${esc(id)} · takes no answer any more</div>
       <div class="q" id="q-${esc(id)}">${esc(a.question)}</div>
-      ${noteHtml(n)}
-      <div class="rec">${n && n.saved ? "Control has read the answer, or the session that asked has moved on." : "It was settled, withdrawn or replaced, or the session that asked has moved on."}</div>
-      ${lost ? `<div class="unsent"><b>Your answer that was not sent:</b>\n${esc(lost)}</div>` : ""}
-      <button type="button" data-part="close">Remove from this page</button>
+      ${sending[id] ? sendBox(a) : rest}
     </div>`;
 }
 
 // Every list of questions on the page: the id of its element, and its HTML.
 function askLists() {
   const mine = new Set(snap.controlled.map(p => p.short_name)), here = new Set(snap.asks.map(a => a.id));
-  const left = Object.values(seen).filter(a => !here.has(a.id) && (unsent(a.id) || notes[a.id]));
+  const left = Object.values(seen).filter(a => !here.has(a.id) && (sending[a.id] || unsent(a.id) || notes[a.id]));
   const html = (asks, gone, empty) => gone.map(leftCard).join("") + (asks.map(askCard).join("") || `<p class="empty">${esc(empty)}</p>`);
   return [...snap.controlled.map(p => [pid(p, "asks"), html(p.asks, left.filter(a => a.plan === p.short_name), "Nothing waiting on you.")]),
           ["asks", html(snap.asks.filter(a => !mine.has(a.plan)), left.filter(a => !mine.has(a.plan)),
                         mine.size ? "Nothing outside the plans above." : "Nothing waiting on you.")]];
 }
 
-// Only a list that changed is written, so the box being typed in is left alone.
+// Only a list that changed is written: while none of its questions changes, the box being typed in is left alone.
 function drawAsks() {
   for (const [id, html] of askLists()) {
     const el = $(id);
@@ -577,7 +580,10 @@ function settle(asks) {
     const n = notes[a.id];
     if (!n || !a.answer || a.answer.at < n.at) continue;
     delete notes[a.id];
-    if (!n.saved && (a.answer.option ?? undefined) === picked[a.id] && (a.answer.words || "") === words(a.id)) forget(a.id);  // it had arrived
+    if (n.unsure && (a.answer.option ?? undefined) === picked[a.id] && (a.answer.words || "") === words(a.id)) {
+      forget(a.id);
+      say(`Saved after all, for ${toControl(a)}: ${a.answer.text}`);
+    }
   }
 }
 
@@ -603,14 +609,17 @@ async function refresh() {
 const cardOf = e => e.target.closest && e.target.closest(".ask");
 const say = text => { $("said").textContent = text; };  // for a screen reader: a redrawn card is not read out
 const forget = id => { delete drafts[id]; delete picked[id]; };
+const dropRefusal = id => { if (!unsent(id) && notes[id] && !notes[id].saved) delete notes[id]; };  // nothing is left of what was refused
 
 document.addEventListener("input", e => {
   const card = cardOf(e);
   if (!card || e.target.tagName !== "TEXTAREA") return;
   drafts[card.dataset.id] = e.target.value;
-  const top = e.target.getBoundingClientRect().top;
+  dropRefusal(card.dataset.id);
+  const bar = card.querySelector(".send"), had = bar.innerHTML !== "", top = e.target.getBoundingClientRect().top;
   followCard(card);
-  scrollBy(0, e.target.getBoundingClientRect().top - top);  // the button that appears above does not push the box away
+  scrollBy(0, e.target.getBoundingClientRect().top - top);  // a button that appears above does not push the box away
+  if (!had) bar.scrollIntoView({block: "nearest"});
 });
 document.addEventListener("change", e => {
   const card = cardOf(e);
@@ -630,6 +639,7 @@ document.addEventListener("click", async e => {
   if (part === "clear") {
     const was = picked[id];
     delete picked[id];
+    dropRefusal(id);
     keepingPlace(drawAsks, `opt:${was}`);
     say("The choice is cleared. Nothing was sent.");
   } else if (part === "close") {
@@ -641,7 +651,7 @@ document.addEventListener("click", async e => {
 
 async function send(id) {
   const option = picked[id], typed = drafts[id] || "";
-  sending[id] = true;
+  sending[id] = {option, typed};
   delete notes[id];
   keepingPlace(drawAsks);
   try {
@@ -650,11 +660,10 @@ async function send(id) {
     const said = await r.json();
     if (r.ok) {
       notes[id] = {saved: true, text: `for ${toControl(seen[id])}: ${said.answer}`, at: said.at};
-      if (picked[id] === option) delete picked[id];  // what was changed meanwhile is the next answer
-      if ((drafts[id] || "") === typed) delete drafts[id];
+      if (picked[id] === option && (drafts[id] || "") === typed) forget(id);  // changed meanwhile, it is the next answer
     } else notes[id] = {text: `because: ${said.error || r.status}`, at: Infinity};
   } catch (e) {  // it may have arrived all the same: then a later state shows it
-    notes[id] = {text: `as far as this page knows: its server did not answer (${e.message}).`, at: snap.now};
+    notes[id] = {unsure: true, text: `as far as this page knows: its server did not answer (${e.message}).`, at: snap.now};
   }
   delete sending[id];
   keepingPlace(drawAsks);
