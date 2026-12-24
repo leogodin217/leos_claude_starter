@@ -390,13 +390,19 @@ class EntryTests(Landing):
         self.entry("set", ident, "--source", "landing:tst-a")
         code, out = self.land()
         self.assertEqual(code, 1)
-        self.assertIn("check  FAIL  no entry names this landing", out)
+        self.assertIn(f"check  FAIL  {ident} names this landing, but stays a step ahead", out)
         self.entry("set", ident, "--state", "done", "--source", "landing:tst-a")
         self.assertEqual([(e["id"], e["state"], e["place"]) for e in self.listed("--open")["entries"]], [(ident, "now", 1)])
         self.assert_landed(*self.land())
         self.assertEqual(self.listed("--open")["entries"], [])
         (e,) = self.listed()["entries"]
         self.assertEqual((e["state"], e["sources"], "place" in e), ("done", ["ruling:2026-12-23 07:12", "pr:composite#1"], False))
+
+    def test_a_step_that_is_done_names_its_landing(self):
+        self.entry("withdraw", self.told, "the step tells it")
+        code, out = self.entry("add", given={"kind": "step", "what": "Queues empty in order", "state": "done", "sources": ["landing:tst-a"]})
+        self.assertEqual((code, "place" in self.listed()["waiting"][0]), (0, False))
+        self.assert_landed(*self.land())
 
     def test_a_change_that_waits_can_be_called_off(self):
         _, out = self.entry("add", given={"kind": "problem", "what": "It is slow.", "cost": "Time.", "again": "Yes.",

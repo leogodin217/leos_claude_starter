@@ -403,7 +403,7 @@ END
 |---|---|
 | `what`, `sources` | needed |
 | `state` | `now` (somebody is at it), `next`, `later`, `yours` (the owner's own step), `done` (it leaves the road, and a brief tells it once as finished work) |
-| `session` | who works on it; the kit must know it. When the work goes on in a relaunched session, the kit follows by the branch; when nobody runs, a brief names nobody |
+| `session` | who works on it; the kit must know it, and it is not a control. When the work goes on in a relaunched session, the kit follows by the branch; when nobody runs, a brief names nobody |
 | `ask` | the question it waits for |
 
 A step changes and waits for a landing as a problem does, but one that stays ahead is no entry for a landing. A plan's steps keep the order they were
@@ -455,7 +455,7 @@ entry or question holds, the road from the steps, and the sessions that run with
 
 **What it is held to**, beside `brief check`: every entry and question is told once, under its own id; a problem has its entry's state, a promise its state,
 proof and rows; a number that is in no record is refused; so are a decision or a problem that
-no record holds; what stays wrong after a repair is told; every session at work is told once; what the last brief had open is told again as it was, or a record is named that settles it. What is wrong goes back to the same session, three times at most.
+no record holds; what stays wrong after a repair is told; every session at work that says anything of itself or is on a step is told once; what the last brief had open is told again as it was, or a record is named that settles it. What is wrong goes back to the same session, three times at most.
 The questions' own words and the road are put in by the kit, not by the writer. A question or entry that is taken back meanwhile ends the run as failed.
 
 `<state_dir>/writer/` keeps the last one: `records.json` (what it was given), `stream.jsonl` (what Claude Code said), `runner.log`.

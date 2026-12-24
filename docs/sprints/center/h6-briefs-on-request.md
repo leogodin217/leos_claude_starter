@@ -77,7 +77,7 @@ checks it and stores it. So "decides nothing, answers nothing, changes nothing" 
 2. a problem has its entry's state; a promise its entry's state, proof and rows;
 3. a number that is in no text of the records is refused;
 4. open matters of the last brief stay under their id, as they were, or the record that settles them is named;
-5. every session at work is told once, and what a repair leaves wrong (`left`) is told where its entry says so.
+5. every session at work is told once (one that says nothing is not given), and what a repair leaves wrong (`left`) is told where its entry says so.
 
 The kit puts each question into its decision, word for word. The writer adds a name, a letter and facts to it. **The kit also puts the
 road in,** from the steps (k9-steps-and-size.md); what the writer says about it is not used.

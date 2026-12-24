@@ -149,6 +149,8 @@ def _session_faults(cfg: Config, name) -> list[str]:
     """Who works on a step is a session the kit can find: a misspelt one would never be seen at work."""
     if bad := briefs.text_faults({"session": name}, "session"):
         return bad
+    if state.is_control(cfg, name):
+        return [f"session {name}: control directs the work: name the session that does it, or none"]
     if records.load(cfg, name) or records.tmux_alive(f"{cfg.tmux_prefix}{name}"):
         return []
     return [f"session {name}: the kit knows none of that name: launch it first, then name it"]
@@ -257,7 +259,8 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | 
         bad.append(f"plan: {exc}")
     if plan and of_landing and plan != of_landing:
         bad.append(f"plan {plan}, but the session it names is of plan {of_landing}")
-    if plan and isinstance(e.get("ask"), str) and e["ask"].strip() and not same("plan", "ask", "state"):
+    if plan and isinstance(e.get("ask"), str) and e["ask"].strip() and not (
+            same("plan", "ask") and (same("state") or e.get("state") != "needs_you")):  # a worker's `ask:` line goes once it is answered
         bad += _ask_faults(cfg, e, plan)
     if plan and "road" in e and not same("plan", "road"):
         bad += _step_faults(cfg, "road", e["road"], plan)
@@ -292,7 +295,7 @@ def add(cfg: Config, given: dict, plan_name: str | None = None, after: str | Non
         base = "-".join([now[:10].replace("-", ""), *re.findall(r"[a-z0-9]+", first.lower())[:6]])
         for old in load_all(cfg):
             if re.fullmatch(rf"{re.escape(base)}(-\d+)?", old["id"]) and _given(old) == e:
-                _place(cfg, old, after)
+                _place(cfg, old, _anchor(cfg, old, after))
                 return old
         ident, n = base, 1
         while _path(cfg, ident).exists():
@@ -329,7 +332,6 @@ def change(cfg: Config, ident: str, patch: dict, sources: list[str], after: str 
         raise EntryError("an entry's kind does not change: withdraw it and add another")
     with _lock(cfg):
         e = _find(cfg, ident)
-        after = _anchor(cfg, e, after)
         cancel = "on_landing" in patch and patch["on_landing"] is None
         patch = {k: v for k, v in patch.items() if not (cancel and k == "on_landing")}
         given, waits = _given(e), {} if cancel else e.get("on_landing", {})
@@ -354,12 +356,14 @@ def change(cfg: Config, ident: str, patch: dict, sources: list[str], after: str 
                 raise EntryError("a statement does not wait for a landing: give data first, then name the landing")
             whole = _with_copies(cfg, whole)
         diff = {k: whole.get(k) for k in {**given, **whole} if whole.get(k) != given.get(k)}
+        will_wait = bool(_landings(whole["sources"]) and not _landings(given["sources"]))
+        after = _anchor(cfg, e if will_wait else {**e, "plan": whole["plan"]}, after)
         if not diff and not cancel:
             _place(cfg, e, after)
             return e
         if cancel:
             e.pop("on_landing", None)
-        if _landings(whole["sources"]) and not _landings(given["sources"]):
+        if will_wait:
             e["on_landing"] = diff
         elif diff:
             _apply(e, diff, _iso())
@@ -398,7 +402,12 @@ steps stay in it, so that one may still be named as the one before."""
 
 
 def _order(cfg: Config) -> dict[str, list[str]]:
-    return state.read_json(cfg.entries_dir / ROAD) or {}
+    """The plans stand in the order in which each got its first step."""
+    path = cfg.entries_dir / ROAD
+    order = state.read_json(path) if path.exists() else {}
+    if not isinstance(order, dict):
+        raise EntryError(f"{path} cannot be read: it holds the order of the steps")
+    return order
 
 
 def _anchor(cfg: Config, e: dict, after: str | None) -> str | None:
@@ -436,12 +445,12 @@ def _with_places(cfg: Config, found: list[dict]) -> None:
         e["place"] = count[e["plan"]] = count.get(e["plan"], 0) + 1
 
 
-def road(found: list[dict]) -> list[dict]:
+def road(cfg: Config, found: list[dict]) -> list[dict]:
     """The steps still ahead among what `select` found, in order: one plan's after the other's, the plan whose road is the
     oldest first."""
-    steps = [e for e in found if "place" in e]
-    since = {p: min((e["written"] for e in steps if e["plan"] == p), key=briefs.when) for p in {e["plan"] for e in steps}}
-    return sorted(steps, key=lambda e: (briefs.when(since[e["plan"]]), e["plan"], e["place"]))
+    order = list(_order(cfg))
+    return sorted((e for e in found if "place" in e),
+                  key=lambda e: (order.index(e["plan"]) if e["plan"] in order else len(order), e["plan"], e["place"]))
 
 
 def at_work(cfg: Config, step: dict, running: list[str]) -> str | None:

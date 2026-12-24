@@ -305,7 +305,10 @@ def entry_check(p: Procedure, cfg: Config, rec: records.Record) -> None:
     except entries.EntryError as exc:
         p.check(False, f"entries: {exc}")
         return
+    ahead = [] if named else [e["id"] for e in entries.naming(cfg, rec)]
     p.check(bool(named), f"entry {', '.join(e['id'] for e in named)} names this landing" if named else
+            f"{', '.join(ahead)} names this landing, but stays a step ahead, so nothing tells what landed: give it --state done, or "
+            f"{entries.how_to_write(rec.name)}" if ahead else
             f"no entry names this landing ({entries.LANDING}{rec.name}): {entries.how_to_write(rec.name)}")
 
 

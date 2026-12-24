@@ -76,6 +76,15 @@ class FormatTests(unittest.TestCase):
                 self.assertIn("decides: must be a whole number from 1", questions.problems(changed(LARGE, decides=n))[0])
         self.assertEqual(questions.problems(changed(LARGE, whole_list="the list")), ["whole_list: 'the list' is not file:<path>"])
 
+    def test_its_size_is_printed_where_it_is_listed_and_shown(self):
+        v = {**questions.view({"id": "x", **LARGE, "decides": 26, "whole_list": "file:~/l.md"}, questions.FULL, None, None, False)}
+        self.assertEqual(questions.short_lines(v)[0], "settles 26 things at once: file:~/l.md")
+        self.assertIn("settles: 26 things at once: file:~/l.md", questions.lines(v))
+        self.assertIn("also touches: The fence, which has the same paint.", questions.lines(v))
+        small = questions.view({"id": "x", **SMALL}, questions.FULL, None, None, False)
+        self.assertEqual((questions.short_lines(small), "settles: 1 thing" in questions.lines(small)),
+                         (["recommended: Yes, once the new ones are here."], True))
+
     def test_its_texts_are_in_plain_words(self):
         options = LARGE["options"]
         for fields, fault in (

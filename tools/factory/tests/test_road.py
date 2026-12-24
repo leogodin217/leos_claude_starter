@@ -24,7 +24,7 @@ class Road(Entries):
     def steps(self, *argv: str) -> list[tuple[int, str]]:
         """Each step ahead with its place, in the order the kit gives a brief."""
         found = self.entry("list", "--open", "--kind", "step", *argv)[1]["entries"]
-        return [(e["place"], e["what"]) for e in entries.road(found)]
+        return [(e["place"], e["what"]) for e in entries.road(self.cfg, found)]
 
     def session(self, name: str, branch: str = "till", runs: bool = True) -> None:
         records.save(self.cfg, records.Record(name=name, plan="fin", repo="composite", worktree="/w", branch=branch, brief="b",
@@ -62,6 +62,35 @@ class OrderTests(Road):
         self.step("Doors"), self.step("Windows"), self.step("Doors")
         self.assertEqual(self.steps(), [(1, "Doors"), (2, "Windows")])
 
+    def test_added_again_after_itself_is_refused_and_after_another_moves_it(self):
+        a = self.step("Doors")
+        b = self.step("Windows")
+        code, out = self.entry("add", "--after", a, given={**STEP, "what": "Doors"})
+        self.assertEqual((code, "is not another step" in out["problems"][0]), (1, True))
+        self.step("Doors", "--after", b)
+        self.assertEqual(self.steps(), [(1, "Windows"), (2, "Doors")])
+        self.assertEqual(self.set(a, "--state", "now", "--after", "start")["state"], "now")
+        self.assertEqual(self.steps(), [(1, "Doors"), (2, "Windows")], "a change and a move in one")
+
+    def test_a_step_that_goes_to_another_plan_follows_a_step_of_that_one(self):
+        self.second_plan()
+        a, b = self.step("Doors", "--plan", "fin"), self.step("Attic", "--plan", "b")
+        self.step("Beams", "--plan", "b")
+        c = self.step("Windows", "--plan", "fin")
+        code, out = self.entry("set", c, "--file", "-", "--after", a, given={"plan": "b"})
+        self.assertEqual((code, "is not another step of plan b" in out["problems"][0]), (1, True))
+        self.set(c, "--after", b, given={"plan": "b"})
+        self.assertEqual(self.steps("--plan", "b"), [(1, "Attic"), (2, "Windows"), (3, "Beams")])
+
+    def test_an_order_that_cannot_be_read_is_named_and_not_written_over(self):
+        self.step("Doors")
+        path = self.cfg.entries_dir / entries.ROAD
+        path.write_text("{")
+        code, out = self.entry("list")
+        self.assertEqual((code, out["problems"]), (1, [f"{path} cannot be read: it holds the order of the steps"]))
+        self.assertEqual(self.entry("add", given={**STEP, "what": "Windows"})[0], 1)
+        self.assertEqual(path.read_text(), "{")
+
     def test_what_after_may_not_name(self):
         a, problem = self.step("Doors"), self.add(PROBLEM)["id"]
         before = self.snapshot_files()
@@ -78,12 +107,14 @@ class OrderTests(Road):
     def test_each_plan_has_its_own_road_and_the_older_one_comes_first(self):
         self.second_plan()
         self.at("2026-12-22T09:00")
-        self.step("Zinc roof", "--plan", "fin")
+        roof = self.step("Zinc roof", "--plan", "fin")
         self.at("2026-12-23T09:00")
         b = self.step("Attic", "--plan", "b")
         self.step("Beams", "--plan", "fin")
         self.assertEqual(self.steps(), [(1, "Zinc roof"), (2, "Beams"), (1, "Attic")])
         self.assertEqual(self.steps("--plan", "b"), [(1, "Attic")])
+        self.set(roof, "--state", "done")
+        self.assertEqual(self.steps(), [(1, "Beams"), (1, "Attic")], "a road is as old as its first step, done or not")
         code, out = self.entry("add", "--plan", "fin", "--after", b, given=STEP)
         self.assertEqual((code, "is not another step of plan fin" in out["problems"][0]), (1, True))
 
@@ -95,6 +126,7 @@ class FieldTests(Road):
                              ({**STEP, "sources": []}, "no sources"), ({**STEP, "what": "PR #4 lands"}, "what uses 'PR #4'"),
                              ({**STEP, "session": ["a"]}, "session is not text"),
                              ({**STEP, "session": "tst-typo"}, "session tst-typo: the kit knows none of that name"),
+                             ({**STEP, "session": "control-fin"}, "session control-fin: control directs the work"),
                              ({**STEP, "ask": "3f2a9c1b7d04"}, "plan fin has no question of that id")):
             with self.subTest(words=words):
                 self.refused(given, words)
@@ -105,6 +137,24 @@ class FieldTests(Road):
         records.record_path(self.cfg, "tst-a").unlink()
         (self.root / "tmux.json").unlink()
         self.assertEqual(self.set(ident, "--state", "next")["state"], "next")
+
+    def test_a_step_moves_on_when_the_line_it_waited_for_is_gone(self):
+        self.add_tmux("claude-tst-a", self.root)
+        line = self.control / "status" / "tst-a.md"
+        line.write_text("session: tst-a\nask: may I drop the old till?\n")
+        ident = self.step("Doors", ask=state.ask_id("tst-a", "may I drop the old till?"))
+        line.write_text("session: tst-a\nask: none\n")
+        self.assertEqual(self.set(ident, "--state", "done")["state"], "done")
+
+    def test_a_problem_outlives_the_step_it_blocks_and_only_a_step_of_its_plan_is_one(self):
+        self.second_plan()
+        step, other, no_step = self.step("Doors", "--plan", "fin"), self.step("Attic", "--plan", "b"), self.add({**DONE, "plan": "fin"})["id"]
+        ident = self.add({**PROBLEM, "plan": "fin", "road": step})["id"]
+        for road in (other, no_step):
+            code, out = self.entry("set", ident, "--file", "-", given={"road": road})
+            self.assertEqual((code, "plan fin has no step of that id" in out["problems"][0]), (1, True))
+        self.entry("withdraw", step, "no doors")
+        self.assertEqual(self.set(ident, "--state", "handled")["state"], "handled")
 
     def test_the_road_a_problem_or_a_question_names_is_there(self):
         self.assertIn("road 'doors': plan fin has no step of that id", self.refused({**PROBLEM, "road": "doors"})[0])
@@ -141,6 +191,9 @@ class WorkTests(Road):
         self.assertEqual(entries.at_work(self.cfg, step, ["tst-a", "tst-b"]), "tst-a")
         self.assertEqual(entries.at_work(self.cfg, step, ["tst-c", "tst-b"]), "tst-b")
         self.assertIsNone(entries.at_work(self.cfg, step, ["tst-c"]))
+        records.save(self.cfg, records.Record(name="tst-d", plan="fin", repo="forge", worktree="/w", branch="till", brief="b",
+                                              continuation=None, tmux="claude-tst-d", started=1.0, origin="launch"))
+        self.assertIsNone(entries.at_work(self.cfg, step, ["tst-d"]), "a branch of that name in another repo is other work")
         self.assertIsNone(entries.at_work(self.cfg, {}, ["tst-c"]))
 
     def test_orient_shows_the_road_and_names_a_session_that_no_longer_runs(self):

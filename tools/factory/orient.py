@@ -175,7 +175,7 @@ def _copies(cfg: Config, short: str) -> list[str]:
 def _road(cfg: Config, short: str, running: list[str]) -> list[str]:
     """The plan's steps still ahead, as the owner's brief will have them, and whether somebody works on each."""
     try:
-        steps = entries.road(entries.select(cfg, open_too=True, kind="step", plan=short)["entries"])
+        steps = entries.road(cfg, entries.select(cfg, open_too=True, kind="step", plan=short)["entries"])
     except (entries.EntryError, records.SessionError) as exc:
         return [f"road: {exc}", ""]
     if not steps:

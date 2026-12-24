@@ -427,6 +427,7 @@ class RecordsTests(Shed):
                                               started=datetime.fromisoformat("2026-01-02T10:00").timestamp()))
         lamp = self.add("10:50", kind="done", title="A lamp hangs", detail="At last.", sources=["landing:tst-lamp"])
         entries.change(self.cfg, self.door, {"state": "handled", "again": "No."}, ["landing:tst-lamp"])
+        entries.change(self.cfg, self.varnish, {"state": "done"}, ["landing:tst-lamp"])
         given = writer.gather(self.cfg)
         self.assertNotIn(lamp, [e["id"] for e in given["entries"]])  # it has not landed
         self.merge("composite", 8, "2026-01-02T09:59:00", "Other work on a branch of that name", "lamp")
@@ -436,6 +437,13 @@ class RecordsTests(Shed):
         by_id = {e["id"]: e for e in given["entries"]}
         self.assertEqual((by_id[lamp]["sources"], by_id[self.door]["state"]), (["pr:composite#9"], "handled"))
         self.assertEqual(entries._find(self.cfg, lamp)["sources"], ["landing:tst-lamp"])  # the entry itself waits for `land`
+        self.assertEqual((by_id[self.varnish]["state"], [r["id"] for r in given["road"]]), ("done", [self.opens]))
+        reply = self.reply()
+        reply["problems"][0].update(state="handled")
+        reply["done"].append({"id": "lamp", "entry": [lamp, self.varnish], "title": "A lamp hangs", "detail": "At last.", "sources": ["pr:composite#9"]})
+        reply["also_landed"].append({"what": "Other work", "sources": ["pr:composite#8"]})
+        self.plan(replies=[reply])
+        self.assertEqual(self.run_here()["why"], None, "and a brief can tell all of it")
 
     def test_the_sessions_that_run_are_given_and_control_is_not(self):
         (self.control / "status" / "tst-a.md").write_text("session: tst-a\ntask: the shelves\ndoing: sanding\nwaiting on: glue\n")
@@ -642,6 +650,35 @@ class NeverStuckTests(Shed):
         self.assertEqual(job["why"], None)
         return briefs.load(self.cfg, job["brief"])
 
+    def test_a_road_that_moves_while_it_is_written_ends_the_run_at_once(self):
+        entries.change(self.cfg, self.varnish, {"state": "done"}, [])
+        reply = self.reply()
+        reply["done"][0]["entry"] = [self.shelves, self.varnish]
+        for move in (lambda: entries.change(self.cfg, self.varnish, {"state": "now"}, []),
+                     lambda: entries.withdraw(self.cfg, self.varnish, "no varnish")):
+            self.plan(replies=[{**reply, "done": []}], waits=True)
+            self.brief("write")
+            self.until("writing")
+            move()
+            self.go()
+            self.assertEqual(self.until("ready", "failed")["why"], "A question or an entry was taken back while the brief was being written. Ask again.")
+            self.assertEqual(len(self.heard()), 1)
+            reply = self.reply()  # for the second time the step is ahead, and so on the road
+
+    def test_a_road_of_the_wrong_kind_from_the_writer_is_refused_and_not_a_crash(self):
+        said = {"decisions": [{"id": "a", "road": {"to": ["x"]}}, {"id": "b", "road": ["x"]}, {"id": "c", "road": "x"}], "problems": [{"road": ["x"]}]}
+        writer._filled(said, {}, [], {})
+        self.assertEqual(said, {"decisions": [{"id": "a"}, {"id": "b", "road": ["x"]}, {"id": "c", "road": "x"}], "problems": [{}], "road": []},
+                         "what is left `brief check` refuses by name")
+
+    def test_what_stays_wrong_in_a_matter_of_the_last_brief_is_told_again(self):
+        self.store({**self.last, "written_at": "2026-01-02T07:20", "problems": [{**self.last["problems"][0], "left": "Holes."}]})
+        reply = self.reply()
+        self.plan(replies=[reply])
+        self.assertIn("left: its record says what stays wrong: 'Holes.'", self.run_here()["why"])
+        reply["problems"][1]["left"] = "Holes."
+        self.assertEqual(self.ready(reply)["problems"][1]["left"], "Holes.")
+
     def test_a_step_with_a_word_that_joined_the_configuration_since(self):
         self.cfg_path.write_text(self.cfg_path.read_text() + '\n[brief]\nwords = ["varnish"]\n')
         self.cfg = config.load(self.cfg_path)
@@ -768,7 +805,7 @@ class ReadTests(Shed):
     def left(self) -> list[str]:
         """What is unread, beside the two steps ahead, which stay whatever is read."""
         _, out = self.entry("list", "--unread")
-        self.assertEqual([e["id"] for e in entries.road(out["entries"])], [self.varnish, self.opens])
+        self.assertEqual([e["id"] for e in entries.road(self.cfg, out["entries"])], [self.varnish, self.opens])
         return sorted(e["id"] for e in out["entries"] if e["kind"] != "step")
 
     def test_reading_clears_what_the_brief_covered_and_what_is_open_stays(self):

@@ -34,8 +34,8 @@ withdrawn as a problem is. Open until `done`.
 
 The page draws all of these already (`format-requests.md`, 5), but for `plan`.
 
-`working_now` is the writer's: the status files are in the sessions' words, and it says them in the owner's. Each session is told once. One whose
-status file says `phase: done` is at no work.
+`working_now` is the writer's: the status files are in the sessions' words, and it says them in the owner's. Each session is told once, but for
+one that says nothing of itself and is on no step. One whose status file says `phase: done` is at no work.
 
 A step that is done is told once, by the `done` or `also_landed` item that tells its result.
 
@@ -54,6 +54,25 @@ the whole list: …" beside the question, not after the reasons.
 
 `left` on a problem, in any state. The writer must tell it where the entry has it, and may not where it has none. **A handled problem with
 something left is not open:** it is told in the brief that tells the repair, and leaves when that is read.
+
+## The trial's day once more
+
+Practice state `~/.local/state/factory/center-practice-brief/` (README there). A fresh agent that had the raw records of 23 December 06:43 and the new control
+skill, and neither code nor the later answers, wrote the road, gave each question its size and corrected what fell short. The writer then wrote the
+day (run 7: 2 min 9 s) and the fifty minutes after it (run 9: 47 s; run 8 had a record that the replay script had damaged, and the writer
+said so under `missing`). Both were right at the first reply. Another fresh reader compared them with the briefs written by hand, not told which was which:
+
+| | By hand | From entries |
+|---|---|---|
+| Road, 06:45 | Six short lines; leaves out the speed work that the next step waits for | All the plan's steps, right states, right order; its lines are 20 to 30 words, "right but heavy" |
+| Who works now, 06:45 | Names a session that had landed three minutes before; no progress | The two that ran, with their progress |
+| The large question | 28, 26 or a marked list; says honestly that waiting costs nothing yet. No path to the list, no breakdown, three more decisions behind "part B" | "It settles 26 things at once", 6, 9 and 11 by kind, the path, what else it touches, "all but the ones you name". Did not say that the recommendation is control's own; "if you wait" sounds more urgent than it is |
+| Road and work, 07:39 | Two of three sessions belong to no step; one had just handed over | Every session is at a step, the relaunched one under its new name; "live feeds carry real values (now)" says too much |
+
+"Morning A and later B are better on every point compared": both are the ones from entries. Mended since: a step is a few words (the skill; run 9 has it), and the text names control
+where the recommendation is its own. What is left is how control words an entry, not what an entry can hold.
+
+`left` was used in run 9 (prices repaired, the published copies not made again yet) and told rightly in both problems.
 
 ## Decisions
 
@@ -80,7 +99,7 @@ something left is not open:** it is told in the brief that tells the repair, and
    told in every brief and "I've read this" would clear nothing); a word of the owner on it, as on `beyond` (a question should ask for that). The line: what somebody
    will still do keeps the problem from being handled; what nobody will do is `left`.
 11. **A landing needs more than a step that stays ahead.** Lost: any kind counts, as before (the brief would know that landing by its title only).
-12. **Several plans: one road after the other, each with its `plan`,** the plan whose road is oldest first. Lost: one mixed road (it would say that one plan's steps
+12. **Several plans: one road after the other, each with its `plan`,** the plan that wrote its first step first. Lost: one mixed road (it would say that one plan's steps
    wait for the other's).
 
 Escalations: none.

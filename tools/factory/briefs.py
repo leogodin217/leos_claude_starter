@@ -121,7 +121,7 @@ def _decision_faults(d: dict) -> list[str]:
 
 FAULTS = {
     "decisions": _decision_faults, "problems": problem_faults, "done": done_faults, "promises": promise_faults,
-    "also_landed": lambda x: text_faults(x, "what"), "road": lambda x: text_faults(x, "what") + _choice(x, "state", STEP_STATES),
+    "also_landed": lambda x: text_faults(x, "what"), "road": lambda x: text_faults(x, "what", *(k for k in ("id", "plan") if k in x)) + _choice(x, "state", STEP_STATES),
     "working_now": lambda x: text_faults(x, "session", "what"),
 }
 NAMES = {"decisions": "decision", "problems": "problem", "promises": "promise"}
@@ -197,7 +197,7 @@ def faults(cfg: Config, b) -> list[str]:
         bad.append("two decisions share an id")
     bad += [f"problem {p.get('id')}: needs you, but no decision asks" for p in b["problems"]
             if p.get("state") == "needs_you" and p.get("decision") not in asked]
-    ahead = {r.get("id") for r in b["road"]}
+    ahead = [r.get("id") for r in b["road"]]  # a list: what a writer gives may be no text, and have no hash
     bad += [f"{named(part, x)}: road {i!r} is no step of the road" for part in ("decisions", "problems") for x in b[part]
             for i in on_road(x) if i not in ahead]
     known = {r.name for r in cfg.told_repos()}
@@ -293,6 +293,12 @@ def is_ahead(step: dict) -> bool:
     return step["state"] != STEP_DONE
 
 
+def is_landing(step: dict) -> bool:
+    """It is done with the landing it waits for. `land` may be between the merge and the entries, and a merge by hand settles none:
+    a brief written then tells it as done, and whether the merge is there the writer's records say (entries._as_landed)."""
+    return step.get("on_landing", {}).get("state") == STEP_DONE
+
+
 def told_entries(x: dict) -> list:
     """The ids of the entries this part of a brief tells: its `entry` is one, or a list when it tells several."""
     named = x.get("entry", [])
@@ -306,7 +312,7 @@ def _entry_faults(cfg: Config, part: str, x: dict) -> list[str]:
         return ["entry is not one entry's id"]
     told = [(i, _entry(cfg, i)) for i in told_entries(x)]
     return [f"no {TELLS[part][0]} has the entry {i!r}" for i, e in told if e.get("kind") not in TELLS[part]] + [
-        f"the step {i!r} is not done" for i, e in told if e.get("kind") == "step" and is_ahead(e)]
+        f"the step {i!r} is not done" for i, e in told if e.get("kind") == "step" and is_ahead(e) and not is_landing(e)]
 
 
 def check(cfg: Config, b) -> tuple[list[str], int]:
@@ -357,7 +363,7 @@ def text(b: dict) -> str:
         out += [f"**{n}. {d['question']}** {d['why_now']}{_size(d)}", ""]
         out += [f"- **{o['label']}**{' (recommended)' if o['id'] == d['recommended'] else ''}: {o['result']}"
                 for o in d["options"]]
-        by = f" *Recommended by {d['recommended_by']}.*" if d.get("recommended_by") else ""
+        by = f" *Recommended by {d.get('recommended_by') or 'control'}.*"
         out += ["", f"Why: {d['because']}{by} {' '.join(d['evidence'])}", "", f"If you wait: {d['waiting_costs']}", ""]
     small = [d for d in b["decisions"] if d["weight"] == "small"]
     if small:

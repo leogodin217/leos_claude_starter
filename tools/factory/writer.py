@@ -217,7 +217,7 @@ def gather(cfg: Config) -> dict:
     found = entries.select(cfg, since=start, open_too=True, until=now, merged=landed)["entries"]
     asked, last = _full(cfg), _last(cfg)
     sessions = _sessions(cfg)
-    ahead = entries.road(found)
+    ahead = entries.road(cfg, found)
     road = [_step(cfg, e, [s["session"] for s in sessions]) for e in ahead]
     for s in sessions:
         if mine := [r["what"] for r in road if r.get("session") == s["session"]]:
@@ -340,7 +340,7 @@ def _filled(said: dict, asked: dict[str, dict], road: list[dict], blocks: dict[s
                     for s in road]
     for d in _dicts(said.get("decisions")):
         for x in (d, *_dicts(d.get("options"))):  # a step that was reached since: the work begins now, or belongs nowhere
-            spot = {k: i for k, i in x.pop("road").items() if i in ahead} if isinstance(x.get("road"), dict) else {}
+            spot = {k: i for k, i in x.pop("road").items() if isinstance(i, str) and i in ahead} if isinstance(x.get("road"), dict) else {}
             if "to" in spot:
                 x["road"] = spot
     for p in _dicts(said.get("problems")):
@@ -600,9 +600,10 @@ def write(cfg: Config, ident: str, deadline: float) -> dict:
 
 def _changed(cfg: Config, given: dict) -> bool:
     """A record the writer was given is not one any more, so no correction can make its brief right."""
-    there, asked = {e["id"] for e in entries.load_all(cfg)}, _full(cfg)
+    there, asked = {e["id"]: e for e in entries.load_all(cfg)}, _full(cfg)
+    again = lambda e: e["kind"] == "step" and briefs.is_ahead(there[e["id"]]) and not briefs.is_landing(there[e["id"]])
     closed = lambda q: asked[q]["state"] if q in asked else questions.WITHDRAWN
-    return any(e["id"] not in there for e in given["entries"] + given["road"]) or any(
+    return any(e["id"] not in there for e in given["entries"] + given["road"]) or any(map(again, given["entries"])) or any(
         q["state"] not in SETTLED and closed(q["ask"]) in (questions.WITHDRAWN, questions.REPLACED) for q in given["questions"])
 
 

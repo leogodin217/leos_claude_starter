@@ -110,6 +110,16 @@ class TextTests(Briefs):
         self.assertIn(f"## The road to the release\n\nPlan shop:\n\n{one}\nPlan list:\n\n1. The list is printed\n",
                       self.brief("show", "-")[1])
 
+    def test_a_recommendation_without_a_name_is_controls_own_and_the_text_says_so(self):
+        self.assertIn("*Recommended by control-bakery.*", self.brief("show", "-")[1])
+        del self.b["decisions"][0]["recommended_by"]
+        self.assertIn("Why: A list should not promise what is not there. *Recommended by control.* Nobody", self.brief("show", "-")[1])
+
+    def test_a_plan_is_a_name_and_no_text_of_the_page(self):
+        self.b["road"][0]["plan"] = "k3"
+        self.b["road"][0]["what"] = "K3 is in"
+        self.assertEqual([f for f in self.faults() if f.startswith("road")], ["road part: what uses 'K3'"])
+
     def test_a_file_the_text_cannot_be_made_from_is_refused_by_name(self):
         del self.b["problems"][0]["cost"]
         code, out = self.brief("show", "-")
@@ -182,6 +192,10 @@ class CheckTests(Briefs):
             (put("promises", 2, proof="felt"), "promise rye-list: proof 'felt' is not one of compared, fingerprint, "
                                                "reported"),
             (put("road", 0, state=None), "road part: state None is not one of now, next, later, yours"),
+            (put("road", 0, id=["x"]), "road ['x']: id is not text"),
+            (put("road", 0, plan=["x"]), "road part: plan is not text"),
+            (put("problems", 1, road=["part"]), "problem slow: road ['part'] is no step of the road"),
+            (put("decisions", 0, road={"to": ["part"]}), "decision rye: road ['part'] is no step of the road"),
             (put("road", 0, state="done"), "road part: state 'done' is not one of now, next, later, yours"),
             (put("problems", 1, left=" "), "problem slow: no left"),
             (put("problems", 1, road="opens"), "problem slow: road 'opens' is no step of the road"),
