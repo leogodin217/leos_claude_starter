@@ -369,7 +369,7 @@ by a stored brief whose period reaches the promise's last change. The brief's pr
 **A landing that changes published data needs a statement.** The kit does not guess: a `[[repos.goldens]]` entry with
 `data = true` says that each of its files is the fingerprint of one published dataset, named by the file's name without
 its ending. When the branch moves such a file, `land` asks for a promise that names the landing and states that dataset,
-from before the first commit that moved the file. A change of descriptions only counts too; its statement is short
+from before the first commit that moved the file; a late one beside it refuses too. A change of descriptions only counts too; its statement is short
 (`"changes": [], "rest": "same"`). `--override` lands without one and puts the reason in DECISIONS. A repo that keeps no
 such file is not stopped: there the brief has to ask.
 

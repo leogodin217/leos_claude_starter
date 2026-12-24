@@ -5,6 +5,7 @@ a dataset: whether a table or a column is there, and what came of it, is the com
 
 from __future__ import annotations
 
+import math
 import re
 
 FIELDS = ("sets", "changes", "numbers", "same", "rest", "because")
@@ -18,11 +19,14 @@ RESTS = ("same", "moves")
 MOVES = ("up", "down", "same")
 WITHIN_PCT = 15
 """How far from `about` still counts as met, when a statement does not say."""
-NAME = re.compile(r"[a-z0-9][a-z0-9_-]*")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
 
 def _number(x) -> bool:
-    return isinstance(x, (int, float)) and not isinstance(x, bool)
+    try:
+        return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
+    except OverflowError:  # a whole number no float can hold
+        return False
 
 
 def _text(x) -> bool:
@@ -61,7 +65,8 @@ def _items(data: dict, key: str, allowed: tuple, needs: tuple, sets: list[str]) 
         out.append((label, x))
         bad += [f"{label} has no field {k!r}: it has {', '.join(allowed)}" for k in x if k not in allowed]
         bad += [f"{label} has no {k}" for k in needs if not _text(x.get(k))]
-        bad += [f"{label}: {k} is not text" for k in ("where",) if k in x and not _text(x[k])]
+        if "where" in x and not _text(x["where"]):
+            bad.append(f"{label}: where is not text")
         if "set" in x and x["set"] not in sets:
             bad.append(f"{label}: set {x['set']!r} is not one of {', '.join(sets)}")
         columns = x.get("columns")
@@ -85,9 +90,16 @@ def _change_faults(label: str, x: dict) -> list[str]:
     return bad
 
 
+def _anything(x: dict) -> bool:
+    """A change after which a script has nothing to hold against the data: every column, or every table's rows."""
+    whole = lambda name: isinstance(name, str) and not name.strip("* ")
+    every_column = "columns" not in x or (isinstance(x["columns"], list) and any(map(whole, x["columns"])))
+    return x.get("how") == "anything" or (whole(x.get("table")) and every_column)
+
+
 def _number_faults(label: str, x: dict, sets: list[str]) -> list[str]:
     bad = [f"{label}: expect {f}" for f in _expect_faults(x.get("expect"), moves=True)]
-    if _text(x.get("measure")) and (not re.match(r"\s*(select|with)\b", x["measure"], re.I) or ";" in x["measure"]):
+    if _text(x.get("measure")) and (not re.match(r"\s*(select|with)\b", x["measure"], re.I) or ";" in re.sub(r"'[^']*'", "", x["measure"])):
         bad.append(f"{label}: measure is not one select that gives one number")
     if "before" in x and not _number(x["before"]):
         bad.append(f"{label}: before is not a number (leave it out when there is none)")
@@ -108,7 +120,7 @@ def faults(data) -> list[str]:
     for s in given:
         bad += [f"data: a dataset has no field {k!r}: it has {', '.join(SET)}" for k in s if k not in SET]
         if not isinstance(s.get("name"), str) or not NAME.fullmatch(s["name"]):
-            bad.append(f"data: dataset name {s.get('name')!r} is not lowercase letters, digits, - and _")
+            bad.append(f"data: dataset name {s.get('name')!r} is not letters, digits, - _ and .")
         if "old" in s and not _text(s["old"]):
             bad.append(f"data: old of {s.get('name')} is not a path (leave it out for a new dataset)")
     if len(set(names)) != len(names):
@@ -127,7 +139,7 @@ def faults(data) -> list[str]:
         bad.append("data: the rest moves: say why (because)")
     elif rest == "same" and ("same" in data or "because" in data):
         bad.append("data: same and because are for a rest that moves")
-    if (rest == "moves" or any(x.get("how") == "anything" for _, x in changes)) and not data.get("numbers"):
+    if (rest == "moves" or any(_anything(x) for _, x in changes)) and not data.get("numbers"):
         bad.append("data leaves nothing to check: where anything may move, give at least one number")
     return bad
 
@@ -155,17 +167,17 @@ def _expected(x: dict) -> str:
     if "is" in x:
         return f"should be {x['is']:,}"
     if "about" in x:
-        return f"should be about {x['about']:,} (within {x.get('within_pct', WITHIN_PCT):g} %)"
+        return f"should be about {x['about']:,} (within {x['within_pct']:g} %)"
     return "should be " + " and ".join(f"at {k[3:]} {x[k]:,}" for k in ("at_least", "at_most") if k in x)
 
 
 def text(data: dict) -> list[str]:
-    """A checked statement in lines the owner can read."""
+    """A stored statement (`written_out`) in lines the owner can read."""
     of = lambda x: f" ({x['set']})" if "set" in x else ""
     sets = ", ".join(s["name"] + (f" (old copy: {s['old']})" if "old" in s else " (new)") for s in data["sets"])
     out = [f"In {sets}:"]
     for x in data["changes"]:
-        how = HOWS[x.get("how", "values")]
+        how = HOWS[x["how"]]
         out.append(f"changes{of(x)}: {x['what']}" + (f" [{how}]" if how else "")
                    + (f"; the number of rows {_expected(x['rows'])}" if "rows" in x else ""))
     for x in data.get("numbers", []):

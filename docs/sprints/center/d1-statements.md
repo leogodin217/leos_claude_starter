@@ -39,7 +39,7 @@ An expectation is one of:
 The kit writes `how` and `within_pct` out when it stores a statement, so a script needs no defaults.
 
 **What is refused**, beside a missing or misspelt field: `rest: moves`, or a change `anything`, in a statement without a
-number. "Every table moves" is what the shipping sprint's allowed-moves file said, and a script had nothing to check.
+number, and so is every column or row of table `*`. "Every table moves" is what the shipping sprint's allowed-moves file said, and a script had nothing to check.
 
 ### Tried on real promises
 
@@ -73,7 +73,9 @@ landing, and it is taken back with it. So `add`, `set`, `withdraw`, `list` and t
 
 **Before the work, and then fixed.** `data` can be given and changed only while the promise is undone (`not_decided`,
 `not_done`) and names no pull request. A change keeps the old statement and its time in `changes`. `entry list --json`
-gives `stated`, when the statement took its present form, to hold against the time the new data was made.
+gives `stated`, when the statement took its present form, to hold against the time the new data was made. A statement
+never waits for a landing: `data` is given first, and the landing named afterwards. A changed statement that names the
+path again means the copy taken then, not what is at the path today.
 
 **When control writes it:** when it accepts the plan, or at the latest the report that comes before the data is made
 (`EDITS READY`). The session writes it, because it knows the tables; `factory entry check FILE` tells it whether the
@@ -109,12 +111,12 @@ They stay apart. A fingerprint cannot say how a price moved, and a statement doe
 **When and by whom:** the kit takes it while it stores the promise, so it cannot be forgotten and is what the
 predictions were made on. **Where:** `<state_dir>/copies/<dataset>-<fingerprint>/`, read only, with a record beside it
 (`.json`: from where, when, every file's fingerprint). The same content is kept once, whoever asks. Each copied file is
-held against its original; an original that changes meanwhile, or a disk that would keep under 10 GB free, is refused.
+held against its original; an original that changes or gets a file meanwhile, or a disk that would keep under 10 GB free, is refused.
 
 **When it may go:** when every promise that holds it is withdrawn, or is settled (not undone, and nothing that sticks out
 waits for the owner's word) **and told by a stored brief** whose period reaches the promise's last change. A brief's
 promise names its entry for that: a new optional field, `entry`. `factory copy list` says what each copy waits for;
-`factory copy remove ID` removes one that may go and refuses otherwise. Nothing is removed by itself. The record stays.
+`factory copy remove ID` removes one that may go and refuses otherwise. Nothing is removed by itself. The record stays. A copy or a removal that dies half way is never taken for a whole copy.
 
 ## 3. A landing that changes data
 
@@ -129,7 +131,8 @@ data = true
 ```
 
 When the branch moves such a file, `land` asks that a promise with a statement for that dataset names the landing, and
-that it was stated before the first commit that moved the file. Otherwise it refuses, and says what to write.
+that every such statement is from before the first commit that moved the file (one late statement beside an early one
+would excuse whatever was found meanwhile). Once a landing has begun, no statement of it changes. Otherwise it refuses, and says what to write.
 `--override` covers it: a statement written after the result is no statement, so the honest way out is a reason, which
 goes into DECISIONS. `check-goldens` names the datasets that moved, so it shows before acceptance.
 
@@ -178,4 +181,5 @@ needs exactly that knowledge (what a record's key is, that history repeats a col
 8. **No way around `copy remove`'s refusal.** Withdraw the promise or write the brief. Would change it: a full disk.
 9. **`data = true` on goldens.** Lost: reading paths or the session's text (guessing); a flag at `launch` (a session that
    finds it must change data has no flag); every golden (fixture worlds are nobody's data).
-10. **`land` compares times.** Lost: only noting a late statement. Would change it: rebases that keep old times.
+10. **`land` compares times.** Lost: only noting a late statement. Would change it: rebases that keep old times
+    (`git commit --amend` does, so a statement made between the two is refused, and needs the override).

@@ -177,6 +177,13 @@ def faults(cfg: Config, b) -> list[str]:
     return bad + [f"source {x}: it has not landed" for x in sorted(waiting)]
 
 
+def _is_promise(cfg: Config, ident) -> bool:
+    if not isinstance(ident, str) or not re.fullmatch(r"[a-z0-9-]+", ident):
+        return False
+    e = state.read_json(cfg.entries_dir / f"{ident}.json") or {}
+    return e.get("kind") == "promise" and not e.get("withdrawn")
+
+
 def check(cfg: Config, b) -> tuple[list[str], int]:
     """Every fault of a brief, and how many landings its period had."""
     if bad := _shape(b):
@@ -185,9 +192,8 @@ def check(cfg: Config, b) -> tuple[list[str], int]:
     # Everything that landed in the period is somewhere in the brief (rule 2).
     landed, unread = landings(cfg, b)
     # The entry it names is what lets go of the old copy (entries.kept_copies).
-    bad += [f"promise {p.get('id')}: no entry {p['entry']!r}" for p in b["promises"] if "entry" in p
-            and not (isinstance(p["entry"], str) and re.fullmatch(r"[a-z0-9-]+", p["entry"])
-                     and (cfg.entries_dir / f"{p['entry']}.json").exists())]
+    bad += [f"promise {p.get('id')}: no promise has the entry {p['entry']!r}" for p in b["promises"]
+            if "entry" in p and not _is_promise(cfg, p["entry"])]
     bad += unread + [f"landed but not told: {x}" for x in sorted(landed - _told(b))]
     # Finished work belongs to this period. A promise may be proven later than its work landed.
     bad += [f"told but not landed in the period: {x}" for x in sorted(_told([b["done"], b["also_landed"]]) - landed)]

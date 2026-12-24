@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from factory import briefs, config, copies, entries, statements
+from factory import briefs, config, copies, entries, goldens, statements
 from factory.tests._kit import Kit
 from factory.tests._support import TOOLS
 from factory.tests.test_goldens import golden
@@ -53,6 +53,8 @@ class FormTests(unittest.TestCase):
                      but(rest="moves", because="The shop starts anew.", same=[{"what": "Names", "table": "stock",
                                                                                "columns": ["name"]}]),
                      number(expect={"moves": "down"}, before=None), number(expect={"about": 5, "within_pct": 1}),
+                     number(measure="select count(*) from stock where name = 'a;b'"), but(sets=[{"name": "Shop.v2"}]),
+                     {**change(table="*", columns=["number"]), "numbers": []},
                      but(sets=[{"name": "shop"}, {"name": "till-2"}], numbers=[{**DATA["numbers"][0], "set": "till-2"}])):
             with self.subTest(data=data):
                 self.assertEqual(statements.faults(data), [])
@@ -60,7 +62,7 @@ class FormTests(unittest.TestCase):
     def test_each_fault_is_named(self):
         for data, words in (
                 (5, "data is not {sets"), (but(sets=None), "data names no dataset"), (but(sets=[]), "names no dataset"),
-                (but(sets=[{"name": "The Shop"}]), "dataset name 'The Shop' is not lowercase"),
+                (but(sets=[{"name": "The Shop"}]), "dataset name 'The Shop' is not letters"),
                 (but(sets=[{"name": "shop", "old": 5}]), "old of shop is not a path"),
                 (but(sets=[{"name": "shop", "new": "x"}]), "a dataset has no field 'new'"),
                 (but(sets=[{"name": "shop"}] * 2), "names a dataset twice"),
@@ -86,6 +88,8 @@ class FormTests(unittest.TestCase):
                 (number(expect={"moves": "sideways"}), "moves 'sideways' is not one of up, down, same"),
                 (number(expect={"about": 5, "within_pct": -1}), "within_pct is below 0"),
                 (number(expect={"at_least": 3, "at_most": 2}), "at_least is above at_most"),
+                (number(expect={"about": 5, "within_pct": 10**400}), "is not a number"),
+                (number(expect={"is": float("nan")}), "is not a number"),
                 (number(before="129.99"), "before is not a number"),
                 (but(sets=[{"name": "shop"}, {"name": "till"}]), "numbers 1 does not say of which dataset"),
                 (but(rest=None), "rest None is not one of same, moves"),
@@ -98,6 +102,8 @@ class FormTests(unittest.TestCase):
 
     def test_a_statement_that_leaves_nothing_to_check_is_refused(self):
         for data in (but(rest="moves", because="All of it.", numbers=None),
+                     {**change(table="*", columns=["*"]), "numbers": []},
+                     {**change(table="*", columns=None, how="gone"), "numbers": []},
                      {**change(how="anything", columns=None, table="*"), "numbers": []}):
             self.assertEqual(statements.faults(data),
                              ["data leaves nothing to check: where anything may move, give at least one number"])
@@ -114,7 +120,7 @@ class FormTests(unittest.TestCase):
             "number (shop): Orders: is 1,454 now and should be about 1,500 (within 15 %)",
             "number (till): Queues: should be at most 3",
             "stays: The names", "the rest may move: The shop starts anew."])
-        self.assertEqual(statements.text(but(changes=[], numbers=None))[-1], "nothing changes")
+        self.assertEqual(statements.text(statements.written_out(but(changes=[], numbers=None)))[-1], "nothing changes")
 
     def test_the_real_promises_of_the_design_pass(self):
         files = sorted(EXAMPLES.glob("*.json"))
@@ -235,13 +241,22 @@ class PromiseTests(Shop):
         (self.root / "empty").mkdir()
         (self.root / "linked").mkdir()
         (self.root / "linked" / "shop").symlink_to(self.data)
-        for old, words in ((str(self.root / "nothing"), "nothing is at"), ("published/shop", "is not a full path"),
+        for old, words in ((str(self.root / "nothing"), "nothing is at"), ("~nobody-here/shop", "~nobody-here/shop: "), ("published/shop", "is not a full path"),
                            (str(self.root / "empty"), "nothing is at"), (str(self.root / "linked"), "is a link to a folder"),
                            ("shop-0123456789ab", "no copy shop-0123456789ab of shop is kept")):
             with self.subTest(old=old):
                 self.refused("add", given=with_old(old), words=words)
         ident = self.ok("add", given=self.promise())["data"]["sets"][0]["old"]
         self.refused("add", given=self.promise(but(sets=[{"name": "till", "old": ident}])), words="of till is kept")
+
+
+    def test_a_changed_statement_that_names_the_path_again_keeps_the_copy_it_had(self):
+        e = self.ok("add", given=self.promise())
+        self.make_shop(self.data, 1.89)  # the data was made again in its place
+        new = self.ok("set", e["id"], "--file", "-", given={"data": but(
+            sets=[{"name": "shop", "old": str(self.data)}], numbers=None)})
+        self.assertEqual(new["data"]["sets"], e["data"]["sets"])
+        self.assertEqual([len(c["held_by"]) for c in self.copies()], [1])
 
 
 class CopyTests(Shop):
@@ -289,15 +304,36 @@ class CopyTests(Shop):
         self.assertEqual((self.entry("list")[1]["entries"], self.copies()), ([], []))
         self.assertEqual(list(self.cfg.copies_dir.iterdir()), [], "nothing half made stays")
 
+    def test_a_file_that_comes_meanwhile_and_a_folder_that_cannot_be_read_refuse(self):
+        real = copies.shutil.copyfile
+
+        def racing(src, dst):
+            real(src, dst)
+            (self.data / "late").write_text("x")
+        with mock.patch.object(copies.shutil, "copyfile", racing):
+            self.assertIn("got or lost a file", self.entry("add", given=self.promise())[1]["problems"][0])
+        (self.data / "about").chmod(0)
+        self.addCleanup((self.data / "about").chmod, 0o755)
+        self.assertIn("Permission denied", self.entry("add", given=self.promise())[1]["problems"][0])
+        self.assertEqual(self.copies(), [])
+
     def test_a_copy_that_died_half_way_is_made_again(self):
+        with mock.patch.object(Path, "rename", side_effect=OSError("no power")):
+            self.assertEqual(self.entry("add", given=self.promise())[0], 1)
+        self.assertTrue(self.copies()[0]["missing"], "listed, never hidden")
         ident = self.ok("add", given=self.promise())["data"]["sets"][0]["old"]
-        (self.cfg.copies_dir / f"{ident}.json").unlink()  # it died before the record was written
-        part = self.cfg.copies_dir / f".{ident}.part"
-        part.mkdir()
-        (part / "half").write_text("x")
-        self.ok("add", given=self.promise(said="Again."))
         (c,) = self.copies()
-        self.assertEqual((c["id"], len(c["held_by"]), part.exists()), (ident, 2, False))
+        self.assertEqual((c["id"], c["missing"], len(c["held_by"])), (ident, False, 1))
+        self.assertEqual(list(self.cfg.copies_dir.glob(".*")), [])
+
+    def test_a_damaged_copy_is_not_taken_for_a_whole_one(self):
+        ident = self.ok("add", given=self.promise())["data"]["sets"][0]["old"]
+        db = self.cfg.copies_dir / ident / "shop.db"
+        good = db.read_bytes()
+        db.chmod(0o644)
+        db.write_bytes(b"damaged")
+        self.ok("add", given=self.promise(said="Again."))
+        self.assertEqual(db.read_bytes(), good)
 
 
 class RemoveTests(Shop):
@@ -363,6 +399,23 @@ class RemoveTests(Shop):
         self.ok("add", given=self.promise(said="Once more."))
         self.assertEqual([c["id"] for c in self.copies()], [self.copy])
 
+    def test_a_removal_that_dies_leaves_no_half_copy(self):
+        self.ok("withdraw", self.id, "not needed")
+        with mock.patch.object(copies.shutil, "rmtree", side_effect=OSError("no power")):
+            self.assertEqual(self.remove()[0], 1)
+        self.assertFalse((self.cfg.copies_dir / self.copy).exists())
+        self.ok("add", given=self.promise(said="Once more."))
+        (c,) = self.copies()
+        self.assertEqual((c["id"], c["missing"]), (self.copy, False))
+        self.assertEqual(list(self.cfg.copies_dir.glob(".*")), [])
+
+    def test_a_brief_of_the_same_minute_counts(self):
+        now = briefs.when("2030-01-01T07:30:25")
+        with mock.patch.object(entries.time, "time", return_value=now.timestamp()):
+            self.ok("set", self.id, "--state", "kept")
+        self.assertEqual(self.tell(self.id, to=briefs.when("2030-01-01T07:30"))[0], 0)
+        self.assertIsNone(self.waits())
+
     def test_no_other_name_reaches_a_file(self):
         for name in ("../entries", "shop", str(self.data), ""):
             code, out = self.factory("copy", "remove", name)
@@ -373,11 +426,14 @@ class RemoveTests(Shop):
         self.assertTrue(self.copies()[0]["missing"])
         self.assertIn("MISSING", self.factory("copy", "list")[1])
 
-    def test_a_brief_cannot_name_an_entry_that_is_not_there(self):
-        for name in ("20300101-none", "../briefs/x"):
+    def test_a_brief_cannot_name_what_is_no_promise(self):
+        done = self.done_entry("report:tst-a")["id"]
+        gone = self.ok("add", given=self.promise(said="Orders follow."))["id"]
+        self.ok("withdraw", gone, "not needed")
+        for name in ("20300101-none", "../briefs/x", done, gone):
             code, out = self.tell(name)
             self.assertEqual(code, 1)
-            self.assertIn(f"promise p: no entry {name!r}", out)
+            self.assertIn(f"promise p: no promise has the entry {name!r}", out)
 
 
 PUBLISHED = """
@@ -431,6 +487,77 @@ class LandingTests(Landing, Shop):
         code, out = self.land()
         self.assertEqual(code, 1, out)
         self.assertIn("after the branch first moved the data (2026-12-01T10:00)", out)
+
+    def at(self, stamp: str, *argv: str, given=None) -> dict:
+        with mock.patch.object(entries.time, "time", return_value=briefs.when(stamp).timestamp()):
+            return self.ok(*argv, given=given)
+
+    def test_a_late_statement_beside_an_early_one_refuses(self):
+        early = self.at("2026-12-01T09:00", "add", given=self.promise())["id"]
+        self.moves_shop(at="2026-12-01T10:00:00")
+        self.ok("set", early, "--source", "landing:tst-a")
+        late = self.ok("add", given=self.promise(said="Orders follow.", sources=["landing:tst-a"]))["id"]
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn(f"shop: {late} was stated", out)
+        self.assertNotIn(f"shop: {early} was stated", out)
+
+    def test_a_statement_does_not_wait_for_a_landing(self):
+        ident = self.ok("add", given=PROMISE)["id"]
+        self.moves_shop()
+        data = {"data": self.promise()["data"]}
+        self.refused("set", ident, "--source", "landing:tst-a", "--file", "-", given=data,
+                     words="a statement does not wait for a landing")
+        self.ok("set", ident, "--file", "-", given=data)
+        self.ok("set", ident, "--source", "landing:tst-a")
+        self.assertEqual(len(self.copies()[0]["held_by"]), 1)
+
+    def test_a_first_move_before_a_merge_of_main_still_counts(self):
+        self.moves_shop(at="2026-12-01T10:00:00")
+        main, new = self.repos["composite"], "tests/goldens/published/shop.json"
+        self.commit(main, {new: golden(w__sidecar="main")})
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_DATE": "2026-12-03T10:00:00"}):
+            self.git(self.wt, "merge", "-q", "-X", "theirs", "-m", "merge main", "main")
+            self.assertEqual((self.wt / new).read_text(), golden(w__sidecar="main"))
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_DATE": "2026-12-04T10:00:00"}):
+            self.commit(self.wt, {new: golden(w__sidecar="s2")})
+        (_, moved), = goldens.data_moves(self.cfg.repo("composite"), self.wt).values()
+        self.assertEqual(datetime.fromtimestamp(moved).isoformat(), "2026-12-01T10:00:00")
+
+    def test_two_files_of_one_name_are_dated_by_the_first(self):
+        self.moves_shop(at="2026-12-01T10:00:00")
+        with mock.patch.dict(os.environ, {"GIT_AUTHOR_DATE": "2026-12-02T10:00:00"}):
+            self.commit(self.wt, {"tests/goldens/published/us/shop.json": golden(w__sidecar="s2")})
+        (files, moved), = goldens.data_moves(self.cfg.repo("composite"), self.wt).values()
+        self.assertEqual((files.count("shop.json"), datetime.fromtimestamp(moved).day), (2, 1))
+
+    def test_no_statement_changes_once_its_landing_has_begun(self):
+        ident = self.ok("add", given=self.promise())["id"]
+        other = self.ok("add", given=self.promise(said="Orders follow."))["id"]
+        self.moves_shop()
+        self.ok("set", ident, "--source", "landing:tst-a")
+        with mock.patch.object(entries, "settle", side_effect=entries.EntryError("no power")):
+            self.assertEqual(self.land()[0], 1)
+        for argv, given in ((("set", ident, "--file", "-"), {"data": but(changes=[])}),
+                            (("set", other, "--source", "landing:tst-a"), None),
+                            (("add",), self.promise(said="We saw it.", sources=["landing:tst-a"]))):
+            self.refused(*argv, given=given, words="landing:tst-a is under way")
+        journal = self.cfg.state_dir / "landings" / "tst-a.json"
+        j = json.loads(journal.read_text())
+        journal.write_text(json.dumps({**j, "steps": {**j["steps"], "decision": {}}}))  # ended, with an older kit
+        self.ok("add", given=self.promise(said="Other work.", sources=["landing:tst-a"]))
+        journal.write_text(json.dumps(j))
+        self.assert_landed(*self.land())
+
+    def test_one_promise_can_state_two_datasets(self):
+        two = but(sets=[{"name": "shop", "old": str(self.data)}, {"name": "till"}], numbers=None)
+        self.ok("add", given=self.promise(two))
+        self.ready({f"tests/goldens/published/{n}.json": golden(w__sidecar="s1") for n in ("shop", "till")})
+        self.ok("set", self.entry("list", "--kind", "promise")[1]["entries"][0]["id"], "--source", "landing:tst-a")
+        code, out = self.land("--dry-run")
+        self.assertEqual(code, 0, out)
+        self.assertIn("what changes in shop, till was stated beforehand", out)
+        self.assert_landed(*self.land())
 
     def test_an_override_lands_it_and_the_decision_says_so(self):
         self.moves_shop()

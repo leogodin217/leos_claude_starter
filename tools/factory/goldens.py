@@ -157,22 +157,25 @@ def moves(repo: Repo, worktree: Path) -> tuple[str, list[Move]]:
     return base, out
 
 
-def _data(repo: Repo, found: list[Move]) -> dict[str, str]:
-    """The published datasets the moves are of, each with its golden file (`data = true`, config.Golden)."""
-    return {Path(m.file).stem: m.file for m in found
-            if any(g.data and glob_match(m.file, g.glob) for g in repo.goldens)}
+def _data(repo: Repo, found: list[Move]) -> dict[str, list[str]]:
+    """The published datasets the moves are of, each with its golden files (`data = true`, config.Golden)."""
+    out: dict[str, list[str]] = {}
+    for file in sorted({m.file for m in found if any(g.data and glob_match(m.file, g.glob) for g in repo.goldens)}):
+        out.setdefault(Path(file).stem, []).append(file)
+    return out
 
 
 def data_moves(repo: Repo, worktree: Path) -> dict[str, tuple[str, float]]:
-    """The published datasets this branch changes: `{name: (golden file, when a commit of the branch first moved it)}`."""
+    """The published datasets this branch changes: `{name: (its golden files, when a commit of the branch first moved one)}`."""
     if not any(g.data for g in repo.goldens):
         return {}
     base, found = moves(repo, worktree)
     out = {}
-    for name, file in sorted(_data(repo, found).items()):
-        times = git_out(worktree, "log", "--format=%at", f"{base}..HEAD", "--", file)
+    for name, files in sorted(_data(repo, found).items()):
+        # --full-history: a merge that took main's file would hide the branch's own move before it.
+        times = git_out(worktree, "log", "--full-history", "--format=%at", f"{base}..HEAD", "--", *files)
         # A move made in a merge commit is in no commit's own changes: then the branch's tip dates it.
-        out[name] = (file, min(map(float, (times or git_out(worktree, "log", "-1", "--format=%at")).split())))
+        out[name] = (", ".join(files), min(map(float, (times or git_out(worktree, "log", "-1", "--format=%at")).split())))
     return out
 
 
