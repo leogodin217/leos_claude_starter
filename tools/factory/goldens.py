@@ -157,6 +157,25 @@ def moves(repo: Repo, worktree: Path) -> tuple[str, list[Move]]:
     return base, out
 
 
+def _data(repo: Repo, found: list[Move]) -> dict[str, str]:
+    """The published datasets the moves are of, each with its golden file (`data = true`, config.Golden)."""
+    return {Path(m.file).stem: m.file for m in found
+            if any(g.data and glob_match(m.file, g.glob) for g in repo.goldens)}
+
+
+def data_moves(repo: Repo, worktree: Path) -> dict[str, tuple[str, float]]:
+    """The published datasets this branch changes: `{name: (golden file, when a commit of the branch first moved it)}`."""
+    if not any(g.data for g in repo.goldens):
+        return {}
+    base, found = moves(repo, worktree)
+    out = {}
+    for name, file in sorted(_data(repo, found).items()):
+        times = git_out(worktree, "log", "--format=%at", f"{base}..HEAD", "--", file)
+        # A move made in a merge commit is in no commit's own changes: then the branch's tip dates it.
+        out[name] = (file, min(map(float, (times or git_out(worktree, "log", "-1", "--format=%at")).split())))
+    return out
+
+
 # ---------------------------------------------------------------- the allowed file
 
 
@@ -272,6 +291,8 @@ def check(res: Resolved, allowed_path: Path | None = None) -> Result:
         lines.append(f"allowed file {path} ({len(entries)} entries{plan})")
     if git_out(res.worktree, "status", "--porcelain"):
         lines.append("note: the worktree has uncommitted changes; only commits are judged")
+    if data := sorted(_data(repo, found)):
+        lines.append(f"published data that changes: {', '.join(data)} (each needs a promise with a statement: factory entry)")
     allowed, not_allowed, unmoved = judge(found, entries)
     lines.append(f"\nALLOWED ({len(allowed)} moves)")
     lines += _grouped(allowed)

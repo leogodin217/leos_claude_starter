@@ -14,7 +14,7 @@ One file, `<state_dir>/entries/<id>.json`. What its writer gives:
 |---|---|---|
 | `done` | `title`, `detail` | |
 | `problem` | `what`, `cost`, `again`, `state` | `ask` |
-| `promise` | `said`, `rows`, `state`, `proof` | `note`, `beyond`, `nothing_else`, `asked`, `weight`, `ask` |
+| `promise` | `said`, `rows`, `state`, `proof` | `note`, `beyond`, `nothing_else`, `asked`, `weight`, `ask`, `data` (d1-statements.md) |
 
 - Every kind: `kind`, `sources` (at least one), and `plan` when several plans are controlled and no source names a
   session.
@@ -113,6 +113,7 @@ Moved from the trial's `brief.py`, with the same text output. What is new:
 - Plain words are asked of every text a page shows, not of eleven fields. Record words of one project come from its
   configuration. Item codes are one capital and a digit (not Q, S or V: Q4, S3, V2 are ordinary words; and B2B passes).
 - `covers.from` before `covers.to`, and that not after `written_at`: a brief cannot claim a time it has not seen.
+- A promise may name its entry (`entry`), which lets go of the old copy it holds (d1-statements.md); the entry must exist.
 - A `pr:` source of a repo the configuration does not know is a fault, as is a `landing:` source: it has not landed.
 
 ```toml

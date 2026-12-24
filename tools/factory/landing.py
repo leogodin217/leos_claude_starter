@@ -2,7 +2,7 @@
 
 At READY FOR ACCEPT <sha>: every check first (the tip, the report, the golden check, the main checkout,
 and for a repo with ci = "local" a passing run of each of its land_gates at exactly <sha> in the timing
-log, and an entry that names the landing), then push, open or reuse the PR, wait for CI (ci = "required":
+log, an entry that names the landing, and a statement for each published dataset it changes), then push, open or reuse the PR, wait for CI (ci = "required":
 every check of the PR), merge, pull main, put the PR's number in the entries, stop the session, close its status
 file, remove the worktree, delete the remote branch, one DECISIONS line. Resumable: a re-run continues from the
 journal. CI still pending after ci_wait_min exits 3; re-run to resume.
@@ -145,6 +145,8 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
                     p.check(False, f"local gate {series}: no passing run (exit 0, not killed) at {p.key[:9]} in "
                             f"{cfg.timing_log}; run it through the gate, or --override \"<reason>\"")
         entry_check(p, cfg, rec)
+        if statement_check(p, cfg, res, override):
+            overridden.append("statement")
         if override and not overridden:
             print("note: --override not needed (every check passed); not recorded")
         old_session_check(p, session)
@@ -305,6 +307,23 @@ def entry_check(p: Procedure, cfg: Config, rec: records.Record) -> None:
         return
     p.check(bool(named), f"entry {', '.join(e['id'] for e in named)} names this landing" if named else
             f"no entry names this landing ({entries.LANDING}{rec.name}): {entries.how_to_write(rec.name)}")
+
+
+def statement_check(p: Procedure, cfg: Config, res: records.Resolved, override: str | None) -> bool:
+    """Work that changes published data said beforehand what would change. True when that was overridden."""
+    try:
+        changed = goldens.data_moves(res.repo, res.worktree)
+        bad = entries.unstated(cfg, res.record, changed)
+    except (goldens.GoldenError, entries.EntryError) as exc:
+        changed, bad = {}, [str(exc)]
+    if bad and override:
+        p.check(True, f"statement OVERRIDDEN ({override}): {'; '.join(bad)}")
+        return True
+    for fault in bad:
+        p.check(False, f"statement: {fault}")
+    if changed and not bad:
+        p.check(True, f"what changes in {', '.join(changed)} was stated beforehand")
+    return False
 
 
 def _golden_failure(g: goldens.Result) -> str:

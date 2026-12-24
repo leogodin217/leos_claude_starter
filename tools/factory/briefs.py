@@ -12,7 +12,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from . import records, state, words
+from . import records, state, statements, words
 from .config import Config
 
 SCHEMA = "brief/1"
@@ -84,7 +84,7 @@ def promise_faults(x: dict) -> list[str]:
         bad.append("does not say what else moved (beyond)")
     if x.get("nothing_else") and (beyond or x.get("state") != "kept"):
         bad.append("says nothing else moved, but it is not kept and complete")
-    return bad
+    return bad + (statements.faults(x["data"]) if "data" in x else [])
 
 
 def _decision_faults(d: dict) -> list[str]:
@@ -184,6 +184,10 @@ def check(cfg: Config, b) -> tuple[list[str], int]:
     bad = faults(cfg, b)
     # Everything that landed in the period is somewhere in the brief (rule 2).
     landed, unread = landings(cfg, b)
+    # The entry it names is what lets go of the old copy (entries.kept_copies).
+    bad += [f"promise {p.get('id')}: no entry {p['entry']!r}" for p in b["promises"] if "entry" in p
+            and not (isinstance(p["entry"], str) and re.fullmatch(r"[a-z0-9-]+", p["entry"])
+                     and (cfg.entries_dir / f"{p['entry']}.json").exists())]
     bad += unread + [f"landed but not told: {x}" for x in sorted(landed - _told(b))]
     # Finished work belongs to this period. A promise may be proven later than its work landed.
     bad += [f"told but not landed in the period: {x}" for x in sorted(_told([b["done"], b["also_landed"]]) - landed)]

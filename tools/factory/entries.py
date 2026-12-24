@@ -14,14 +14,14 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from . import briefs, plans, questions, records, state, words
+from . import briefs, copies, plans, questions, records, state, statements, words
 from .config import Config
 
 SCHEMA = "entry/1"
 FIELDS = {
     "done": ("title", "detail"),
     "problem": ("what", "cost", "again", "state", "ask"),
-    "promise": ("said", "rows", "state", "proof", "note", "beyond", "nothing_else", "asked", "weight", "ask"),
+    "promise": ("said", "rows", "state", "proof", "note", "beyond", "nothing_else", "asked", "weight", "ask", "data"),
 }
 """What the writer of each kind may give, beside COMMON; the first field is the one the id is made from."""
 COMMON = ("kind", "plan", "sources")
@@ -142,6 +142,35 @@ def _ask_faults(cfg: Config, e: dict, plan: str) -> list[str]:
     return []
 
 
+def _data_faults(cfg: Config, e: dict, stored: dict | None) -> list[str]:
+    """A statement (`data`) is made before the work, and its old copies can be kept. `stored`: the entry as it is."""
+    was = stored or {}
+    if e.get("data") == was.get("data"):
+        return []
+    bad = []
+    if any(x.get("state") not in briefs.UNDONE for x in (e, stored or e)):
+        bad.append("data says beforehand what will change: it is given and changed only while the promise is not_decided "
+                   "or not_done")
+    named = [s for x in (e, was) if isinstance(x.get("sources"), list) for s in x["sources"]]
+    if any(isinstance(s, str) and s.startswith("pr:") for s in named):
+        bad.append("data says beforehand what will change, and this promise names work that has landed")
+    if "data" in e and not statements.faults(e["data"]):
+        bad += [f"old copy of {s['name']}: {fault}" for s in e["data"]["sets"] if "old" in s
+                and (fault := copies.fault(cfg, s["name"], s["old"]))]
+    return bad
+
+
+def _with_copies(cfg: Config, e: dict) -> dict:
+    """The checked entry with its statement written out and its old copies kept, each named by its id."""
+    if "data" not in e:
+        return e
+    try:
+        sets = [{**s, "old": copies.keep(cfg, s["name"], s["old"])} if "old" in s else s for s in e["data"]["sets"]]
+    except copies.CopyError as exc:
+        raise EntryError(str(exc)) from None
+    return {**e, "data": {**statements.written_out(e["data"]), "sets": sets}}
+
+
 def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | None = None) -> dict:
     """The entry with its plan's short name, or EntryError with everything that is wrong. `stored`: the entry as it is,
     judged when it was written: its plan may be closed since, and its question settled or gone."""
@@ -162,6 +191,8 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | 
     elif e.get("state") == "needs_you":
         bad.append("needs you, but names no question: ask it first (factory ask), then give its id as ask")
     bad += _source_faults(cfg, e.get("sources"))
+    if kind == "promise":
+        bad += _data_faults(cfg, e, stored)
     landing = [_landing_plan(cfg, s) for s in _landings(e.get("sources"))]
     bad += [fault for _, fault in landing if fault]
     of_landing = next((p for p, _ in landing if p), None)
@@ -184,12 +215,18 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | 
 # ---------------------------------------------------------------- writing
 
 
-def add(cfg: Config, given: dict, plan_name: str | None = None) -> dict:
-    """Check and store a new entry. The same entry again on the same day is the one that is there."""
+def check(cfg: Config, given: dict, plan_name: str | None = None) -> dict:
+    """The entry as `add` would take it, or EntryError with everything that is wrong. Stores and copies nothing."""
     if not isinstance(given, dict):
         raise EntryError("an entry is a JSON object")
+    return _checked(cfg, given, plan_name)
+
+
+def add(cfg: Config, given: dict, plan_name: str | None = None) -> dict:
+    """Check and store a new entry, and keep the old copies its statement names. The same entry again on the same day
+    is the one that is there."""
     with _lock(cfg):  # the check too: a landing that settles meanwhile would leave this entry waiting for ever
-        e = _checked(cfg, given, plan_name)
+        e = _with_copies(cfg, check(cfg, given, plan_name))
         now = _iso()
         first = e[FIELDS[e["kind"]][0]]
         base = "-".join([now[:10].replace("-", ""), *re.findall(r"[a-z0-9]+", first.lower())[:6]])
@@ -241,7 +278,11 @@ def change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> dict:
             if not isinstance(old, list):
                 raise EntryError("sources is not a list")
             whole["sources"] = old + [s for s in sources if s not in old]
+        if "state" in waits and whole.get("data") != given.get("data"):
+            raise EntryError("data says beforehand what will change, and the work is done: a change waits for its landing")
         whole = _checked(cfg, {k: v for k, v in whole.items() if v is not None}, stored=given)
+        if whole.get("data") != given.get("data"):
+            whole = _with_copies(cfg, whole)
         diff = {k: whole.get(k) for k in {**given, **whole} if whole.get(k) != given.get(k)}
         if not diff and not cancel:
             return e
@@ -272,6 +313,59 @@ def withdraw(cfg: Config, ident: str, reason: str) -> dict:
         e["withdrawn"] = {"at": _iso(), "reason": reason.strip()}
         _save(cfg, e)
     return e
+
+
+# ---------------------------------------------------------------- statements and the copies they hold
+
+
+def stated(e: dict) -> str | None:
+    """When the entry's statement took its present form; None without one."""
+    if "data" not in e:
+        return None
+    return next((c["at"] for c in reversed(e["changes"]) if "data" in c["was"]), e["written"])
+
+
+def _told(cfg: Config, e: dict) -> bool:
+    """A stored brief tells this promise as done, and its period reaches the promise's last change."""
+    for name in briefs.names(cfg):
+        b = briefs.load(cfg, name)
+        if briefs.when(b["covers"]["to"]) >= briefs.when(e["at"]) and any(
+                p.get("entry") == e["id"] and p["state"] not in briefs.UNDONE for p in b["promises"]):
+            return True
+    return False
+
+
+def _waits_for(cfg: Config, e: dict) -> str | None:
+    """What must happen before this promise lets go of its old copies; None when nothing."""
+    if e["state"] in briefs.UNDONE:
+        return "the work is not done, or nobody compared it"
+    if is_open(e):
+        return "what else moved waits for the owner's word"
+    return None if _told(cfg, e) else "no brief tells it yet (a brief's promise names its entry)"
+
+
+def kept_copies(cfg: Config) -> list[dict]:
+    """Every kept copy with the promises that hold it, and whether it may go."""
+    promises = [e for e in load_all(cfg) if "data" in e]
+    out = []
+    for r in copies.load_all(cfg):
+        held = [{"entry": e["id"], "waits_for": _waits_for(cfg, e)} for e in promises
+                if any(s.get("old") == r["id"] for s in e["data"]["sets"])]
+        where = copies.folder(cfg, r["id"])
+        out.append({**r, "path": str(where), "missing": not where.is_dir(),
+                    "free": all(h["waits_for"] is None for h in held), "held_by": held})
+    return out
+
+
+def remove_copy(cfg: Config, ident: str) -> dict:
+    """Remove a copy no promise needs any more. Its record stays."""
+    with _lock(cfg):
+        c = next((c for c in kept_copies(cfg) if c["id"] == ident), None)
+        if c is None:
+            raise EntryError(f"no copy {ident} is kept (factory copy list)")
+        if not c["free"]:
+            raise EntryError(*(f"{h['entry']} holds it: {h['waits_for']}" for h in c["held_by"] if h["waits_for"]))
+        return copies.remove(cfg, ident)
 
 
 # ---------------------------------------------------------------- landings
@@ -348,6 +442,23 @@ def how_to_write(session: str) -> str:
             "with --file - and JSON on stdin for the other fields that are no longer true")
 
 
+def unstated(cfg: Config, landing: records.Record, changed: dict[str, tuple[str, float]]) -> list[str]:
+    """What is missing for each published dataset the landing changes (goldens.data_moves): a promise that names the
+    landing and states the dataset, from before the branch first moved it."""
+    made = [(s["name"], e) for e in naming(cfg, landing) if "data" in e for s in e["data"]["sets"]]
+    bad = []
+    for name, (file, moved) in changed.items():
+        mine = [e for n, e in made if n == name]
+        if not mine:
+            bad.append(f"{name} changes ({file}), and no promise that names this landing says beforehand what will "
+                       f"change in it (data; docs/factory.md, Statements): factory entry set <promise> --source "
+                       f"{LANDING}{landing.name}, or, when none was made, --override \"<why>\"")
+        bad += [f"{name}: {e['id']} was stated {stated(e)[:16]}, after the branch first moved the data "
+                f"({_iso(moved)[:16]}): a statement made after the result is none (--override \"<why>\")"
+                for e in mine if briefs.when(stated(e)).timestamp() > moved]
+    return bad
+
+
 # ---------------------------------------------------------------- reading
 
 
@@ -365,7 +476,7 @@ def select(cfg: Config, since: datetime | None = None, open_too: bool = False, k
            plan: str | None = None) -> dict[str, list[dict]]:
     """`entries`, newest first, and apart from them `waiting`: those whose landing has not happened. `since` keeps what
     became true or changed from then on; `open_too` keeps, or adds to that, what is open whatever its age."""
-    found = [{**e, "open": is_open(e)} for e in load_all(cfg)
+    found = [{**e, "open": is_open(e), **({"stated": stated(e)} if "data" in e else {})} for e in load_all(cfg)
              if (kind is None or e["kind"] == kind) and (plan is None or e["plan"] == plan)]
     found.sort(key=lambda e: (briefs.when(e["at"]), e["id"]), reverse=True)
     keep = lambda e: (since is None and not open_too) or (since is not None and briefs.when(e["at"]) >= since) \
@@ -382,5 +493,6 @@ def as_text(e: dict) -> str:
     waits = e.get("on_landing")
     return "\n".join([f"{head}  [{e['plan']}]  {e['id']}", f"    {first}" + (f"  {rest}" if rest else ""),
                       f"    {', '.join(e['sources'])}"]
+                     + [f"    {line}" for line in (statements.text(e["data"]) if "data" in e else [])]
                      + ([f"    waits for {', '.join(_landings(waits['sources']))}: then {', '.join(sorted(waits))} change"]
                         if waits else []))
