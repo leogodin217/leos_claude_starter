@@ -15,6 +15,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import os
+import subprocess
 import time
 from datetime import datetime
 from pathlib import Path
@@ -213,7 +214,11 @@ class Gap:
         if beat.get("state") != "idle" or "gap" in told or "rung" in told:
             self.seen = False
             return []
-        running = [r.name for r in records.running_workers(self.cfg) if r.plan == self.plan]
+        try:
+            running = [r.name for r in records.running_workers(self.cfg) if r.plan == self.plan]
+        except (OSError, subprocess.SubprocessError) as exc:  # a slow tmux must not make control deaf
+            state.record_error("factory_listener", f"cannot look for workers without a watcher: {exc}")
+            return []
         seen, self.seen = self.seen, bool(running)
         if not (seen and running):
             return []
@@ -223,9 +228,11 @@ class Gap:
 
 def _forget_dead(cfg: Config) -> None:
     """Remove the files of Claude processes that are gone (their names carry the start time, so no live one has them)."""
-    for p in cfg.listeners_dir.glob("*-*-*.*") if cfg.listeners_dir.is_dir() else []:
+    for p in cfg.listeners_dir.iterdir() if cfg.listeners_dir.is_dir() else []:
+        if p.name.startswith("."):
+            continue  # a file somebody is writing right now
         _, pid, started = p.stem.rsplit("-", 2)
-        if pid.isdigit() and state.pid_alive(int(pid), started) is False:
+        if state.pid_alive(int(pid), started) is False:
             with contextlib.suppress(OSError):
                 p.unlink()
 

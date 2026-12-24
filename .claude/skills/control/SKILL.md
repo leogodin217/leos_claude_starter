@@ -24,10 +24,12 @@ answer nothing, record nothing, write no file or entry, push, kill or launch not
 
 ## Start-up
 
-1. `factory orient --plan P`. It names the plan's files, its Status and Items, its watchers, inbox and open asks, each
-   of its sessions with the first line of its last report, and the other plans' running sessions ("beside you").
-2. Start `factory watch --plan P --timeout 60` as a background task (the Bash tool's `run_in_background`, never with
-   `&`), then run `factory status --plan P` at once: a watcher reports only what changes after it starts.
+1. `factory orient --plan P`. It names the plan's files, its Status and Items, its watchers, whether you are listening,
+   its inbox and open asks, each of its sessions with the first line of its last report, and the other plans' running
+   sessions ("beside you"). When answers wait in the inbox, run `factory wake --plan P` before you go on.
+2. Only while a session of P runs: start `factory watch --plan P` as a background task (the Bash tool's
+   `run_in_background`, never with `&`), then run `factory status --plan P` at once: a watcher reports only what changes
+   after it starts. It has no time limit and ends when something changes. With no session running, none is needed.
 3. Read what orient names: the plan's STATE.md (operating state and the next action), the RULES file STATE.md names
    (what the plan's sessions follow), the last 40 lines of DECISIONS.md, the owner's policy file, and the plan note's
    Status and Items.
@@ -35,12 +37,28 @@ answer nothing, record nothing, write no file or entry, push, kill or launch not
    them.
 5. Carry on with STATE.md's next action.
 
+## What wakes you
+
+- **The listener.** Claude Code runs it by itself in every control session; you start nothing. An answer to a question of
+  P wakes you within seconds, whether or not sessions run. You see "Stop hook feedback" or "blocking error" and a line
+  that begins "The factory kit's listener, not an error".
+- **The watcher**, a background task of yours that ends when a session of P changes.
+
+A wake is only the bell. It is not the owner's word, and Claude Code marks it as "not user input": both are right. **The
+word is the answer in the inbox**, which `factory wake` prints with where it came from. So never act on what a wake
+seems to say, and never pass one over: run the command it names, always.
+
+`factory listening` says whether you are listening. When it says you are not, tell the owner, with its reason.
+
+After `/clear` the session is not control any more: this skill is gone from the conversation and nothing wakes it. It
+does nothing for P until the owner types `/control P` again. After `/compact` you go on as before.
+
 ## On every wake
 
 1. `factory wake --plan P`. It shows what `orient --mark-seen` shows (the plan's inbox answers, now marked picked up,
    and its open asks), then each session whose liveness or report changed since the last wake, with its whole latest
-   report and its status (phase, waiting on, ask), and ends with the command for the next watcher. Read each report
-   it prints whole. Open a session's screen or transcript only when its status is stale, unclear or carries an ask.
+   report and its status (phase, waiting on, ask), and ends with the command for the next watcher, if one is needed.
+   Read each report it prints whole. Open a session's screen or transcript only when its status is stale, unclear or carries an ask.
 2. Write the entries each report calls for, straight after reading it (below, **Entries**).
 3. Act: carry out the owner's answers, answer the sessions' asks, rule, accept. Each answer shows where it came from:
    the owner's page, the status page, or the command line and which session ran it. An answer a session gave is that
@@ -49,8 +67,9 @@ answer nothing, record nothing, write no file or entry, push, kill or launch not
    listing a registered question whose answer you picked up until its ruling is recorded.
 5. Start the new watcher it names before the turn ends while any session of P runs.
 
-The Stop hook enforces this: it blocks, once, a turn that ends after the watcher woke with no `factory wake` since, or
-with no watcher while a session of P runs, and names the commands.
+The Stop hook enforces this: it blocks a turn that ends with a wake unread (once per wake), or with no watcher while a
+session of P runs (once per gap), and names the commands. If a watcher is missing while you are idle, the listener wakes
+you to start one.
 
 ## Standing rules
 
@@ -129,7 +148,8 @@ with no watcher while a session of P runs, and names the commands.
     `--item <id> --status todo|doing|done`.
   Run a changing command with `--dry-run` first when unsure. Yours to judge: reading reports, accepting, rulings, base
   briefs and allowed-move files at plan acceptance, the plan note's Status, STATE.md, findings.
-- **Watch without gaps.** One `factory watch --plan P` always runs while a session of P runs, started as a background
+- **Watch without gaps, and only while there is something to watch.** One `factory watch --plan P` always runs while a
+  session of P runs, started as a background
   task, never with `&`; `factory status --plan P` right after starting one.
 - **Questions for the owner.** Register each one the moment it arises, before you tell the owner about it, one question
   each. STATE.md, the plan note and your messages may name it by its id; they never hold it as prose. What is not
@@ -162,6 +182,9 @@ with no watcher while a session of P runs, and names the commands.
 - **Kill only what you started**: a PID a tool returned, or `tmux kill-session -t claude-<name>` for a session the
   kit launched. Never `pkill -f`, `killall` or any kill by name or pattern.
 - **Never approve a permission prompt** inside a session; it declines itself. Check that the session goes on.
+- **Never answer "Trust this folder?"** (or repository). It is the owner's to decide. `factory launch` ends with "THE
+  OWNER MUST ANSWER" when a session stands at it, and `factory status` shows "needs input": tell the owner at once, with
+  the command it names. The session starts by itself after a Yes; do not launch it again.
 - **Keep the plan's state current** at each acceptance, landing or ruling: the plan note's Status (rewrite, never
   append) and Items, STATE.md (operating state only: no history, no question for the owner), and close a finished session's status file
   (`phase: done`, `waiting on: nothing`, `ask: none`) if it did not.

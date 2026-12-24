@@ -106,7 +106,8 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 |---|---|
 | `status [--plan P]` | Problems first, then running sessions (attention first; `[plan]` after a planned session's name), open asks, plan progress. Finished sessions are counted; `--all` lists them. `--json`. `--plan`: only that plan's sessions, asks, rulings and progress |
 | `check` | Validates the config, every guard pattern and the configured paths, and reports hook failures from the last 24 h. Exit 1 on any problem. Run it after editing the project config |
-| `watch --timeout 30 [--plan P]` | Blocks until a session needs attention or goes idle, or the owner answers; prints only that. Run it as a background task in place of screen-scraping watchers. `--plan`: that plan's sessions and answers (factory problems always). Control sessions are never watched. While it runs it is registered in `<state_dir>/watchers/<pid>.json` (the watch guard reads it). A Bash call a session runs in the background past `tool_budget_minutes` ("long tool") wakes it once: the command goes into `<state_dir>/long-background.json` (kept 7 days), and the session going back to waiting on it later wakes no watcher; another command wakes once too. When it exits on a change (not on "no change") it writes the plan's woke stamp `<state_dir>/woke/<P>.json` (without `--plan`: every controlled plan's) and its last line is `next: factory wake --plan P` |
+| `watch [--plan P] [--timeout MIN]` | Blocks until a session needs attention or goes idle, or the owner answers and no listener tells control (§ Listening for answers); prints only that. It has no time limit unless `--timeout` gives one. Run it as a background task, while workers run, in place of screen-scraping watchers. `--plan`: that plan's sessions and answers (factory problems always). Control sessions are never watched. While it runs it is registered in `<state_dir>/watchers/<pid>.json` (the watch guard reads it). A Bash call a session runs in the background past `tool_budget_minutes` ("long tool") wakes it once: the command goes into `<state_dir>/long-background.json` (kept 7 days), and the session going back to waiting on it later wakes no watcher; another command wakes once too. When it exits on a change (not on "no change") it writes the plan's woke stamp `<state_dir>/woke/<P>.json` (without `--plan`: every controlled plan's) and its last line is `next: factory wake --plan P` |
+| `listening [--plan P] [--json]` | Whether each controlled plan's control hears of an answer at once: since when, or why not (below) |
 | `inbox [--mark-seen] [--plan P]` | Answers control has not picked up, each with where it came from; `--plan`: only that plan's (an answer is stamped with its ask's plan; older answers without one show only unfiltered) |
 | `ask --plan P --session S --file F [--replace ID] [--json]` | Register a question for the owner from JSON (`-`: stdin); prints its id. Refused, naming everything missing, when it lacks what its weight needs. Its plan is the session's (`--plan` for a session the kit does not know; another plan than the session's refuses) |
 | `ask --session S --question Q [--option O]... [--recommendation R] [--impact I] [--plan P]` | The short form, for a question that is not going into a brief |
@@ -134,14 +135,14 @@ Exit codes: 0 done, 1 refused or failed, 2 usage or config error, 3 waiting (re-
 
 | Command | Use |
 |---|---|
-| `launch [--plan P] <name> <worktree> <brief>` | Starts a worker in tmux (`FACTORY_ROLE=worker`, `FACTORY_PLAN`): the repo's MCP servers off for the worktree, the base brief (relative: to the plan's control folder) plus the identity line; writes the session record |
+| `launch [--plan P] <name> <worktree> <brief>` | Starts a worker in tmux (`FACTORY_ROLE=worker`, `FACTORY_PLAN`): the repo's MCP servers off for the worktree, the base brief (relative: to the plan's control folder) plus the identity line; writes the session record. Then it looks, for at most 20 s, whether Claude Code asks to trust the folder: that is the owner's to answer, so it is left standing, launch says "THE OWNER MUST ANSWER" with the command to get there, and exits 3 (the session is launched; nothing to run again). `status`, the page and `watch` show it as "needs input" |
 | `relaunch <name> <sha> [--name N] [--note T]...` | At `HANDOFF READY <sha>`, with `<handoffs>/<branch>/HANDOFF.md` naming the sha (the branch's name, not the sprint's: a base brief names this path): pushes the branch as a backup, stops the session, closes its status file, writes the continuation, launches the next session in the same worktree. Resumable |
 | `check-goldens <name> [--allowed FILE]` | The branch's golden moves since `merge-base(main, HEAD)`, judged against `<control>/allowed/<branch>.toml`. Globs are fnmatch (`*` spans folders); `**/`, and `*/` as a whole folder, also match no folder (`*/sidecar` takes a top-level `sidecar`). Exit 1 on a move not allowed, 2 on a bad allowed file. A repo with `goldens = []` needs no allowed file: it passes with "no goldens declared for <repo>". Names the published datasets that change (`data = true` below) |
 | `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log, an entry that names the landing, which `--override` does not cover, and a statement for each published dataset the branch changes, below); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, the PR's number put in the entries, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
 | `record [--plan P] ["<text>"] [--ask ID]... [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing. `--ask` marks a question ruled and ends the line with `(ask <id>)` |
 | `report <name>` | The session's last `Control session:` text, with its transcript and time (land and relaunch read the latest that gives their verdict) |
-| `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or the commands to start one), inbox, open asks and picked-up ones without a ruling, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
-| `wake [--plan P] [--dry-run]` | Control's wake in one command: what `orient --plan P --mark-seen` shows (the inbox answers, now marked picked up, and the open asks), then each session of P whose liveness or report changed since the last wake (the busy states working, in tool and background count as one), each with its status file's phase, waiting on and ask and its whole latest report (a report already printed by the last wake is named, not printed again), the sessions gone and unchanged since, and the exact commands for the next watcher. Writes the plan's wake stamp `<state_dir>/wakes/<P>.json` (when, and what each session showed). Read only otherwise; `--dry-run` writes no stamp and marks nothing seen |
+| `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or, while a worker runs, the commands to start one), whether control listens, inbox, open asks and picked-up ones without a ruling, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
+| `wake [--plan P] [--dry-run]` | Control's wake in one command: what `orient --plan P --mark-seen` shows (the inbox answers, now marked picked up, and the open asks), then each session of P whose liveness or report changed since the last wake (the busy states working, in tool and background count as one), each with its status file's phase, waiting on and ask and its whole latest report (a report already printed by the last wake is named, not printed again), the sessions gone and unchanged since, and, while a worker runs that nobody watches, the exact commands for the next watcher. Writes the plan's wake stamp `<state_dir>/wakes/<P>.json` (when, and what each session showed). Read only otherwise; `--dry-run` writes no stamp and marks nothing seen |
 | `finding <slug>` | A vault note printed whole, its Log included, after its path: the slug or a unique prefix, resolved by the note CLI's `path` (the note CLI of the kit's repo) in the vault `[plans] vault` names. Read only. Exit 1 when the slug is unknown or ambiguous (the note CLI's words), 2 when the config names no vault |
 
 ## Plans under control
@@ -174,10 +175,13 @@ status file.
 **Control of plan P** is the session named `control-P`. It is identified by the identity cache, `FACTORY_ROLE=control`
 with `FACTORY_PLAN=P`, the name `control-P` (tmux or `FACTORY_SESSION`), or the prompt `/control P` (`/control` alone
 when one plan is controlled): the heartbeat hook records that session as control of P, unless `FACTORY_ROLE=worker` or
-the prompt carries `--dry-run`.
+the prompt carries `--dry-run`. `/clear` ends it, however the session became control, until `/control P` is typed again: the
+conversation no longer holds the skill. Of several controls of one plan the last to type `/control P` **holds** it: only
+that session writes `beats/control-P.json`, is woken, and is held to its wakes. When it ends or dies, the next one that
+does something holds the plan.
 
-**The `/control` skill** (`.claude/skills/control/`) starts a control session: `/control P`. It orients, starts the
-watcher, reads the plan's state, reports to the owner and goes on with STATE.md's next action. It holds no fleet facts:
+**The `/control` skill** (`.claude/skills/control/`) starts a control session: `/control P`. It orients, starts a
+watcher while workers run, reads the plan's state, reports to the owner and goes on with STATE.md's next action. It holds no fleet facts:
 those come from `orient`. `factory` beside it runs the kit found from its real location. `/control P --dry-run` is a
 trial that only reads. Install: `ln -s <starter>/.claude/skills/control ~/.claude/skills/control` (or wherever the
 user's skills folder links).
@@ -279,6 +283,54 @@ a tmux session or a service.
 - It does not prove that the owner clicked. Every process on this machine runs as the same user; one that means to can
   write the answer file itself, post to the status page, or start a command outside its session. The record tells sources
   apart. It is not a signature.
+
+## Listening for answers
+
+An answer reaches the plan's control within seconds, workers or not. Design and decisions:
+`docs/sprints/center/k4-listener.md`; what Claude Code does, tried: `k1-trial.md` beside it.
+
+**How.** `hooks/factory_listener.py` runs in the background of every control session, one process per Claude process and
+plan. It looks once a second. When something waits it ends with exit code 2, which wakes the session, and one line: how many
+answers wait, and the `factory wake` command. It never carries the answer's words and marks nothing as read: Claude Code
+tells the model that a wake is no approval, and rightly. The owner's word is the answer in the inbox. The wake itself, or the
+end of the turn, starts the next listener. It costs 20 MB and no measurable processor time.
+
+**Whether.** `factory listening --json` gives a list, one object per controlled plan; the same object is `listening` under
+`controlled` in `status --json`. It reads no screen, so a page may ask often. An example, and its keys, always all there:
+
+```json
+[{"plan": "shed", "listening": false, "since": 1798013000.0, "reason": "cleared",
+  "text": "control was cleared (/clear) and is an ordinary session now: type `/control shed` there",
+  "unread": 1, "called_at": null}]
+```
+
+| Key | Value |
+|---|---|
+| `listening` | true only while a listener lives in the live process of the session that holds the plan |
+| `since` | epoch seconds: when that became so; null when unknown |
+| `reason` | null while it listens, else one of the below |
+| `text` | the same in a sentence |
+| `unread` | how many answers control has not read |
+| `called_at` | when control was last woken for one of those; null when it was not. Minutes old: it was called and has not read |
+
+| `reason` | Means | What helps |
+|---|---|---|
+| `busy` | In a turn, just woken; the next listener starts when the running step or the turn ends. No alarm | wait |
+| `no_control` | No control session was ever seen | `/control P` in a session |
+| `closed` | Its session was closed, or controls another plan now | the same, or resume it |
+| `cleared` | `/clear` | `/control P` there |
+| `gone` | Its process died | resume it, or `/control P` elsewhere |
+| `suspended` | Ctrl-Z | `fg` in its terminal |
+| `stuck` | In a turn without a sign of life for longer than `[liveness]` allows, and no listener | look at it |
+| `no_listener` | Open and idle, no listener: the hook came after its last event, was stopped, or is not installed | type anything there |
+
+**The watcher** reports an answer only while nobody listens and control was not told of it, so one answer wakes control
+once. It is needed only while workers run, and has no time limit. One that is missing is noticed: Claude Code wakes control
+when its background task ends in any way; the listener wakes an idle control when it sees a worker and no watcher at two looks a
+minute apart, once per gap (a control resumed in a new process has lost its watcher); and the watch guard, at the end of a turn.
+
+**Not covered:** a control that is woken while Claude itself cannot answer (logged out, an API error) has not read the answer;
+`unread` with an old `called_at` shows it. An answer in the middle of a long tool call arrives when that call ends.
 
 ## Entries and the owner's brief
 
@@ -386,8 +438,8 @@ such file is not stopped: there the brief has to ask.
 files again, the plan notes included (`Config.fresh`), so a plan's new Items or a newly controlled plan show without a
 restart; the page writes nothing but the owner's answers.
 
-- **A section per controlled plan**, at the top: the short name, title and progress (items done), control's liveness
-  and the plan's live watchers ("no watcher: an answer waits until control wakes" when none); the plan note's Status
+- **A section per controlled plan**, at the top: the short name, title and progress (items done), control's liveness,
+  whether it listens for answers (and if not why), and the plan's live watchers, or the workers nobody watches; the plan note's Status
   paragraph; its Items (doing, ready by depends-on, counts, one chip each); the decisions waiting on the owner, each
   with an answer box; the vault's open `question` notes filed in the plan's `repos` (oldest first: age, title, slug;
   read only, answered in the vault in one sitting, policy § Findings); its sessions as `orient` lists them (state, phase, doing, waiting on, branch, the first line of
@@ -398,7 +450,7 @@ restart; the page writes nothing but the owner's answers.
 
 A question shows its reasons, a button per option (press it, add words if you like, send) and, once answered, the
 answer and where it came from. An answer sent from any box is stamped with its ask's plan and reaches that plan's control (`inbox --plan P`,
-`orient --plan P`, and `watch --plan P` wakes on it). The server reads `ui.html` at every request but runs the Python
+`orient --plan P`, and its listener wakes on it). The server reads `ui.html` at every request but runs the Python
 it started with: after an update of the kit, restart it (stop it by its PID, run `factory ui` again), or a new page
 meets an old snapshot.
 
@@ -414,11 +466,14 @@ fail open, so they are safe to register for every session in `~/.claude/settings
                          {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_guard.py"}]}],
     "PostToolUse":      [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
     "Notification":     [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
+    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
+                         {"hooks": [{"type": "command", "command": "exec python3 ~/projects/leos_claude_starter/tools/hooks/factory_listener.py", "asyncRewake": true, "timeout": 2000000}]}],
     "Stop":             [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
-                         {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_watch_guard.py"}]}],
+                         {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_watch_guard.py"}]},
+                         {"hooks": [{"type": "command", "command": "exec python3 ~/projects/leos_claude_starter/tools/hooks/factory_listener.py", "asyncRewake": true, "timeout": 2000000}]}],
     "SubagentStop":     [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
-    "SessionStart":     [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
+    "SessionStart":     [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
+                         {"hooks": [{"type": "command", "command": "exec python3 ~/projects/leos_claude_starter/tools/hooks/factory_listener.py", "asyncRewake": true, "timeout": 2000000}]}],
     "SessionEnd":       [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}]
   }
 }
@@ -427,15 +482,30 @@ fail open, so they are safe to register for every session in `~/.claude/settings
 Running sessions pick up a settings change without a restart; a session shows `no heartbeat` only until
 its next event.
 
-**The watch guard** (`factory_watch_guard.py`, Stop) acts only in a control session. In control of plan P it blocks
-the turn's end once, naming the exact commands, when
-- the plan's watcher woke after its last wake: the woke stamp `<state_dir>/woke/<P>.json` is newer than the wake stamp
+**The listener** (`factory_listener.py`, on SessionStart, UserPromptSubmit and Stop, beside the heartbeat, which it needs).
+Both fields matter: without `asyncRewake` it would hold up the session, and without `timeout` Claude Code stops it after ten
+minutes and says nothing. 2,000,000 s is 23 days. Adding it to settings that are in use:
+1. Add the entry to the three events, and change nothing else. Back up `~/.claude/settings.json` first.
+2. A control that is **running a turn** needs nothing: the turn's end starts its listener.
+3. A control that is **idle** listens only after its next prompt. Type `/control P` there: it starts the listener and gives
+   the session the skill as it is now.
+4. A `factory watch` started before the update still reports answers itself. Stop it by its PID (`orient` names it) and let
+   control start a new one, if a worker runs.
+5. `factory listening` must say "listening since" for each plan whose control is open.
+
+Taking the entry out does not stop a listener that already runs; it ends with its session, or by its PID.
+
+**The watch guard** (`factory_watch_guard.py`, Stop) acts only in the control session that holds its plan. In control of plan
+P it blocks the turn's end, naming the exact commands, when
+- control was woken, by the watcher or the listener, after its last wake (once per wake): the woke stamp `<state_dir>/woke/<P>.json` is newer than the wake stamp
   `<state_dir>/wakes/<P>.json` (or there is none). It names `factory wake --plan P`;
 - a worker of P runs (a live tmux session with `FACTORY_ROLE=worker` whose pane has not exited) and no `factory watch`
-  for P or for every plan is alive. It names the sessions and the watcher as a background task, then `status`.
+  for P or for every plan is alive (once per gap: until a watcher ran and ended as it should, or no worker runs). It names
+  the sessions and the watcher as a background task, then `status`.
 
-When both apply, one block names both, the wake first. When the hook is already active it allows the stop and records
-each gap in the error record below, so `check`, `status` and the page show it.
+When both apply, one block names both, the wake first. What a session was blocked for is kept in `<state_dir>/nudges/<P>.json`;
+when a turn ends so again it is allowed, and the gap goes into the error record below, so `check`, `status` and the page
+show it. `stop_hook_active` is not used: Claude Code sets it in every turn that a hook woke.
 
 **Failing open, but not silently.** A hook that cannot load the config, or meets a guard pattern that does
 not compile, allows the call and records the failure in `~/.local/state/factory/errors.json` (one entry

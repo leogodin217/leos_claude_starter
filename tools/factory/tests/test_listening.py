@@ -297,9 +297,19 @@ class ListenTests(Answers):
         dead = self.cfg.listeners_dir / "fin-4194300-1.lock"
         dead.parent.mkdir()
         dead.touch()
+        written_now = self.cfg.listeners_dir / f".fin-{self.me[0]}-{self.me[1]}.json.x7"
+        written_now.touch()
         self.listen()
         self.assertFalse(dead.exists())
-        self.assertEqual([p.suffix for p in sorted(self.cfg.listeners_dir.iterdir())], [".lock", ".rung"])
+        self.assertTrue(written_now.exists(), "a live process's file on its way")
+        self.assertEqual([p.suffix for p in sorted(self.cfg.listeners_dir.glob("fin-*"))], [".lock", ".rung"])
+
+    def test_a_tmux_that_does_not_answer_does_not_end_it(self):
+        self.beat()
+        threading.Timer(0.1, self.answer).start()
+        with mock.patch.object(records, "running_workers", side_effect=subprocess.TimeoutExpired("tmux", 10)):
+            self.assertIn("1 answer waits", self.listen())
+        self.assertIn("cannot look for workers", next(iter(state.read_json(self.errors))))
 
     def test_every_reason_for_not_listening(self):
         self.assertEqual(self.view()["reason"], "no_control")
@@ -384,7 +394,15 @@ class HolderTests(Answers):
         self.assertNotIn("older control", self.factory("orient")[1])
 
 
-class SettingsTests(Kit):
+class GuideTests(Kit):
+    def test_the_guide_names_every_key_and_reason(self):
+        guide = (HOOKS.parents[1] / "docs" / "factory.md").read_text()
+        section = guide.split("## Listening for answers\n")[1].split("\n## ")[0]
+        (example,) = json.loads(re.search(r"```json\n(.*?)```", section, re.S).group(1))
+        self.assertEqual(set(example), set(listening.view(self.cfg, "fin")))
+        table = section.split("| `reason` | Means")[1]
+        self.assertEqual(set(re.findall(r"^\| `(\w+)` \|", table, re.M)), set(listening.REASONS))
+
     def test_the_settings_block_in_the_guide_installs_it_so_that_it_lives(self):
         guide = (HOOKS.parents[1] / "docs" / "factory.md").read_text()
         block = json.loads(re.search(r"## Installing the hooks\n.*?```json\n(.*?)```", guide, re.S).group(1))["hooks"]

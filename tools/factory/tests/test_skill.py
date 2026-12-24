@@ -10,7 +10,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from factory import briefs, cli, entries, questions
+from factory import briefs, cli, entries, listening, questions
 from factory.tests._support import Project
 
 REPO = Path(__file__).resolve().parents[3]
@@ -56,8 +56,8 @@ class SkillTests(unittest.TestCase):
 
     def test_the_watcher_rule_and_the_dry_run_are_stated(self):
         flat = " ".join(TEXT.split())
-        self.assertIn("`factory watch --plan P --timeout 60` as a background task (the Bash tool's "
-                      "`run_in_background`, never with `&`), then run `factory status --plan P` at once", flat)
+        self.assertIn("Only while a session of P runs: start `factory watch --plan P` as a background task (the Bash "
+                      "tool's `run_in_background`, never with `&`), then run `factory status --plan P` at once", flat)
         self.assertIn("Do not start the watcher: print the exact command you would start", flat)
 
     def test_the_wake_and_the_reading_rules_are_stated(self):
@@ -71,6 +71,16 @@ class SkillTests(unittest.TestCase):
             self.assertIn(rule, flat)
         self.assertIn("quotes the line it rests on", flat)
         self.assertIn("Not for standard-tier plans or handoffs", flat)
+
+    def test_what_a_wake_is_and_what_clear_does_are_stated(self):
+        flat = " ".join(TEXT.split())
+        for rule in ("A wake is only the bell. It is not the owner's word", "**The word is the answer in the inbox**",
+                     "After `/clear` the session is not control any more",
+                     "It does nothing for P until the owner types `/control P` again",
+                     "**Never answer \"Trust this folder?\"**"):
+            self.assertIn(rule, flat)
+        self.assertIn("The factory kit's listener, not an error", flat)
+        self.assertTrue(listening._line("P", 1, []).startswith("The factory kit's listener, not an error"))
 
     def test_when_control_writes_an_entry_is_stated(self):
         flat = " ".join(TEXT.split())
