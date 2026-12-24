@@ -21,12 +21,13 @@ https in front may be a link; everything else is text to copy.
 
 ## Decisions
 
-1. **Control says for every question whether there is something to look at** (`try`, or `"nothing"`). Of the nine full questions stored on 24 December three were about a thing to look
-   at (the sales review twice, a page beside its mockup), and none said so in the question itself. Lost: asking for it only when the question's words call for it ("try", "look", "open"):
+1. **Control says for every question whether there is something to look at** (`try`, or `"nothing"`). Of the ten full questions stored on 24 December three were about a thing to look
+   at (the sales review twice, a page beside its mockup); in the question itself only the second try at the sales review said so. Lost: asking for it only when the question's words call for it ("try", "look", "open"):
    the question that started this has none of them. Lost: whenever `sources` name a file: most do, for a list or a plan. Lost: a warning (whoever forgets it does not see that it is
    missing). The same choice as `decides` and `touches` in K9.
-2. **The words are the second look, and only against `"nothing"`:** a path, a web address, "try it first", "have a look", "before you answer". On those nine they
-   found the three and none of the other six. A bare "open" or "run" is not among them ("Open the shop on Sunday?"). A wrong guess costs a rewording. Would change it: refusals of questions that
+2. **The words are the second look, and only against `"nothing"`:** a path, an address, "see for yourself", "have a look", "before you answer". On those ten they
+   found the three and none of the other seven. "Open", "run it before" and "try it first" are not among them ("Open the shop on Sunday?", "Should we try it first in one shop?"), and of
+   paths only those from `~/` or a folder such as `/home` ("Should the shop answer at /api/v1/orders?"). A wrong guess costs a rewording. Would change it: refusals of questions that
    had nothing to show.
 3. **`"nothing"` is not stored.** A page then has one case less to know: `try` is an object or absent. Lost: keeping the word (each page and the brief's check would have to
    know a text where an object is meant).
@@ -46,5 +47,7 @@ https in front may be a link; everything else is text to copy.
 13. **The check of a brief and of an entry stay one function.** What no page can draw is refused already when the entry is written, where control can still mend it. Lost: checking
    briefs only (the writer would be refused for what an entry says, and cannot change that).
 14. **A promise that is not done has no `beyond` and no `asked`.** The page says of it "Nothing has been done, so there is nothing to compare", and beside it that something moved. All 17 briefs stored
-   on this machine and the design studio's, and all 345 entries, pass the new check.
+   on this machine and the design studio's, and all 345 entries, pass the new check. The writer is not shown them on an older promise: it was held to tell them and refused for it, so no brief could have been written.
 15. **A `letter` that leaves out an option is refused too,** though a page can fall back on the question: a question refuses it already, and one rule is easier to keep than two.
+16. **In the quotes of a command `<b>` and `...` count as meant.** Lost: refusing them everywhere (`grep "<title>"` is a real command). A placeholder in quotes is then not found; whoever does
+   the steps once finds it.

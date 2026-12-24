@@ -126,6 +126,8 @@ class FormatTests(unittest.TestCase):
         both = [{"id": "yes", "label": "Burn them", "result": "x"}, {"id": "no", "label": "No", "result": "y"}]
         self.assertEqual(questions.problems(changed(SMALL, options=both)),
                          ["say: accepting it stores the recommended option's label, 'Burn them': give both the same words"])
+        self.assertEqual(questions.problems(changed(SMALL, letter="{yes|Bin them}.")), ["letter: offers 'yes', which is no option"],
+                         "no brief could carry it")
         self.assertEqual(questions.problems(changed(SMALL, options=both, say="Burn them")), [])
         self.assertIn("recommended: without options", questions.problems(changed(SMALL, recommended="Yes, do"))[0])
         self.assertEqual(questions.problems([LARGE]), ["the question must be a JSON object"])

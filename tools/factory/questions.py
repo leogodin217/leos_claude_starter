@@ -49,7 +49,7 @@ def _is_text(value) -> bool:
 
 
 def given(q: dict) -> dict:
-    return {k: v for k, v in q.items() if v not in EMPTY}
+    return {k: trying.given(v) if k == "try" else v for k, v in q.items() if v not in EMPTY}
 
 
 def to_store(q: dict) -> dict:
@@ -91,6 +91,8 @@ def problems(q, own_words: Iterable[str] = ()) -> list[str]:
     elif _is_text(q.get("recommended")) and not _ID.fullmatch(q["recommended"]):
         bad.append("recommended: without options it is the id of the accepted answer, such as yes; the answer itself"
                    " goes in say")
+    if "options" not in q and _is_text(q.get("letter")):
+        bad += letter_faults(q["letter"], [])
     texts = {k: v for k, v in q.items() if k in FIELDS}
     return bad + words.faults(texts, own_words) + words.clock_faults(texts)
 
@@ -98,7 +100,7 @@ def problems(q, own_words: Iterable[str] = ()) -> list[str]:
 def size_faults(q: dict) -> list[str]:
     """A question that settles many things says where all of them are listed, and is never a small one: one yes to it is
     not a small yes. `decides`: how many things it settles that the owner could want to answer differently."""
-    n = q.get("decides", 1)
+    n = 1 if q.get("decides") is None else q["decides"]
     if not isinstance(n, int) or isinstance(n, bool) or n < 1:
         return ["decides: must be a whole number from 1: how many things it settles that could be answered differently"]
     bad = []

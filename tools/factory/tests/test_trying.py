@@ -38,17 +38,21 @@ class FormTests(Asked):
             with self.subTest(bad=bad):
                 (found,) = self.problems(where=bad)
                 self.assertTrue(found.startswith("try where: ") and fault in found, found)
+                if bad is None:  # in a step it is left out
+                    continue
                 (found,) = self.problems({**STEP, "where": bad})
                 self.assertTrue(found.startswith("try step 1: where: ") and fault in found, found)
 
     def test_a_command_begins_with_its_folder(self):
         for good in ("cd ~/shed && ls", "cd ~", "cd /srv/shed", "cd '/srv/the shed' && ls -l | wc -l", 'cd "/srv/the shed" && ls',
-                     "cd /srv/the\\ shed && X=1 make show", "cd /srv && diff main...new < in.txt > out.txt"):
+                     "cd /srv/the\\ shed && X=1 make show", "cd /srv && diff main...new < in.txt > out.txt", 'cd ~/"the shed" && ls',
+                     "cd '/srv/the shed'/side && ls", " cd /srv ", 'cd /srv && grep -c "<title>" x.html', "cd /srv && echo 'wait ... done'"):
             with self.subTest(good=good):
                 self.assertEqual(self.problems({**STEP, "run": good}), [])
         folder = "works only where the step before it ended: begin with the folder, cd /a/whole/path && ..."
         for bad, fault in (("ls", folder), ("scripts/show.sh 01", folder), ("cd shed && ls", folder), ("cd ~/shed; ls", folder),
                            ("cd '~/shed' && ls", folder), ("cd $HOME/shed && ls", folder), ("cd ~neighbour && ls", folder),
+                           ('cd "/srv/a\\" && ls', folder), ("cd '' && ls", folder), ("cd '/srv && ls", folder),
                            ("cd ~/shed && show <name>", "'<name>' is a placeholder"), ("cd ~/shed && show <the name>", "'<the name>' is a placeholder"),
                            ("...", "'...' is a placeholder"), ("cd ~/shed && show YOUR_NAME", "'YOUR_NAME' is a placeholder"),
                            ("cd ~/shed\nls", "must be one line"), ("cd ~/" + "a" * 300, "at most"), ("", "missing"), (["ls"], "missing")):
@@ -62,7 +66,8 @@ class FormTests(Asked):
         for steps in ([STEP] * 9, [], ["Look."], "Look.", None):
             with self.subTest(steps=steps):
                 self.assertEqual(questions.problems(changed(LARGE, **{"try": {"where": "/", "steps": steps}})), [many])
-        for step, fault in (({}, "do: missing"), ({"do": "x" * 201}, "do: 201 characters, of 200 at most"), ({**STEP, "see": ""}, "see: missing"),
+        self.assertEqual(self.problems({**STEP, "where": None, "run": "cd /", "see": None}), [], "null is not given")
+        for step, fault in (({"do": None}, "do: missing"), ({"do": "x" * 201}, "do: 201 characters, of 200 at most"), ({**STEP, "see": ""}, "see: missing"),
                             ({**STEP, "cmd": "ls"}, "cmd is not a field of a step (do, where, run, see)"),
                             ({**STEP, "where": "/", "run": "cd /"}, "opens a thing (where) and runs a command (run): make two steps")):
             with self.subTest(fault=fault):
@@ -80,8 +85,9 @@ class FormTests(Asked):
                                                  "try steps see says 'last night': name the day, it is read on another one"])
 
     def test_nothing_to_look_at_is_not_believed_when_the_text_sends_the_owner_somewhere(self):
-        for field, text, said in (("because", "Try it before you answer: the level is yours.", "Try it before"),
-                                  ("why_now", "It is ready in /home/x/shed/photos.", "/home/x"), ("why_now", "Go to ~/shed first.", "~/shed"),
+        for field, text, said in (("because", "Try it before you answer: the level is yours.", "before you answer"),
+                                  ("why_now", "It is ready in /home/x/shed/photos", "/home/x/shed/photos"), ("why_now", "Go to ~/shed first.", "~/shed"),
+                                  ("why_now", "The new one is at localhost:8765.", "localhost:8765"), ("because", "Try it yourself.", "Try it yourself"),
                                   ("evidence", ["See http://localhost:8/compare/"], "http://localhost:8/compare/"),
                                   ("question", "Have a look: is it green enough?", "Have a look"),
                                   ("waiting_costs", "Nothing, so see for yourself.", "see for yourself")):
@@ -90,7 +96,8 @@ class FormTests(Asked):
                     f'{field} says {said!r}, and try says "nothing": give try the place and the steps, or say it without that'])
                 self.assertEqual(questions.problems(asking(**{field: text})), [], "with a place it may say so")
         for text in ("Open the shop on Sunday and/or 24/7?", "Run the sale before the frost? 1/2 is sold.", "Should we try a cheaper mill?",
-                     "Is the paint read by the scanner?", "Type /control again?"):
+                     "Is the paint read by the scanner?", "Type /control again?", "Should we run it before the release, or try them first in one shop?",
+                     "Should the shop answer at /api/v1/orders?"):
             with self.subTest(text=text):
                 self.assertEqual(questions.problems(changed(LARGE, question=text)), [])
 
@@ -125,6 +132,16 @@ class HereTests(Asked):
             f"try step 2 run: there is no folder {gone} on this machine", f"try step 3 run: './shw.sh' is no command in {self.shed}",
             f"try step 4 run: './plain.sh' is no command in {self.shed}", f"try step 5 run: 'no-such-command-9' is no command in {self.shed}"]))
         self.assertFalse(self.cfg.asks_dir.exists())
+
+    def test_an_assignment_before_a_command_is_no_command(self):
+        for command in ('FLAGS="-l -a" ls', "X='a b c' Y=1 ls", "A=$(git rev-parse --short HEAD) ls", 'A=$X"b c" ls'):
+            with self.subTest(command=command):
+                self.assertEqual(trying.not_there({"where": "/", "steps": [{**STEP, "run": f"cd / && {command}"}]}), [])
+        self.assertEqual(trying.not_there({"where": "/", "steps": [{**STEP, "run": "cd / && X='a b' no-such-9 x"}]}),
+                         ["try step 1 run: 'no-such-9' is no command in /"])
+
+    def test_a_command_with_backticks_stays_whole_in_a_briefs_text(self):
+        self.assertIn("1. Look at the bare side. `` cd / && echo `date` ``", trying.markdown({"where": "/", "steps": [{**STEP, "run": "cd / && echo `date`"}]}))
 
     def test_a_folder_that_is_a_file_is_no_folder(self):
         code, out = self.ask(asking("/", {**STEP, "run": f"cd '{self.shed}/photo.png'"}))

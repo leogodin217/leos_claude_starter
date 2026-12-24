@@ -140,6 +140,7 @@ def _beyond_faults(x) -> list[str]:
         bad.append("back is not a decision")
     elif back:
         found = _options_shape(back) or _drawn_faults(back)
+        found += text_faults(back, "question") if "question" in back else []  # without one it is asked by what moved; null would hide that
         if not found and back.get("options") and back.get("recommended") not in [None, *(o["id"] for o in back["options"])]:
             found = ["the recommendation is not one of its options"]
         bad += [f"back: {f}" for f in found]
@@ -154,16 +155,18 @@ def waiting(promise: dict) -> str | None:
 def _options_shape(d: dict) -> list[str]:
     """Whether the options and the evidence, where there are any, are lists that can be read."""
     options, evidence, bad = d.get("options"), d.get("evidence"), []
-    if options and not (isinstance(options, list) and all(isinstance(o, dict) and not text_faults(o, "id", "label") for o in options)):
+    if options is not None and not (
+            isinstance(options, list) and all(isinstance(o, dict) and not text_faults(o, "id", "label") for o in options)):
         bad.append("options is not a list of {id, label, result}")
-    if evidence and not (isinstance(evidence, list) and all(isinstance(e, str) for e in evidence)):
+    if evidence is not None and not (isinstance(evidence, list) and all(isinstance(e, str) for e in evidence)):
         bad.append("evidence is not a list of facts")
     return bad
 
 
 def _drawn_faults(d: dict) -> list[str]:
     """What is wrong with the parts a decision may be without, once its options can be read."""
-    bad = _optional(d, ("short", "letter", "question", "why_now", "because", "say", "waiting_costs", "discuss", "recommended_by", "invented"))
+    bad = _optional(d, ("short", "letter", "why_now", "because", "say", "waiting_costs", "discuss", "recommended_by", "invented", "touches",
+                        "whole_list"))
     if d.get("road") is not None and not questions.is_road(d["road"], ("to",)):
         bad.append('road is not {"to": "<a step of the road>"}')
     options = d.get("options") or []
@@ -181,7 +184,7 @@ def _drawn_faults(d: dict) -> list[str]:
 
 
 def _decision_faults(d: dict) -> list[str]:
-    bad = text_faults(d, "id", "question", "recommended", "because", *(k for k in ("touches", "whole_list") if k in d))
+    bad = text_faults(d, "id", "question", "recommended", "because")
     bad += _choice(d, "weight", ("large", "small")) + questions.size_faults(d)
     options, evidence = d.get("options"), d.get("evidence")
     if d.get("weight") != "large":
@@ -296,7 +299,7 @@ def faults(cfg: Config, b) -> list[str]:
 def on_road(x: dict) -> list:
     """The steps that a problem (the one it blocks), or a decision and its options (where the work belongs), name."""
     options = x["options"] if isinstance(x.get("options"), list) else []
-    spots = [y["road"] for y in (x, *options) if isinstance(y, dict) and "road" in y]
+    spots = [y["road"] for y in (x, *options) if isinstance(y, dict) and y.get("road") is not None]
     return [i for s in spots for i in (s.values() if isinstance(s, dict) else [s])]
 
 
@@ -432,7 +435,7 @@ def _low(s: str) -> str:
 
 def _size(d: dict) -> str:
     """How large a decision is, before anybody says yes to it."""
-    many = d.get("decides", 1) > 1
+    many = (d.get("decides") or 1) > 1
     return ((f" It settles {d['decides']} things at once; the whole list: {d['whole_list'].removeprefix('file:')}." if many else "")
             + (f" *It also touches:* {d['touches']}" if d.get("touches") else ""))
 

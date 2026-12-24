@@ -123,6 +123,9 @@ class AddTests(Entries):
             with self.subTest(words=words):
                 self.refused(given, words)
 
+    def test_a_fault_is_told_once(self):
+        self.assertEqual(self.refused({**PROMISE, "note": 3}), ["note is not text"])
+
     def test_half_a_character_is_refused_in_a_new_entry_and_in_a_change(self):
         self.refused({**PROMISE, "rows": [{"what": "Pasta \ud83d", "before": "1", "now": "2"}]},
                      "rows 1 what: holds half a character")

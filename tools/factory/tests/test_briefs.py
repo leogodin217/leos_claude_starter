@@ -261,6 +261,18 @@ class CheckTests(Briefs):
         self.optional(self.b)
         self.assertEqual(self.faults(), [])
 
+    def test_null_counts_as_left_out(self):
+        for part, n, keys in (("decisions", 0, ("short", "letter", "road", "touches", "whole_list", "decides", "try", "invented", "recommended_by")),
+                              ("decisions", 1, ("options", "evidence", "why_now", "touches")), ("problems", 1, ("road", "decision")),
+                              ("promises", 1, ("note", "asked", "weight", "decision", "nothing_else")), ("road", 0, ("session", "decision"))):
+            self.b[part][n].update(dict.fromkeys(keys))
+        self.b["decisions"][0]["options"][0].update(road=None, fact=None, also=None, no_work=None)
+        self.b["promises"][1]["beyond"].update(shows=None, back=None, because=None, needs_word=None)
+        self.b["invented"] = None
+        self.assertEqual(self.faults(), [])
+        self.assertEqual(self.brief("show", "-"), (0, (FIXTURES / "brief-bakery.md").read_text().replace(
+            " *It also touches:* The list in the window.", "").replace("*Recommended by control-bakery.*", "*Recommended by control.*")))
+
     def test_a_part_that_no_page_can_draw_is_refused(self):
         rows = "is not a list of {what, now, before}"
         cases = (
@@ -278,6 +290,11 @@ class CheckTests(Briefs):
              "promise hours: beyond: back: the recommendation is not one of its options"),
             (lambda d, p, b: p["beyond"]["back"].update(letter="{five|At five}, {six|six} or {seven|seven}."),
              "promise hours: beyond: back: letter: offers 'five', which is no option"),
+            (lambda d, p, b: p["beyond"]["back"].update(options={}),
+             "promise hours: beyond: back: options is not a list of {id, label, result}"),
+            (lambda d, p, b: p["beyond"]["back"].update(question=None), "promise hours: beyond: back: no question"),
+            (lambda d, p, b: b["decisions"][1].update(options=False), "decision names: options is not a list of {id, label, result}"),
+            (lambda d, p, b: b["decisions"][1].update(evidence={}), "decision names: evidence is not a list of facts"),
             (lambda d, p, b: p["asked"][0].pop("before"), "promise hours: asked has no before"),
             (lambda d, p, b: p["asked"][0].update(note=2), "promise hours: asked has note is not text"),
             (lambda d, p, b: p.update(asked={"ask": "When?"}), "promise hours: asked is not a list of {ask, before, now, note}"),

@@ -454,12 +454,11 @@ def cmd_ask(cfg, args) -> int:
                 bad.append("plan: missing, so an answer would reach no control; give --plan")
             elif not bad:
                 bad += entries.road_faults(cfg, content, plan)
-                if content["try"] != trying.NOTHING:
-                    bad += trying.not_there(content["try"])
+                content = questions.to_store(content)
+                bad += trying.not_there(content["try"]) if "try" in content else []
         if bad:
             raise state.AskError("not registered:\n" + "\n".join(f"  {b}" for b in bad), problems=bad)
         if args.file:
-            content = questions.to_store(content)
             if not content.get("recommended_by") and not state.is_control(cfg, named["session"]):
                 content["recommended_by"] = named["session"]
         i = state.register_ask(cfg, sess, content, named["session"], plan, args.replace)

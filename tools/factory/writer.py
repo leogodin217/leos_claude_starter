@@ -260,7 +260,12 @@ def _entry(e: dict, asked: dict[str, dict]) -> dict:
                                              "landed", "settled")}
     if "data" in e:
         out["statement"] = statements.text(e["data"])
-    return _asking(out, asked)
+    return _asking(_unmoved(out), asked)
+
+
+def _unmoved(x: dict) -> dict:
+    """A promise that is not done without what moved: one written before `briefs.check` refused that could be told in no brief."""
+    return {k: v for k, v in x.items() if k not in ("beyond", "asked")} if x.get("state") in briefs.UNDONE else x
 
 
 def _asking(x: dict, asked: dict[str, dict]) -> dict:
@@ -307,7 +312,7 @@ def _last(cfg: Config) -> dict | None:
     return {"written_at": b["written_at"],
             "open": {"decisions": _with_ids("decision", [d for d in b["decisions"] if not d.get("ask")]),
                      "problems": _with_ids("problem", [asking(p) for p in b["problems"] if p["state"] != "handled" and not p.get("entry")]),
-                     "promises": _with_ids("promise", [p for p in b["promises"] if not p.get("entry")
+                     "promises": _with_ids("promise", [_unmoved(p) for p in b["promises"] if not p.get("entry")
                                                        and entries.is_open({"kind": "promise", **p})])}}
 
 

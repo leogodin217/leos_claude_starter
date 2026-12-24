@@ -200,8 +200,8 @@ you to start one.
     `touches`: what else changes with it, other projects first, and what nobody looked at.
   - **It recommends, it does not decide.** The recommendation is yours; else say whose in `recommended_by`. No text implies
     that the owner has agreed.
-  - Write for someone who has not followed the work: what is at stake for the people it is for. Numbers, codes and the
-    fleet's inner words go in `sources`.
+  - Write for someone who has not followed the work: what is at stake for the people it is for. Pull request
+    numbers, hashes, codes and the fleet's inner words go in `sources`.
   - A session's ask that is the owner's to decide: register it in your own words.
   - It changed: `factory ask` again with `--replace <id>`; entries that name the old one follow. It is moot: `factory
     asks withdraw <id> --reason "<why>"`. What is not settled: `factory asks --plan P`.

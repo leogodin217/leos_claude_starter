@@ -25,13 +25,17 @@ STEPS, SENTENCE, COPIED = 8, 200, 300
 """The most steps, characters of a sentence, and characters of a place or a command."""
 
 _ADDRESS = re.compile(r"https?://", re.I)
-_PLACEHOLDER = re.compile(r"<[A-Za-z](?:[^<>|&;]*[^<>|&;\s])?>|…|(?<!\S)\.\.\.(?!\S)|\bpath/to/|\bYOUR_\w+")
-_CD = re.compile(r"""cd ((?:[^\s&;|<>'"\\]|\\.)+|'[^']+'|"[^"$`]+")(?: *&& *(\S.*))?""")
-_COMMAND = re.compile(r"(?:\w+=\S* +)*([\w.~/+-]+)(?=$|[\s;&|<>])")
-_POINTS = re.compile(r"(?<![\w/.~])(?:~|/[\w.-]+)/[\w.-]+|\bhttps?://\S+|\b(?:see|look|judge) for yourself\b|\b(?:have|take) a look\b"
-                     r"|\bbefore you (?:answer|decide|choose)\b"
-                     r"|\b(?:try|open|run|read|watch|play|look at|listen to) (?:it|them) (?:first|out|yourself|before)\b", re.I)
-"""What a text holds when it sends its reader to a thing: a path, an address, or words such as "try it first"."""
+_PLACEHOLDER = re.compile(r"\bpath/to/|\bYOUR_\w+")
+_HOLE = re.compile(r"<[A-Za-z](?:[^<>|&;]*[^<>|&;\s])?>|…|(?<!\S)\.\.\.(?!\S)")
+_QUOTED = re.compile(r"""'[^']*'|"[^"]*\"""")
+"""In a command, what is quoted may hold `<b>` or `...` and mean it."""
+_CD = re.compile(r"""cd ((?:[^\s&;|<>'"\\$`]|\\.|'[^']*'|"[^"\\$`]*")+)(?: *&& *(\S.*))?""")
+_COMMAND = re.compile(r"""(?:\w+=(?:'[^']*'|"[^"]*"|[^\s'"`(])* +)*([\w.~/+-]+)(?=$|[\s;&|<>])""")
+"""The first command after its assignments; no match where only a shell can tell, as after `X=$(...)`."""
+_POINTS = re.compile(r"(?<![\w/.~])(?:~|/(?:home|mnt|tmp|srv|opt|usr|var|etc|root|Users)(?:/[\w.-]+)*)/[\w.-]+|\bhttps?://\S+|\blocalhost:\d+"
+                     r"|\b(?:see|look|judge) for yourself\b|\b(?:have|take) a look\b|\bbefore you (?:answer|decide|choose)\b"
+                     r"|\b(?:try|open|run|read|watch|play|look at|listen to) (?:it|them) yourself\b", re.I)
+"""What a text holds when it sends its reader to a thing: a path, an address, or words such as "before you answer"."""
 
 
 def is_address(text: str) -> bool:
@@ -49,10 +53,11 @@ def _line_faults(x, most: int) -> list[str]:
     return [f"{len(x)} characters, of {most} at most"] if len(x) > most else []
 
 
-def _copied_faults(x) -> list[str]:
+def _copied_faults(x, command: bool = False) -> list[str]:
     if bad := _line_faults(x, COPIED):
         return bad
-    return [f"{m.group()!r} is a placeholder: give the real thing"] if (m := _PLACEHOLDER.search(x)) else []
+    m = _PLACEHOLDER.search(x) or _HOLE.search(_QUOTED.sub("''", x) if command else x)
+    return [f"{m.group()!r} is a placeholder: give the real thing"] if m else []
 
 
 def _place_faults(x) -> list[str]:
@@ -72,11 +77,12 @@ def _place_faults(x) -> list[str]:
 
 def _parts(run: str) -> tuple[str, str] | None:
     """The folder a command goes to first, `~` written out, and what it does there; None when it does not begin so."""
-    m = _CD.fullmatch(run)
+    m = _CD.fullmatch(run.strip())
     folder = shlex.split(m[1])[0] if m else ""
-    if folder.startswith("~") and m[1][0] in "'\"" or not (folder.startswith(("/", "~/")) or folder == "~"):
+    home = bool(m) and (m[1] == "~" or m[1].startswith("~/"))  # a quoted ~ is a folder of that name
+    if not home and not folder.startswith("/"):
         return None
-    return os.path.expanduser(folder), m[2] or ""
+    return os.path.expanduser(folder) if home else folder, m[2] or ""
 
 
 def _step_faults(s: dict) -> list[str]:
@@ -85,13 +91,20 @@ def _step_faults(s: dict) -> list[str]:
     if "where" in s:
         bad += [f"where: {f}" for f in _place_faults(s["where"])]
     if "run" in s:
-        found = _copied_faults(s["run"])
+        found = _copied_faults(s["run"], command=True)
         if not found and _parts(s["run"]) is None:
             found = [f"{s['run']!r} works only where the step before it ended: begin with the folder, cd /a/whole/path && ..."]
         bad += [f"run: {f}" for f in found]
     if "where" in s and "run" in s:
         bad.append("opens a thing (where) and runs a command (run): make two steps")
     return bad
+
+
+def given(t):
+    """`t` without the fields of its steps that are null: they count as not given, as in the rest of a question."""
+    if not isinstance(t, dict) or not isinstance(t.get("steps"), list):
+        return t
+    return {**t, "steps": [{k: v for k, v in s.items() if v is not None} if isinstance(s, dict) else s for s in t["steps"]]}
 
 
 def faults(t) -> list[str]:
@@ -158,7 +171,7 @@ def lines(t: dict) -> list[str]:
 
 def markdown(t: dict) -> list[str]:
     """For a brief."""
-    copied = lambda x: x if is_address(x) else f"`{x}`"
+    copied = lambda x: x if is_address(x) else f"`` {x} ``" if "`" in x else f"`{x}`"
     return [f"Where it is: {copied(t['where'])}", "",
             *(f"{n}. {s['do']}" + "".join(f" {copied(s[k])}" for k in ("where", "run") if k in s)
               + (f" *Then:* {s['see']}" if "see" in s else "") for n, s in enumerate(t["steps"], 1))]

@@ -259,10 +259,10 @@ another day, and a brief copies it word for word. The short form is not checked.
 - **Every step works for someone who has done nothing before it,** in any terminal: a command begins with its folder, `cd <whole path> && ...`,
   or it is refused. Who writes the steps does them once, as written, before asking.
 - **Asked once, the kit looks on this machine** and refuses a path that is not there, a folder that is none, and a command that a shell in that folder does not
-  find. It runs nothing, and calls no web address. Placeholders (`<name>`, `...`, `path/to/`, `YOUR_NAME`) are refused too.
+  find. It runs nothing, and calls no web address. Placeholders (`<name>`, `...`, `path/to/`, `YOUR_NAME`) are refused too; the first two may stand in the quotes of a command.
 - `where` and `run` are not held to the plain words; `do` and `see` are.
-- **`"nothing"` is not believed** when a text of the question sends its reader somewhere: a path, a web address, or words such as "try it first", "have a look" and
-  "before you answer". The refusal names them.
+- **`"nothing"` is not believed** when a text of the question sends its reader somewhere: a path from `~/` or a folder such as `/home`, an address, or words such as "see for yourself", "have a look"
+  and "before you answer". The refusal names them.
 - What is stored: the object with `~/` written out in each `where` (a shell knows `~`, other programs do not), or, for `"nothing"`, no `try` at all.
 
 **Half a character** (a lone surrogate: `"\ud83d"` is valid JSON, and no text) is refused, with its place, in every text of a
@@ -456,7 +456,7 @@ A decision has the `try` of its question, word for word, or the brief is refused
 | Of | Part | Form |
 |---|---|---|
 | a promise | `beyond.shows` | a list of rows, each `what`, `now`, maybe `before` |
-| | `beyond.back` | the decision it becomes when the owner sends it back: texts, `options` with `id` and `label`, `recommended` one of them |
+| | `beyond.back` | the decision it becomes when the owner sends it back: texts, `options` with `id` and `label`, `recommended` one of them. Its `question` is a text or not there: null would hide what moved |
 | | `beyond.word`, `beyond.because`, `note`, `decision`; `beyond.needs_word`, `nothing_else` | texts; true or false |
 | | `asked` | a list of `ask`, `before`, `now`, maybe `note` |
 | | `weight` | `small` or `large` |
@@ -465,7 +465,7 @@ A decision has the `try` of its question, word for word, or the brief is refused
 | a problem, a step | `road`, `decision`; `session`, `decision` | texts |
 | the brief | `invented` | a sentence or a list of them |
 
-A promise that is `not_done` or `not_decided` has no `beyond` and no `asked`: nothing has moved yet. `entry add` and `set` hold a promise and a problem to the same. A brief
+A promise that is `not_done` or `not_decided` has no `beyond` and no `asked`: nothing has moved yet. (The writer of a brief is not shown them on an older one.) `entry add` and `set` hold a promise and a problem to the same. A brief
 that was stored before is not checked again: `brief list` and `show` give it as it is.
 
 ## A brief when the owner asks, and what they have read
