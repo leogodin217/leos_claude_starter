@@ -121,6 +121,7 @@ CI_MODES = ("required", "local")
 class Golden:
     glob: str     # fnmatch, relative to the repo root; `*` spans folders
     format: str   # one of GOLDEN_FORMATS
+    data: bool = False  # each file is the fingerprint of one published dataset, named by the file's stem
 
 
 @dataclass
@@ -235,6 +236,11 @@ class Config:
     @property
     def entries_dir(self) -> Path:
         return self.state_dir / "entries"
+
+    @property
+    def copies_dir(self) -> Path:
+        """Old copies of datasets, kept until a brief told what changed (copies.py)."""
+        return self.state_dir / "copies"
 
     @property
     def briefs_dir(self) -> Path:
@@ -410,9 +416,11 @@ def _repos(raw: list, base: Path, path: Path) -> list[Repo]:
             raise ConfigError(f"{where}: land_gates is for ci = \"local\"; CI decides here")
         goldens = []
         for g in raw_goldens if isinstance(raw_goldens, list) else [None]:
-            if not isinstance(g, dict) or set(g) != {"glob", "format"} or g["format"] not in GOLDEN_FORMATS or not g["glob"]:
-                raise ConfigError(f"{where}: each golden is exactly a glob and a format ({', '.join(GOLDEN_FORMATS)})")
-            goldens.append(Golden(glob=g["glob"], format=g["format"]))
+            if (not isinstance(g, dict) or set(g) - {"data"} != {"glob", "format"} or g["format"] not in GOLDEN_FORMATS
+                    or not g["glob"] or not isinstance(g.get("data", False), bool)):
+                raise ConfigError(f"{where}: each golden is exactly a glob and a format ({', '.join(GOLDEN_FORMATS)}), "
+                                  "and data = true when its files are the fingerprints of published datasets")
+            goldens.append(Golden(glob=g["glob"], format=g["format"], data=g.get("data", False)))
         prompt = r.get("system_prompt")
         if prompt is not None and (not isinstance(prompt, str) or not prompt):
             raise ConfigError(f"{where}: system_prompt must be a path (leave it out for Claude's default prompt)")

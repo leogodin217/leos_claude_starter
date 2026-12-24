@@ -83,6 +83,18 @@ class SkillTests(unittest.TestCase):
         for state in briefs.PROBLEM_STATES:
             self.assertIn(f"`{state}`", flat)
 
+    def test_data_work_is_stated_before_it_is_made(self):
+        flat = " ".join(TEXT.split())
+        for rule in ("**Work that changes data says beforehand what will change.**",
+                     "Store it with `factory entry add` before the data is made",
+                     "The state stays `not_done` until somebody other than the session has compared",
+                     "`factory copy list` says which old copies may go", "Never delete one by hand"):
+            self.assertIn(rule, flat)
+        guide = (REPO / "docs" / "factory.md").read_text()
+        section = guide.split("## Statements about data, and the old copies\n")[1].split("\n## ")[0]
+        example = json.loads(re.search(r"```json\n(.*?)```", section, re.S).group(1))
+        self.assertEqual(briefs.promise_faults(example), [], "the example is a promise the kit takes")
+
     def test_questions_for_the_owner_are_registered_never_kept_as_prose(self):
         flat = " ".join(TEXT.split())
         for rule in ("**Questions for the owner.** Register each one the moment it arises",

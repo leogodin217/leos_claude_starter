@@ -14,7 +14,8 @@
   nightly   run the nightly heavy checks (run, plan = dry run, install-timer; review = the reviews' log)
   signals   the nightly's signals; triage them (dismiss, watch, promote)
 
-  entry     what landed, broke or was promised, in plain words, as it happens (add, set, withdraw, list)
+  entry     what landed, broke or was promised, in plain words, as it happens (check, add, set, withdraw, list)
+  copy      the old copies of datasets a promise will be compared with (list, remove)
   brief     the owner's brief, written from the entries (check, add, list, show)
 
 Control's procedures (each takes --dry-run; a session's plan comes from its record):
@@ -41,8 +42,8 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import (briefs, config, entries, goldens, landing, launching, orient, plans, procedures, pytest_runs, questions,
-               records, report, signals, state, timing, waking, words)
+from . import (briefs, config, copies, entries, goldens, landing, launching, orient, plans, procedures, pytest_runs,
+               questions, records, report, signals, state, timing, waking, words)
 
 
 class PlanArgError(Exception):
@@ -702,6 +703,10 @@ def cmd_entry(cfg, args) -> int:
                 print("\nwaiting for their landing:")
                 print("\n".join(map(entries.as_text, found["waiting"])))
             return 0
+        if args.action == "check":
+            entries.check(cfg, _json_file(args.file), short)
+            print(json.dumps({"ok": True, "problems": []}) if args.json else "ok: nothing is stored")
+            return 0
         if args.action == "add":
             e, done = entries.add(cfg, _json_file(args.file), short), "stored"
         elif args.action == "set":
@@ -718,6 +723,31 @@ def cmd_entry(cfg, args) -> int:
     except (ValueError, PlanArgError) as exc:
         return _refused(f"entry {args.action}", [str(exc)], args.json)
     print(json.dumps({"ok": True, "entry": e}, indent=1) if args.json else f"{done}: {entries.as_text(e)}")
+    return 0
+
+
+def cmd_copy(cfg, args) -> int:
+    try:
+        if args.action == "remove":
+            r = entries.remove_copy(cfg, args.id)
+            print(json.dumps({"ok": True, "copy": r}, indent=1) if args.json else f"removed {r['id']}; its record stays")
+            return 0
+        found = entries.kept_copies(cfg)
+    except entries.EntryError as exc:
+        return _refused(f"copy {args.action}", exc.problems, args.json)
+    except (copies.CopyError, briefs.BriefError, OSError) as exc:
+        return _refused(f"copy {args.action}", [str(exc)], args.json)
+    if args.json:
+        print(json.dumps(found, indent=1))
+        return 0
+    for c in found:
+        print(f"{c['id']}  {c['bytes'] / 1e6:,.1f} MB  taken {c['taken'][:16].replace('T', ' ')} from {c['from']}"
+              + ("  MISSING" if c["missing"] else ""))
+        print("\n".join(f"    {h['entry']}: {h['waits_for'] or 'done with it'}" for h in c["held_by"])
+              or "    no promise holds it")
+        if c["free"]:
+            print(f"    may go: factory copy remove {c['id']}")
+    print(f"{len(found)} copies, {sum(c['bytes'] for c in found) / 1e6:,.1f} MB" if found else "no copies")
     return 0
 
 
@@ -931,6 +961,9 @@ def parser() -> argparse.ArgumentParser:
     a = act.add_parser("add", help="check and store one entry")
     a.add_argument("file", nargs="?", default="-", help="its JSON (default: stdin)")
     a.add_argument("--plan", help="when several plans are controlled and the entry names neither plan nor landing")
+    y = act.add_parser("check", help="every fault add would name; stores nothing and copies nothing")
+    y.add_argument("file", nargs="?", default="-", help="its JSON (default: stdin)")
+    y.add_argument("--plan", help="as for add")
     b = act.add_parser("set", help="change a problem or promise, or correct an entry")
     b.add_argument("id", help="the entry's id or a unique prefix")
     b.add_argument("--file", help="JSON of the fields to replace (null removes one); - for stdin")
@@ -945,9 +978,18 @@ def parser() -> argparse.ArgumentParser:
     d.add_argument("--open", action="store_true", help="what is still open, whatever its age")
     d.add_argument("--kind", choices=list(entries.FIELDS))
     d.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
-    for x in (a, b, c, d):
+    for x in (a, y, b, c, d):
         x.add_argument("--json", action="store_true")
         x.set_defaults(fn=cmd_entry)
+
+    p = sub.add_parser("copy", help="the old copies of datasets that promises hold")
+    act = p.add_subparsers(dest="action", required=True)
+    a = act.add_parser("list", help="each copy, who holds it and what it waits for")
+    b = act.add_parser("remove", help="remove a copy no promise needs any more")
+    b.add_argument("id")
+    for x in (a, b):
+        x.add_argument("--json", action="store_true")
+        x.set_defaults(fn=cmd_copy)
 
     p = sub.add_parser("brief", help="the owner's brief, written from the entries")
     act = p.add_subparsers(dest="action", required=True)

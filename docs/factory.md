@@ -18,6 +18,8 @@ Background and evidence: the vault research note *the control session as an acci
 | Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests | `state.liveness` |
 | Ask → decision | A question for the owner, its answer, and the ruling recorded for it (§ Questions for the owner) | `factory ask`, or a worker's `ask:` line; `<state_dir>/asks/`, `answers/`, `rulings/`; `questions.py` says what one holds |
 | Entry | One plain-word note when something lands, breaks or is promised, written by control straight after reading the report | `entries.py`, `factory entry`; `<state_dir>/entries/` |
+| Statement | What work on data says beforehand will change, in a form a script can hold against the result: the `data` field of a promise entry | `statements.py`; `factory entry check` |
+| Old copy | A dataset as it was when a promise about it was made, kept until a brief told what changed | `copies.py`, `factory copy`; `<state_dir>/copies/` |
 | Brief | What the owner reads: one checked JSON file, written from the entries when the owner asks (not a session's brief, which control writes) | `briefs.py`, `factory brief`; `<state_dir>/briefs/` |
 | Guards | The rules a script can decide from the command alone | `hooks/factory_guard.py` with `[[guard.rules]]` from the project config |
 | Policy | Owner judgement no script can check | a file the project names (`paths.policy`); briefs point to it |
@@ -111,7 +113,8 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `asks [--plan P] [--all] [--json]`, `asks show ID [--json]` | The questions that are open, answered, or picked up without a ruling (`--all`: every one), and where each stands |
 | `asks withdraw ID --reason R` | Take a question back |
 | `answer <id> ["<words>"] [--option O] [--file F] [--plan P] [--json]` | Answer from the command line: an option, words, or both. `--from owner-page` is the page's host's |
-| `entry add\|set\|withdraw\|list`, `brief check\|add\|list\|show` | The owner's entries and briefs (below) |
+| `entry check\|add\|set\|withdraw\|list`, `brief check\|add\|list\|show` | The owner's entries and briefs (below) |
+| `copy list\|remove` | The old copies of datasets that promises hold (below) |
 | `ui [--port 8765]` | The status page on localhost (below): a section per controlled plan, then the fleet's shared parts |
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
 | `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (below) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct`. pytest sessions are not series |
@@ -133,8 +136,8 @@ Exit codes: 0 done, 1 refused or failed, 2 usage or config error, 3 waiting (re-
 |---|---|
 | `launch [--plan P] <name> <worktree> <brief>` | Starts a worker in tmux (`FACTORY_ROLE=worker`, `FACTORY_PLAN`): the repo's MCP servers off for the worktree, the base brief (relative: to the plan's control folder) plus the identity line; writes the session record |
 | `relaunch <name> <sha> [--name N] [--note T]...` | At `HANDOFF READY <sha>`, with `<handoffs>/<branch>/HANDOFF.md` naming the sha (the branch's name, not the sprint's: a base brief names this path): pushes the branch as a backup, stops the session, closes its status file, writes the continuation, launches the next session in the same worktree. Resumable |
-| `check-goldens <name> [--allowed FILE]` | The branch's golden moves since `merge-base(main, HEAD)`, judged against `<control>/allowed/<branch>.toml`. Globs are fnmatch (`*` spans folders); `**/`, and `*/` as a whole folder, also match no folder (`*/sidecar` takes a top-level `sidecar`). Exit 1 on a move not allowed, 2 on a bad allowed file. A repo with `goldens = []` needs no allowed file: it passes with "no goldens declared for <repo>" |
-| `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log, and an entry that names the landing, which `--override` does not cover); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, the PR's number put in the entries, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
+| `check-goldens <name> [--allowed FILE]` | The branch's golden moves since `merge-base(main, HEAD)`, judged against `<control>/allowed/<branch>.toml`. Globs are fnmatch (`*` spans folders); `**/`, and `*/` as a whole folder, also match no folder (`*/sidecar` takes a top-level `sidecar`). Exit 1 on a move not allowed, 2 on a bad allowed file. A repo with `goldens = []` needs no allowed file: it passes with "no goldens declared for <repo>". Names the published datasets that change (`data = true` below) |
+| `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log, an entry that names the landing, which `--override` does not cover, and a statement for each published dataset the branch changes, below); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, the PR's number put in the entries, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
 | `record [--plan P] ["<text>"] [--ask ID]... [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing. `--ask` marks a question ruled and ends the line with `(ask <id>)` |
 | `report <name>` | The session's last `Control session:` text, with its transcript and time (land and relaunch read the latest that gives their verdict) |
 | `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or the commands to start one), inbox, open asks and picked-up ones without a ruling, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
@@ -192,7 +195,8 @@ main = "main"
 # system_prompt = ".claude/custom-system-prompt.md"   # optional: absent, sessions run on Claude's default prompt
 ci = "local"                    # "local": land merges on local gates; "required": on CI (ci_check, ci_wait_min)
 land_gates = ["factory kit"]    # timing-log series with a passing run at exactly the landed commit
-goldens = []                    # [[repos.goldens]] glob + format ("json" | "file"), or none
+goldens = []                    # [[repos.goldens]] glob + format ("json" | "file"), or none; data = true: each
+                                # file is the fingerprint of the published dataset it is named after
 ```
 
 On a `ci = "required"` repo, land reads every check of the pull request (`gh pr checks`), whatever workflow it
@@ -289,6 +293,7 @@ list` gives the question that took its place.
 |---|---|
 | `entry add [FILE] [--plan P]` | Checks and stores one entry (JSON; stdin by default). Everything wrong is named at once, and nothing is stored |
 | `entry set ID [--file FILE] [--state S] [--source X]...` | Changes a problem or promise, or corrects an entry: a field in FILE replaces the old one (`null` removes it), `--source` adds. What was replaced is kept in `changes` |
+| `entry check [FILE] [--plan P]` | Every fault `add` would name; stores nothing. For a session that writes a statement (below) |
 | `entry withdraw ID REASON` | Takes back an entry that should not be there; its file stays |
 | `entry list [--since T] [--open] [--kind K] [--plan P]` | What became true or changed from T on, and with `--open` also what is still open, whatever its age. Entries whose landing has not happened are listed apart |
 | `brief check FILE` | Every fault of a brief: plain words, complete decisions that say what their registered questions say (`ask`), no invented "after", every landing of its period told. Then its warnings, such as a decision without an `ask` (it cannot be answered from the page), or a gap after the brief before it |
@@ -315,6 +320,65 @@ factory entry set 20300102-the-till-is-slow --state handled --source landing:til
 landing:<session>`) waits for the merge too: until then the problem is still open. A resumed landing does not ask again.
 Nothing refuses a pull request merged by hand; its entry is written after the merge with `pr:<repo>#<n>`, and the
 brief's check finds one that was forgotten.
+
+## Statements about data, and the old copies
+
+Design, form and decisions: `docs/sprints/center/d1-statements.md`. The owner is shown whether a change to data did what
+it said, with a row before and after. That needs a statement made before the work and the data as it was.
+
+**A statement** is the field `data` of a promise entry. The kit checks its form and never opens the data; a comparison
+outside the kit holds it against the old and the new copy.
+
+```json
+{"kind": "promise", "said": "A price fits its product.", "state": "not_done", "proof": "reported",
+ "rows": [{"what": "Pasta", "now": "$129.99"}], "sources": ["report:prices-a"],
+ "data": {
+   "sets": [{"name": "shop", "old": "/srv/published/shop"}],
+   "changes": [{"what": "The price of each product", "table": "stock", "columns": ["price"], "rows": {"is": 24}},
+               {"what": "Three kinds of pasta that were missing", "table": "stock", "how": "new", "rows": {"is": 3}}],
+   "numbers": [{"what": "The dearest pasta", "before": 129.99, "expect": {"at_most": 5},
+                "measure": "select max(price) from stock where name like '%pasta%'"}],
+   "rest": "same"}}
+```
+
+| Part | Says |
+|---|---|
+| `sets` | The datasets, each with `old`: the full path of the copy readers have today (the published copy, not the run it came from). Left out: the dataset is new |
+| `changes` | What may differ: `table` (`*` for any part of a name), then `how`: `values` in `columns` (default), `new` or `gone` (rows; with `columns`, those columns), `anything`. `where`: which rows. `rows`: how many. An empty list: nothing changes |
+| `numbers` | How a number should move: one `select`, asked of both copies |
+| `rest` | `same`: whatever `changes` does not name stays. `moves`, with `because`: it may move; then `same` lists what must stay all the same |
+| `expect`, `rows` | `is`, `about` (within 15 %, or `within_pct`), `at_least`, `at_most`; for a number also `moves`: `up`, `down`, `same` |
+| `set` | On a part that is about one of several datasets |
+
+Where anything may move, a statement without a number is refused: it leaves nothing to check.
+
+**Who does what**
+
+| When | Who | Does |
+|---|---|---|
+| Briefing work that changes data | control | Asks for the statement in the brief, handed over before the data is made |
+| Planning it | the session | Writes the promise with its `data`, runs `factory entry check FILE`, gives it in its report. It predicts from the data as it is, by query |
+| Accepting the plan, before the data is made | control | `factory entry add`. The kit keeps the old copy then |
+| The plan changes | control | `factory entry set ID --file -` with the whole new `data`, before the data is made. The old statement stays in `changes` |
+| Accepting the work | control | `factory entry set ID --source landing:<session>`; the state stays `not_done` until somebody compared |
+| It was compared | control | `factory entry set ID` with the state, a row before and after, and what else moved |
+| After the brief | control | `factory copy list`, and `factory copy remove ID` for each that may go |
+
+A statement is given and changed only while its promise is `not_decided` or `not_done` and names no pull request. A
+statement made after the result is none.
+
+**The old copy** is the whole copy, read only, in `<state_dir>/copies/<dataset>-<fingerprint>/`; the same content is kept
+once. It may go when every promise that holds it is withdrawn, or settled, with nothing left for the owner to say, and told
+by a stored brief whose period reaches the promise's last change. The brief's promise names the entry: `"entry": "<id>"`.
+`copy remove` refuses until then and says what it waits for. `copy list --json` gives `path`, `files` (with sha256),
+`held_by`, `free` and `missing`.
+
+**A landing that changes published data needs a statement.** The kit does not guess: a `[[repos.goldens]]` entry with
+`data = true` says that each of its files is the fingerprint of one published dataset, named by the file's name without
+its ending. When the branch moves such a file, `land` asks for a promise that names the landing and states that dataset,
+from before the first commit that moved the file; a late one beside it refuses too. A change of descriptions only counts too; its statement is short
+(`"changes": [], "rest": "same"`). `--override` lands without one and puts the reason in DECISIONS. A repo that keeps no
+such file is not stopped: there the brief has to ask.
 
 ## The status page
 

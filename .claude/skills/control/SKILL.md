@@ -17,10 +17,10 @@ Below, `P` is the plan's short name. One control per plan: a newer control of P 
 it loads this skill (installed: `~/.claude/skills/control/factory`). Always pass `--plan P` to commands that take it.
 
 **Dry run.** When the arguments hold `--dry-run`, this is a trial: run only what reads (`orient` without `--mark-seen`,
-`status`, `report`, `finding`, `check-goldens`, `asks`, `inbox` without `--mark-seen`, `entry list`, `brief list` and
-`show`, reading files) and the changing commands (`wake` among them) only with their own `--dry-run`. Do not start the
-watcher: print the exact command you would start. Send nothing to a session, ask nothing, answer nothing, record nothing,
-write no file or entry, push, kill or launch nothing. End with what you would do next.
+`status`, `report`, `finding`, `check-goldens`, `asks`, `inbox` without `--mark-seen`, `entry list` and `check`, `copy
+list`, `brief list` and `show`, reading files) and the changing commands (`wake` among them) only with their own
+`--dry-run`. Do not start the watcher: print the exact command you would start. Send nothing to a session, ask nothing,
+answer nothing, record nothing, write no file or entry, push, kill or launch nothing. End with what you would do next.
 
 ## Start-up
 
@@ -102,6 +102,20 @@ with no watcher while a session of P runs, and names the commands.
   accept, look at what is open: `factory entry list --plan P --open`. No PR numbers, codes or "last night" in the text;
   a refusal names what is wrong. A question for the owner is an ask, not an entry: register it first (below), then name
   its id in the problem.
+- **Work that changes data says beforehand what will change.** The owner is shown whether it did that and nothing else,
+  so the promise is written before the data is made, and the old data is kept.
+  - Its brief asks for it: "Before you make the data, give me the promise with its `data`: which tables and columns
+    change and for which rows, how each number should move, and what must stay. Predict from the data as it is. `factory
+    entry check <file>` says whether the form is right." The form: the kit's `docs/factory.md`, § Statements about data.
+  - Read it before you accept the plan. A part that may change in any way, or a rest that moves, needs numbers a reader
+    would notice. A change of descriptions only is stated too: nothing changes.
+  - Store it with `factory entry add` before the data is made; the kit keeps the old copy then. When the plan changes,
+    `factory entry set <id> --file -` with the whole `data`, also before.
+  - At acceptance: `factory entry set <id> --source landing:<session>`. The state stays `not_done` until somebody other
+    than the session has compared the two copies. A session that states its result afterwards has stated nothing; `land`
+    refuses it where the project says which files stand for published data, and `--override` puts your reason on record.
+  - After each brief: `factory copy list` says which old copies may go and what the others wait for; `factory copy remove
+    <id>` removes one that may. Never delete one by hand.
 - **Fresh sessions at stage boundaries.** A sprint, a findings batch, a fold, a review: each gets a new session from
   its brief. At `HANDOFF READY <sha>` the session's successor continues from the handoff (`factory relaunch`).
 - **Scripts for every deterministic step**, judgement for the rest:

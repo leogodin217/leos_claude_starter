@@ -1,0 +1,20 @@
+{"kind": "promise", "said": "Black Friday stands out in retail.", "state": "not_done", "proof": "reported",
+ "rows": [{"what": "Orders on the day, over three years", "now": "4, 3, 11"}],
+ "sources": ["ruling:2026-12-22 22:24"],
+ "data": {
+  "sets": [{"name": "retail", "old": "~/.cache/forge-control/emits/65e40fad5/retail/bundle"}],
+  "changes": [
+   {"what": "The deals visits, each with its own steps", "table": "records__engine__decision", "how": "new", "where": "prop__lifecycle = 'deal_visit'"},
+   {"what": "The same, in who did what", "table": "membership__*", "how": "new"},
+   {"what": "Where each customer stands with the deals emails and the deals visit", "table": "records__customer", "how": "new", "columns": ["prop__*__deal_emails", "prop__*__deal_visit"]},
+   {"what": "Whether the deals run that day", "table": "records__infrastructure", "how": "new", "columns": ["prop__deal_day"]},
+   {"what": "How much a customer bought in all", "table": "records__customer", "columns": ["prop__total_purchases", "last_mutation_sim_time"]},
+   {"what": "How popular a product is, and its margin: whole numbers are now drawn evenly", "table": "records__product", "columns": ["prop__popularity", "prop__margin"]}],
+  "numbers": [
+   {"what": "Orders on Black Friday 2022", "before": 4, "expect": {"about": 19},
+    "measure": "select count(distinct prop__session_key) from records__engine__decision where prop__decision_type = 'purchase' and created_sim_time // 86400000000000 = 269"},
+   {"what": "Orders on Black Friday 2023", "before": 3, "expect": {"about": 26},
+    "measure": "select count(distinct prop__session_key) from records__engine__decision where prop__decision_type = 'purchase' and created_sim_time // 86400000000000 = 633"},
+   {"what": "Orders on Black Friday 2024", "before": 11, "expect": {"about": 36},
+    "measure": "select count(distinct prop__session_key) from records__engine__decision where prop__decision_type = 'purchase' and created_sim_time // 86400000000000 = 1004"}],
+  "rest": "same"}}

@@ -14,7 +14,7 @@ One file, `<state_dir>/entries/<id>.json`. What its writer gives:
 |---|---|---|
 | `done` | `title`, `detail` | |
 | `problem` | `what`, `cost`, `again`, `state` | `ask` |
-| `promise` | `said`, `rows`, `state`, `proof` | `note`, `beyond`, `nothing_else`, `asked`, `weight`, `ask` |
+| `promise` | `said`, `rows`, `state`, `proof` | `note`, `beyond`, `nothing_else`, `asked`, `weight`, `ask`, `data` (d1-statements.md) |
 
 - Every kind: `kind`, `sources` (at least one), and `plan` when several plans are controlled and no source names a
   session.
@@ -127,6 +127,7 @@ sentence, and `compared` names no session. What is new in the check:
   does one whose question takes no answer any more (picked up, or ruled).
 - A brief that starts later than the ones written before it end gets a warning with both times: what happened between is
   told in none.
+- A promise may name its entry (`entry`), which lets go of the old copy it holds (d1-statements.md); the entry must exist.
 - A `pr:` source of a repo the configuration does not know is a fault, as is a `landing:` source: it has not landed.
 
 ```toml
