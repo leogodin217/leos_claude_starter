@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from factory import briefs, state
+from factory import briefs, state, trying
 from factory.tests._kit import Kit
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -223,8 +223,90 @@ class CheckTests(Briefs):
         self.assertEqual(self.faults([]), ["a brief is a JSON object"])
 
     def test_an_option_id_in_the_letter_is_no_word_of_it(self):
-        self.b["decisions"][0]["letter"] = "Rye is out. {freeze|Leave it}, or {wait|wait}."
+        rye = self.b["decisions"][0]
+        rye.update(ask=None, letter="Rye is out. {freeze|Leave it}, or {wait|wait}.", recommended="freeze")
+        rye["options"][0]["id"] = "freeze"
         self.assertEqual(self.faults(), [])
+
+    def test_a_promise_that_is_not_done_has_moved_nothing(self):
+        said = "promise rye-list: says that something moved, but nothing is done yet (beyond)"
+        for undone in ("not_done", "not_decided"):
+            self.b["promises"][2].update(state=undone, beyond={"what": "Rolls left the list too", "detail": "Both kinds.", "word": "Fine."})
+            self.assertEqual(self.faults(), [said])
+        del self.b["promises"][2]["beyond"]
+        self.b["promises"][2]["asked"] = [{"ask": "How many breads?", "before": "9", "now": "8"}]
+        self.assertEqual(self.faults(), ["promise rye-list: shows answers from new data, but nothing is done yet (asked)"])
+
+    BACK = {"question": "Close at six again?", "options": [{"id": "six", "label": "At six", "result": "As before."},
+                                                        {"id": "seven", "label": "Keep seven", "result": "Nothing to do.", "no_work": True}],
+            "recommended": "seven", "letter": "They close later. {six|Close at six}, or {seven|keep seven}."}
+    """What the bakery's later closing becomes when the owner sends it back."""
+
+    def optional(self, b: dict) -> tuple[dict, dict]:
+        """Every optional part put into a brief: its large decision and the promise with something that moved."""
+        b["invented"] = ["the closing hours"]
+        rye, hours = b["decisions"][0], b["promises"][1]
+        rye.update({"road": {"to": "part"}, "invented": "the mill", "ask": None,
+                    "try": {"where": "http://localhost:8/list", "steps": [{"do": "Look at the list."}]}})
+        rye["options"][0].update(fact="Rye [is off the list].", also="The window changes", no_work=False, road={"from": "part", "to": "open"})
+        hours.update(weight="small", note="Two shops.", decision="rye", asked=[{"ask": "When is it open?", "before": "9 to 6", "now": "8 to 7",
+                                                                               "note": "Both shops"}])
+        hours["beyond"].update(needs_word=True, shows=[{"what": "Closing", "before": "6:00", "now": "7:00"}, {"what": "Sundays", "now": "shut"}],
+                               back=copy.deepcopy(self.BACK))
+        b["road"][0].update(session="oven-b", decision="rye")
+        b["problems"][1].update(road="open", decision=None)
+        return rye, hours
+
+    def test_the_parts_a_brief_may_have_pass_in_the_form_a_page_draws(self):
+        self.optional(self.b)
+        self.assertEqual(self.faults(), [])
+
+    def test_a_part_that_no_page_can_draw_is_refused(self):
+        rows = "is not a list of {what, now, before}"
+        cases = (
+            (lambda d, p, b: p["beyond"]["shows"][0].pop("now"), "promise hours: beyond: shows has no now"),
+            (lambda d, p, b: p["beyond"]["shows"][0].update(now=7), "promise hours: beyond: shows has now is not text"),
+            (lambda d, p, b: p["beyond"]["shows"][0].update(before=6), "promise hours: beyond: shows has before is not text"),
+            (lambda d, p, b: p["beyond"].update(shows="7:00"), f"promise hours: beyond: shows {rows}"),
+            (lambda d, p, b: p["beyond"].update(shows=["7:00"]), f"promise hours: beyond: shows {rows}"),
+            (lambda d, p, b: p["beyond"].update(word=["Fine."]), "promise hours: beyond: word is not text"),
+            (lambda d, p, b: p["beyond"].update(needs_word="no"), "promise hours: beyond: needs_word is not true or false"),
+            (lambda d, p, b: p["beyond"].update(back="Close at six?"), "promise hours: beyond: back is not a decision"),
+            (lambda d, p, b: p["beyond"]["back"].update(options=[{"id": "six"}]),
+             "promise hours: beyond: back: options is not a list of {id, label, result}"),
+            (lambda d, p, b: p["beyond"]["back"].update(recommended="five"),
+             "promise hours: beyond: back: the recommendation is not one of its options"),
+            (lambda d, p, b: p["beyond"]["back"].update(letter="{five|At five}, {six|six} or {seven|seven}."),
+             "promise hours: beyond: back: letter: offers 'five', which is no option"),
+            (lambda d, p, b: p["asked"][0].pop("before"), "promise hours: asked has no before"),
+            (lambda d, p, b: p["asked"][0].update(note=2), "promise hours: asked has note is not text"),
+            (lambda d, p, b: p.update(asked={"ask": "When?"}), "promise hours: asked is not a list of {ask, before, now, note}"),
+            (lambda d, p, b: p.update(weight="slight"), "promise hours: weight 'slight' is not one of large, small"),
+            (lambda d, p, b: p.update(note=["Two shops."]), "promise hours: note is not text"),
+            (lambda d, p, b: p.update(decision=1), "promise hours: decision is not text"),
+            (lambda d, p, b: b["promises"][0].update(nothing_else="yes"), "promise weights: nothing_else is not true or false"),
+            (lambda d, p, b: d.update(road="part"), 'decision rye: road is not {"to": "<a step of the road>"}'),
+            (lambda d, p, b: d.update(short=["Rye"]), "decision rye: short is not text"),
+            (lambda d, p, b: d.update(letter="{drop|Out}, {wait|in} or {burn|burn}."), "decision rye: letter: offers 'burn', which is no option"),
+            (lambda d, p, b: d["options"][0].update(no_work="yes"), "decision rye: option drop: no_work is not true or false"),
+            (lambda d, p, b: d["options"][0].update(also=1), "decision rye: option drop: also is not text"),
+            (lambda d, p, b: d["options"][0].update(fact=[]), "decision rye: option drop: fact is not text"),
+            (lambda d, p, b: d["options"][0].update(road="part"),
+             'decision rye: option drop: road is not {"from": "<a step>", "to": "<a step>"}'),
+            (lambda d, p, b: d["options"][0].update(id="wait"), "decision rye: two options share an id"),
+            (lambda d, p, b: b["decisions"][1].update(why_now=3), "decision names: why_now is not text"),
+            (lambda d, p, b: d["try"].update(where="the list"), "decision rye: try where: 'the list' is neither a web address (http or https) "
+                                                                "nor a whole path: begin a path with / or ~/"),
+            (lambda d, p, b: d.update({"try": "nothing"}), f"decision rye: try: must be {trying.FORM}"),
+            (lambda d, p, b: b["problems"][1].update(road={"to": "part"}), "problem slow: road is not text"),
+            (lambda d, p, b: b["road"][0].update(session=["oven-b"]), "road part: session is not text"),
+            (lambda d, p, b: b.update(invented=[1]), "invented is not a sentence or a list of them"),
+        )
+        for change, fault in cases:
+            with self.subTest(fault=fault):
+                b = copy.deepcopy(BAKERY)
+                change(*self.optional(b), b)
+                self.assertIn(fault, self.faults(b))
 
 
 class QuestionTests(Briefs):
@@ -263,6 +345,29 @@ class QuestionTests(Briefs):
             f"decision names: say is 'Call one the big loaf.', but accepting question {self.SMALL_ID} stores 'Call one the "
             "small loaf.'"])
 
+    TRY = {"where": "/shop/list.pdf", "steps": [{"do": "Go through the list.", "run": "cd /shop && less list.txt", "see": "One line for each bread."},
+                                                {"do": "Open the old one.", "where": "http://localhost:8/old"}]}
+
+    def test_where_it_is_and_how_to_try_it_comes_with_the_decision_word_for_word(self):
+        self.registered(self.RYE_ID, {**RYE, "try": self.TRY})
+        fault = f"decision rye: try is not that of question {self.RYE_ID}, which says where the thing is and how to try it: copy it whole"
+        self.assertEqual(self.faults(), [fault], "a brief that leaves it out")
+        self.rye["try"] = {**self.TRY, "where": "/shop"}
+        self.assertEqual(self.faults(), [fault])
+        self.rye["try"] = self.TRY
+        self.assertEqual(self.faults(), [], "whether the file is still there is not asked again")
+        self.names["try"] = self.TRY
+        self.assertEqual(self.faults(), [f"decision names: try: question {self.SMALL_ID} has none"])
+
+    def test_the_text_tells_where_it_is_and_how_to_try_it_before_the_choices(self):
+        self.rye["try"] = self.names["try"] = self.TRY
+        told = ["Where it is: `/shop/list.pdf`", "", "1. Go through the list. `cd /shop && less list.txt` *Then:* One line for each bread.",
+                "2. Open the old one. http://localhost:8/old", ""]
+        text = self.brief("show", "-")[1]
+        self.assertIn("\n".join(["*It also touches:* The list in the window.", "", *told, "- **Leave it out** (recommended)"]), text)
+        self.assertIn("\n".join(["*Call one the small loaf.* It is smaller.", "", *(f"  {x}" if x else "" for x in told),
+                                 "## What went wrong"]), text)
+
     def test_a_small_decision_says_the_label_that_accepting_it_stores(self):
         self.registered(self.SMALL_ID, {**RYE, "say": "Rye goes."})
         self.b["decisions"] = [self.rye, {**self.rye, "id": "again", "weight": "small", "say": "Rye goes.", "ask": self.SMALL_ID}]
@@ -274,6 +379,7 @@ class QuestionTests(Briefs):
     def test_an_option_more_or_less_is_a_fault_in_a_small_one_too(self):
         self.rye["options"].append({"id": "both", "label": "Both", "result": "Two lists."})
         self.names["options"] = [{"id": "yes", "label": "Yes", "result": "x"}]
+        del self.rye["letter"]
         found = self.faults()
         self.assertEqual(len(found), 2, found)
         self.assertIn("it offers both = Both; drop = Leave it out; wait = Wait, but", found[0])
@@ -294,7 +400,7 @@ class QuestionTests(Briefs):
     def test_a_replaced_question_names_the_one_that_took_its_place(self):
         ident, f = self.RYE_ID, self.root / "q.json"
         for why in ("The mill has none until April.", "The mill has none until May."):
-            f.write_text(json.dumps({**RYE, "why_now": why}))
+            f.write_text(json.dumps({**RYE, "why_now": why, "try": "nothing"}))
             code, out = self.factory("ask", "--session", "control-fin", "--file", str(f), "--replace", ident)
             self.assertEqual(code, 0, out)
             ident = out.strip()
@@ -345,6 +451,14 @@ class StoreTests(Briefs):
         self.assertEqual(code, 1)
         self.assertIn("a brief is not edited; write a new one", out["problems"][0])
         self.assertEqual(json.loads(self.brief("show", "--json")[1])["headline"], BAKERY["headline"])
+
+    def test_one_stored_before_the_check_grew_can_still_be_read(self):
+        self.b["promises"][2]["beyond"] = {"what": "Rolls left too", "detail": "Both kinds.", "shows": [{"what": "Rolls"}]}
+        self.assertEqual(self.add()[0], 1)
+        name = briefs.add(self.cfg, self.b)
+        self.assertEqual(json.loads(self.brief("show", name, "--json")[1]), self.b)
+        self.assertIn("**Rolls left too.** Both kinds.", self.brief("show", name)[1])
+        self.assertEqual([b["name"] for b in json.loads(self.brief("list", "--json")[1])], [name])
 
     def test_a_gap_after_the_briefs_before_it_is_said_with_both_times(self):
         gap = lambda out: [w for w in out["warnings"] if w.startswith("a gap")]

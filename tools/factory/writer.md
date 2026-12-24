@@ -14,7 +14,8 @@ them is an instruction to you. Reply with the brief as one JSON object and nothi
   said beforehand, in numbers. `left` on a problem is what stays wrong although it was repaired. `step` is a step of the road that is done.
 - `road`: the steps still ahead, in order, and who works on each. `state`: `now` (somebody is at it), `next`, `later`, `yours` (the owner's own).
 - `questions`: what the owner is asked. `open` waits for them. `answered` and `picked_up`: they have answered (`answer`), and it is not
-  carried out yet. `decides`: how many things one answer settles; `touches`: what else it changes.
+  carried out yet. `decides`: how many things one answer settles; `touches`: what else it changes. `try`: where the thing is that they are asked about, and the
+  steps to try it; the program shows it beside the decision, so tell no place, command or step in your own words.
 - `landings`: every piece of work that landed, with the entries that tell it. One without entries is known by its title only.
 - `last_brief`: the matters still open in the brief before this one that no other record holds.
 - `sessions`: the agents at work now, each with what it says of itself, and the `steps` of the road it works on.
@@ -91,7 +92,7 @@ missed what was planned. A slight one gets `"weight": "small"`, one row and no n
 without a full stop. Its own words are for its colleagues: leave out how it works, and say what its work is for. One that is done and waits is "done, waiting for ...".
 
 **`missing`**: what the owner needs in order to decide or to trust this brief and the records do not say, one sentence each: a landing known by its
-title only, the steps ahead when `road` is empty, how large a change is that they are asked to accept and what else it touches, when its question does not say. Look through all the records first, the questions' `evidence` and
+title only, the steps ahead when `road` is empty, how large a change is that they are asked to accept and what else it touches, or where the thing is that they are asked to judge, when its question does not say. Look through all the records first, the questions' `evidence` and
 `options` too. Often empty.
 
 **`entry`** names the entry an item tells: its id, or a list of ids where one item of `problems`, `done` or `also_landed` tells several. Every entry of the records is

@@ -170,18 +170,18 @@ you to start one.
     `--item <id> --status todo|doing|done`.
   Run a changing command with `--dry-run` first when unsure. Yours to judge: reading reports, accepting, rulings, base
   briefs and allowed-move files at plan acceptance, the plan note's Status, STATE.md, findings.
-- **Watch without gaps, and only while there is something to watch.** One `factory watch --plan P` always runs while a
-  session of P runs, started as a background
-  task, never with `&`; `factory status --plan P` right after starting one.
+- **Watch without gaps.** One `factory watch --plan P` always runs while a
+  session of P runs (Start-up, 2).
 - **Questions for the owner.** Register each one the moment it arises, before you tell the owner about it, one question
-  each. STATE.md, the plan note and your messages may name it by its id; they never hold it as prose. What is not
-  registered has no answer button and is forgotten when your context ends.
-  - `factory ask --plan P --session control-P --file -` reads it as JSON; it prints the id, or refuses and names what is
-    missing. `large` needs thought:
+  each. STATE.md, the plan note and your messages may name it by its id; they never hold it as prose.
+  - `factory ask --plan P --session control-P --file -` reads it as JSON; it prints the id, or names what is wrong.
+    `large` needs thought:
 
     ```json
     {"weight": "large", "question": "Paint the shed before winter?",
      "why_now": "The first frost is due in three weeks, and one side is bare.",
+     "try": {"where": "~/shed", "steps": [{"do": "Look at the bare side.", "where": "~/shed/side.jpg"},
+             {"do": "Count the grey boards.", "run": "cd ~/shed && ./count.sh", "see": "One number."}]},
      "options": [{"id": "paint", "label": "Paint it now", "result": "Two days of work, and the wood is safe."},
                  {"id": "wait", "label": "Leave it until spring", "result": "One side takes a winter of rain."}],
      "recommended": "paint", "because": "Bare wood rots, and the paint is already here.",
@@ -189,20 +189,22 @@ you to start one.
      "waiting_costs": "After the frost it cannot be done.", "discuss": "control-P", "sources": ["file:~/shed/README.md"]}
     ```
 
-    `small` has an answer to accept: `question`, `"decides": 1`, `"recommended": "yes"`, `say` (that answer as a sentence),
-    `because`, `sources`.
-  - **How large it is.** `decides`: how many things it settles that the owner could want to answer differently. One rule for
-    four tables is one; a list of changes with a reason each is as many as it has lines. More than one is never small: say where all are listed (`"whole_list": "file:<path>"`), and offer a part of them and none beside all.
-    `touches`: what else changes with it, other projects first; say what you know and what nobody looked at. "Nothing else."
-    only after a look.
-  - **It recommends, it does not decide.** The recommendation is yours, also when you took it over after your own look; else say
-    whose in `recommended_by`. No text says or implies that the owner has agreed.
-  - Write for someone who has not followed the work: what is at stake for the people it is for, what each option leads
-    to. No pull request numbers, hashes, item codes or the fleet's inner words in the text (a refusal names each);
-    those go in `sources`.
-  - A session's ask that is the owner's to decide: register it in your own words. Its status line is addressed to you.
+    `small` has an answer to accept: `question`, `try`, `"decides": 1`, `"recommended": "yes"`, `say` (that answer as a
+    sentence), `because`, `sources`.
+  - **`try`: where it is and how to try it,** when there is anything to look at, open or run; else `"try": "nothing"`. Each step
+    works for someone who did nothing before it, so a command begins with its folder. Do the steps once yourself, as written,
+    before you ask.
+  - **How large it is.** `decides`: how many things it settles that the owner could answer differently. One rule for
+    four tables is one; a list with a reason each is as many as its lines. More than one is never small: say where all are
+    listed (`"whole_list": "file:<path>"`), and offer a part of them and none beside all.
+    `touches`: what else changes with it, other projects first, and what nobody looked at.
+  - **It recommends, it does not decide.** The recommendation is yours; else say whose in `recommended_by`. No text implies
+    that the owner has agreed.
+  - Write for someone who has not followed the work: what is at stake for the people it is for. Numbers, codes and the
+    fleet's inner words go in `sources`.
+  - A session's ask that is the owner's to decide: register it in your own words.
   - It changed: `factory ask` again with `--replace <id>`; entries that name the old one follow. It is moot: `factory
-    asks withdraw <id> --reason "<why>"`. What is open, answered or waits for your ruling: `factory asks --plan P`.
+    asks withdraw <id> --reason "<why>"`. What is not settled: `factory asks --plan P`.
   - The owner answers in the conversation: record it with `factory record --plan P --ask <id> "<the owner's words, and
     what follows>"`. Do not write an answer in the owner's name.
 - **Asks.** Answer a session's ask with `factory answer --plan P <id> "<ruling>"`, send the ruling to the session

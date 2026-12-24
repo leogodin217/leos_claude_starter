@@ -30,6 +30,7 @@ question into a brief and adds only the decision's own `id` and `ask` (the quest
 | `decides` | may | yes | how many things it settles that the owner could want to answer differently. More than one is refused in a small one, and needs `whole_list` |
 | `whole_list` | may | may | where all of them are listed: `file:<path>` |
 | `touches` | yes | may | what else changes with it |
+| `try` | yes | yes | where the thing is and how to try it, or `"nothing"` (k12-where-and-how.md) |
 | `sources` | yes | yes | a list: `pr:composite#223`, `ruling:2026-12-23 07:18`, `finding:<slug>`, `file:<path>` |
 | `recommended_by` | filled in | filled in | whose recommendation it is. Absent means control's own (brief rule 4). When a session that is not a control asks and does not say, the kit writes that session's name |
 

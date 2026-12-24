@@ -14,7 +14,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import questions, records, state, statements, words
+from . import questions, records, state, statements, trying, words
 from .config import Config
 
 SCHEMA = "brief/1"
@@ -66,12 +66,30 @@ def _choice(x: dict, key: str, allowed) -> list[str]:
     return [] if x.get(key) in tuple(allowed) else [f"{key} {x.get(key)!r} is not one of {', '.join(allowed)}"]
 
 
+def _optional(x: dict, texts: tuple[str, ...], flags: tuple[str, ...] = ()) -> list[str]:
+    """The faults of parts that may be left out, or be null: a page draws each one that is there."""
+    there = [k for k in (*texts, *flags) if x.get(k) is not None]
+    return text_faults(x, *(k for k in there if k in texts)) + [f"{k} is not true or false" for k in there
+                                                                if k in flags and not isinstance(x[k], bool)]
+
+
+def _list_faults(x: dict, key: str, needs: tuple[str, ...], may: str) -> list[str]:
+    """The faults of an optional list of objects, each with the texts `needs` and maybe the text `may`."""
+    found = x.get(key)
+    if found is None:
+        return []
+    if not isinstance(found, list) or not all(isinstance(r, dict) for r in found):
+        return [f"{key} is not a list of {{{', '.join((*needs, may))}}}"]
+    return [f"{key} has {f}" for r in found for f in text_faults(r, *needs) + _optional(r, (may,))]
+
+
 def done_faults(x: dict) -> list[str]:
     return text_faults(x, "title", "detail")
 
 
 def problem_faults(x: dict) -> list[str]:
-    return text_faults(x, "what", "cost", "again", *(["left"] if "left" in x else [])) + _choice(x, "state", PROBLEM_STATES)
+    return (text_faults(x, "what", "cost", "again", *(["left"] if "left" in x else [])) + _choice(x, "state", PROBLEM_STATES)
+            + _optional(x, ("decision", "road")))
 
 
 def step_faults(x: dict) -> list[str]:
@@ -91,8 +109,13 @@ def promise_faults(x: dict) -> list[str]:
     if undone and any("before" in r for r in rows):
         bad.append("shows a change that has not happened (a row with before)")
     if beyond is not None:
-        bad += [f"beyond has {f}" for f in text_faults(beyond, "what", "detail")] if isinstance(beyond, dict) \
-            else ["beyond is not {what, detail, ...}"]
+        bad += _beyond_faults(beyond)
+    if undone:
+        bad += [f"{says}, but nothing is done yet ({k})" for k, says in (
+            ("beyond", "says that something moved"), ("asked", "shows answers from new data")) if x.get(k)]
+    bad += _optional(x, ("note", "decision"), ("nothing_else",)) + _list_faults(x, "asked", ("ask", "before", "now"), "note")
+    if x.get("weight") is not None:
+        bad += _choice(x, "weight", ("large", "small"))
     missed = x.get("missed")
     if (x.get("state") == "missed") != (missed is not None):
         bad.append("missed says what did not come as it said, and goes with the state missed: " + ("give it" if missed is None else "the state is another"))
@@ -106,9 +129,55 @@ def promise_faults(x: dict) -> list[str]:
     return bad + (statements.faults(x["data"]) if "data" in x else [])
 
 
+def _beyond_faults(x) -> list[str]:
+    """What else moved: `shows` are its rows, `back` is the decision it becomes when the owner sends it back."""
+    if not isinstance(x, dict):
+        return ["beyond is not {what, detail, ...}"]
+    bad = text_faults(x, "what", "detail") + _optional(x, ("word", "because"), ("needs_word",))
+    bad += _list_faults(x, "shows", ("what", "now"), "before")
+    back = x.get("back")
+    if back is not None and not isinstance(back, dict):
+        bad.append("back is not a decision")
+    elif back:
+        found = _options_shape(back) or _drawn_faults(back)
+        if not found and back.get("options") and back.get("recommended") not in [None, *(o["id"] for o in back["options"])]:
+            found = ["the recommendation is not one of its options"]
+        bad += [f"back: {f}" for f in found]
+    return [f"beyond has {f}" if f.startswith("no ") else f"beyond: {f}" for f in bad]
+
+
 def waiting(promise: dict) -> str | None:
     """Which of ASIDE still waits for a word; None when nothing does."""
     return next((k for k in ASIDE if (x := promise.get(k)) and not x.get("word") and not x.get("because")), None)
+
+
+def _options_shape(d: dict) -> list[str]:
+    """Whether the options and the evidence, where there are any, are lists that can be read."""
+    options, evidence, bad = d.get("options"), d.get("evidence"), []
+    if options and not (isinstance(options, list) and all(isinstance(o, dict) and not text_faults(o, "id", "label") for o in options)):
+        bad.append("options is not a list of {id, label, result}")
+    if evidence and not (isinstance(evidence, list) and all(isinstance(e, str) for e in evidence)):
+        bad.append("evidence is not a list of facts")
+    return bad
+
+
+def _drawn_faults(d: dict) -> list[str]:
+    """What is wrong with the parts a decision may be without, once its options can be read."""
+    bad = _optional(d, ("short", "letter", "question", "why_now", "because", "say", "waiting_costs", "discuss", "recommended_by", "invented"))
+    if d.get("road") is not None and not questions.is_road(d["road"], ("to",)):
+        bad.append('road is not {"to": "<a step of the road>"}')
+    options = d.get("options") or []
+    for o in options:
+        found = _optional(o, ("result", "fact", "also"), ("no_work",))
+        if o.get("road") is not None and not questions.is_road(o["road"], ("from", "to")):
+            found.append('road is not {"from": "<a step>", "to": "<a step>"}')
+        bad += [f"option {o['id']}: {f}" for f in found]
+    ids = [o["id"] for o in options]
+    if len(set(ids)) != len(ids):
+        bad.append("two options share an id")
+    if isinstance(d.get("letter"), str):
+        bad += questions.letter_faults(d["letter"], ids)
+    return bad + (trying.faults(d["try"]) if d.get("try") is not None else [])
 
 
 def _decision_faults(d: dict) -> list[str]:
@@ -116,26 +185,26 @@ def _decision_faults(d: dict) -> list[str]:
     bad += _choice(d, "weight", ("large", "small")) + questions.size_faults(d)
     options, evidence = d.get("options"), d.get("evidence")
     if d.get("weight") != "large":
-        bad += text_faults(d, "say")
-        if options and not (isinstance(options, list) and all(isinstance(o, dict) and not text_faults(o, "id", "label") for o in options)):
-            bad.append("options is not a list of {id, label, result}")
-        if evidence and not (isinstance(evidence, list) and all(isinstance(e, str) for e in evidence)):
-            bad.append("evidence is not a list of facts")
-        return bad
-    bad += text_faults(d, "why_now", "waiting_costs", "discuss")
-    if not isinstance(options, list) or not options or not all(isinstance(o, dict) for o in options):
-        return bad + ["no options"]
-    bad += [f"an option has {f}" for o in options for f in text_faults(o, "id", "label", "result")]
-    if not isinstance(evidence, list) or not evidence or not all(isinstance(e, str) for e in evidence):
-        bad.append("no evidence")
-    if d.get("recommended") not in [o.get("id") for o in options]:
-        bad.append("the recommendation is not one of its options")
-    return bad
+        bad += text_faults(d, "say") + (_options_shape(d) or _drawn_faults(d))
+    else:
+        bad += text_faults(d, "why_now", "waiting_costs", "discuss")
+        if not isinstance(options, list) or not options or not all(isinstance(o, dict) for o in options):
+            return bad + ["no options"]
+        bad += [f"an option has {f}" for o in options for f in text_faults(o, "id", "label", "result")]
+        if not isinstance(evidence, list) or not evidence or not all(isinstance(e, str) for e in evidence):
+            bad.append("no evidence")
+        if d.get("recommended") not in [o.get("id") for o in options]:
+            bad.append("the recommendation is not one of its options")
+        if not _options_shape(d):
+            bad += _drawn_faults(d)
+    return list(dict.fromkeys(bad))
 
 
 FAULTS = {
     "decisions": _decision_faults, "problems": problem_faults, "done": done_faults, "promises": promise_faults,
-    "also_landed": lambda x: text_faults(x, "what"), "road": lambda x: text_faults(x, "what", *(k for k in ("id", "plan") if k in x)) + _choice(x, "state", STEP_STATES),
+    "also_landed": lambda x: text_faults(x, "what"),
+    "road": lambda x: text_faults(x, "what", *(k for k in ("id", "plan") if k in x)) + _choice(x, "state", STEP_STATES)
+    + _optional(x, ("session", "decision")),
     "working_now": lambda x: text_faults(x, "session", "what"),
 }
 NAMES = {"decisions": "decision", "problems": "problem", "promises": "promise"}
@@ -165,6 +234,9 @@ def shape(b) -> list[str]:
     missing = b.get("missing", [])
     if not isinstance(missing, list) or not all(isinstance(m, str) and m.strip() for m in missing):
         bad.append("missing is not a list of sentences")
+    invented = b.get("invented") or []
+    if not all(isinstance(t, str) and t.strip() for t in (invented if isinstance(invented, list) else [invented])):
+        bad.append("invented is not a sentence or a list of them")
     return bad + words.halves(b)
 
 
@@ -272,6 +344,9 @@ def _ask_faults(d: dict, asked: dict[str, dict]) -> list[str]:
     bad = [f"{k} is {d.get(k)!r}, but question {ask} has {q[k]!r}" for k in ("question", "recommended") if d.get(k) != q[k]]
     if d.get("weight") == "small" and d.get("say") != (stored := questions.choices(q)[q["recommended"]]):
         bad.append(f"say is {d.get('say')!r}, but accepting question {ask} stores {stored!r}")
+    if d.get("try") != q.get("try"):
+        bad.append(f"try is not that of question {ask}, which says where the thing is and how to try it: copy it whole" if "try" in q
+                   else f"try: question {ask} has none")
     here, there = _offers(d.get("options")), _offers(q["options"])
     return bad + ([f"it offers {here}, but question {ask} offers {there}"] if here != there else [])
 
@@ -375,6 +450,7 @@ def text(b: dict) -> str:
     out = [f"# {day:%A} {day.day} {day:%B}, {day:%H:%M}", "", b["headline"], "", "## Needs you", ""]
     for n, d in enumerate((d for d in b["decisions"] if d["weight"] == "large"), 1):
         out += [f"**{n}. {d['question']}** {d['why_now']}{_size(d)}", ""]
+        out += [*trying.markdown(d["try"]), ""] if d.get("try") else []
         out += [f"- **{o['label']}**{' (recommended)' if o['id'] == d['recommended'] else ''}: {o['result']}"
                 for o in d["options"]]
         by = f" *Recommended by {d.get('recommended_by') or 'control'}.*"
@@ -382,7 +458,10 @@ def text(b: dict) -> str:
     small = [d for d in b["decisions"] if d["weight"] == "small"]
     if small:
         out += ["**Small ones, each with an answer you can accept:**", ""]
-        out += [f"- {d['question']} *{d['say']}* {d['because']}{_more(d)}" for d in small] + [""]
+        for d in small:
+            out.append(f"- {d['question']} *{d['say']}* {d['because']}{_more(d)}")
+            out += ["", *(f"  {line}".rstrip() for line in trying.markdown(d["try"])), ""] if d.get("try") else []
+        out += [""] if out[-1] else []
     out += ["## What went wrong", ""]
     for st, head in PROBLEM_STATES.items():
         out += [f"- **{head}.** {p['what']} *Cost:* {p['cost']} *Again?* {p['again']}"

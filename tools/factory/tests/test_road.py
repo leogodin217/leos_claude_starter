@@ -162,7 +162,7 @@ class FieldTests(Road):
         self.assertEqual(self.add({**PROBLEM, "road": step})["road"], step)
         self.assertIn(f"\n    blocks the step {step}\n", self.factory("entry", "list")[1])
         q = {"weight": "large", "question": "Which doors?", "why_now": "x", "recommended": "oak", "because": "x", "evidence": ["x"],
-             "touches": "x", "waiting_costs": "x", "discuss": "x", "sources": ["file:x"], "road": {"to": step},
+             "touches": "x", "try": "nothing", "waiting_costs": "x", "discuss": "x", "sources": ["file:x"], "road": {"to": step},
              "options": [{"id": "oak", "label": "Oak", "result": "x", "road": {"from": step, "to": "gone"}},
                          {"id": "pine", "label": "Pine", "result": "x"}]}
         ask = lambda: self.factory("ask", "--plan", "fin", "--session", "control-fin", "--file", str(self.root / "q.json"))

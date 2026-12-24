@@ -25,11 +25,12 @@ LARGE = {
     "options": [{"id": "paint", "label": "Paint it now", "result": "Two days of work, and the wood is safe."},
                 {"id": "wait", "label": "Leave it until spring", "result": "One side takes a winter of rain."}],
     "recommended": "paint", "because": "Bare wood rots, and the paint is already here.",
-    "evidence": ["Two boards were replaced last year."], "touches": "The fence, which has the same paint.", "waiting_costs": "After the frost it cannot be done.",
+    "evidence": ["Two boards were replaced last year."], "touches": "The fence, which has the same paint.", "try": "nothing", "waiting_costs": "After the frost it cannot be done.",
     "discuss": "control-fin", "sources": ["file:~/shed.md"],
 }
-SMALL = {"weight": "small", "question": "Throw away the old brushes?", "decides": 1, "recommended": "yes",
+SMALL = {"weight": "small", "question": "Throw away the old brushes?", "decides": 1, "try": "nothing", "recommended": "yes",
          "say": "Yes, once the new ones are here.", "because": "Nobody uses them.", "sources": ["file:~/shed.md"]}
+STORED = {k: v for k, v in LARGE.items() if k != "try"}
 ALWAYS = {"id", "form", "state", "in_status", "session", "plan", "created", "replaces", "weight", "question", "options", "recommended",
           "recommendation", "impact", "answered", "answer", "ruling", "closed"}
 
@@ -45,6 +46,9 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(questions.problems(SMALL), [])
 
     def test_what_a_weight_needs_is_named_when_missing(self):
+        for q in (LARGE, SMALL):
+            (bad,) = questions.problems(changed(q, **{"try": None}))
+            self.assertTrue(bad.startswith(f"try: missing (a {q['weight']} question needs it): can the owner look at, open or run"), bad)
         for q, keys in ((LARGE, ("question", "why_now", "options", "recommended", "because", "evidence", "touches", "waiting_costs",
                                  "discuss", "sources")),
                         (SMALL, ("question", "decides", "recommended", "because", "say", "sources"))):
@@ -53,7 +57,7 @@ class FormatTests(unittest.TestCase):
                     with self.subTest(weight=q["weight"], field=k, empty=empty):
                         bad = questions.problems({**changed(q, **{k: None}), **({} if empty is None else {k: empty})})
                         self.assertEqual(bad, [f"{k}: missing (a {q['weight']} question needs it)"])
-        self.assertEqual(len(questions.problems({"weight": "large"})), 10, "all of them at once")
+        self.assertEqual(len(questions.problems({"weight": "large"})), 11, "all of them at once")
         for weight in (None, "huge", ["large"]):
             self.assertIn("weight: say large", questions.problems(changed(LARGE, weight=weight))[0])
 
@@ -77,11 +81,11 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(questions.problems(changed(LARGE, whole_list="the list")), ["whole_list: 'the list' is not file:<path>"])
 
     def test_its_size_is_printed_where_it_is_listed_and_shown(self):
-        v = {**questions.view({"id": "x", **LARGE, "decides": 26, "whole_list": "file:~/l.md"}, questions.FULL, None, None, False)}
+        v = {**questions.view({"id": "x", **STORED, "decides": 26, "whole_list": "file:~/l.md"}, questions.FULL, None, None, False)}
         self.assertEqual(questions.short_lines(v)[0], "settles 26 things at once: file:~/l.md")
         self.assertIn("settles: 26 things at once: file:~/l.md", questions.lines(v))
         self.assertIn("also touches: The fence, which has the same paint.", questions.lines(v))
-        small = questions.view({"id": "x", **SMALL}, questions.FULL, None, None, False)
+        small = questions.view({"id": "x", **questions.to_store(SMALL)}, questions.FULL, None, None, False)
         self.assertEqual((questions.short_lines(small), "settles: 1 thing" in questions.lines(small)),
                          (["recommended: Yes, once the new ones are here."], True))
 
@@ -183,7 +187,8 @@ class AskTests(Asked):
 
     def test_a_question_from_a_file_is_stored_whole(self):
         v = self.show(self.asked())
-        self.assertEqual({k: v[k] for k in LARGE}, LARGE)
+        self.assertEqual({k: v[k] for k in STORED}, STORED)
+        self.assertNotIn("try", v, "nothing to look at: no page has to know the word for it")
         self.assertEqual((v["form"], v["state"], v["session"], v["plan"], v["answered"]),
                          ("full", "open", "control-fin", "fin", False))
         self.assertAlmostEqual(v["created"], time.time(), delta=60)

@@ -9,19 +9,19 @@ from __future__ import annotations
 import re
 from typing import Iterable
 
-from . import words
+from . import trying, words
 
 NEEDS = {
-    "large": ("question", "why_now", "options", "recommended", "because", "evidence", "touches", "waiting_costs", "discuss",
-              "sources"),
-    "small": ("question", "decides", "recommended", "because", "say", "sources"),
+    "large": ("question", "why_now", "try", "options", "recommended", "because", "evidence", "touches", "waiting_costs",
+              "discuss", "sources"),
+    "small": ("question", "try", "decides", "recommended", "because", "say", "sources"),
 }
-"""What each weight cannot do without."""
+"""What each weight cannot do without. `try` may say that there is nothing to look at (trying.NOTHING)."""
 
 TEXTS = ("question", "why_now", "recommended", "because", "say", "waiting_costs", "discuss", "recommended_by", "short",
          "letter", "invented", "touches", "whole_list")
 LISTS = ("evidence", "sources")
-FIELDS = ("weight", "options", "road", "decides", *TEXTS, *LISTS)
+FIELDS = ("weight", "options", "road", "decides", "try", *TEXTS, *LISTS)
 OPTION_TEXTS = ("id", "label", "result")
 OPTION_FIELDS = (*OPTION_TEXTS, "fact", "also", "no_work", "road")
 
@@ -52,6 +52,13 @@ def given(q: dict) -> dict:
     return {k: v for k, v in q.items() if v not in EMPTY}
 
 
+def to_store(q: dict) -> dict:
+    """A question without problems as it is kept: `try` is where a thing is and how to try it, or is not there."""
+    q = given(q)
+    t = q.pop("try")
+    return q if t == trying.NOTHING else {**q, "try": trying.whole(t)}
+
+
 def problems(q, own_words: Iterable[str] = ()) -> list[str]:
     """Everything that keeps `q` from being a full question, each naming its field; empty when it is one. Its texts
     are in plain words, as a brief's are; `own_words` are the project's record words."""
@@ -68,13 +75,16 @@ def problems(q, own_words: Iterable[str] = ()) -> list[str]:
     if not isinstance(weight, str) or weight not in NEEDS:
         bad.append("weight: say large (needs thought) or small (an answer to accept)")
     else:
-        bad += [f"{k}: missing (a {weight} question needs it)" for k in NEEDS[weight] if k not in q]
+        bad += [f"{k}: missing (a {weight} question needs it)" + (f": {trying.ASKS}" if k == "try" else "")
+                for k in NEEDS[weight] if k not in q]
     bad += [f"{k}: must be a text" for k in TEXTS if k in q and not _is_text(q[k])]
     for k in LISTS:
         if k in q and not (isinstance(q[k], list) and all(_is_text(x) for x in q[k])):
             bad.append(f"{k}: must be a list of texts")
     bad += size_faults(q)
-    if "road" in q and not _is_road(q["road"], ("to",)):
+    if "try" in q:
+        bad += trying.denied(q) if q["try"] == trying.NOTHING else trying.faults(q["try"])
+    if "road" in q and not is_road(q["road"], ("to",)):
         bad.append('road: must be {"to": "<a step of the road>"}')
     if "options" in q:
         bad += _option_problems(q)
@@ -101,7 +111,7 @@ def size_faults(q: dict) -> list[str]:
     return bad
 
 
-def _is_road(value, ends: tuple[str, ...]) -> bool:
+def is_road(value, ends: tuple[str, ...]) -> bool:
     return isinstance(value, dict) and bool(value) and set(value) <= set(ends) and all(_is_text(x) for x in value.values())
 
 
@@ -120,7 +130,7 @@ def _option_problems(q: dict) -> list[str]:
         bad += [f"{name}: {k} must be a text" for k in ("fact", "also") if k in o and not _is_text(o[k])]
         if "no_work" in o and not isinstance(o["no_work"], bool):
             bad.append(f"{name}: no_work must be true or false")
-        if "road" in o and not _is_road(o["road"], ("from", "to")):
+        if "road" in o and not is_road(o["road"], ("from", "to")):
             bad.append(f'{name}: road must be {{"from": "<a step>", "to": "<a step>"}}')
         if _is_text(o.get("id")):
             if not _ID.fullmatch(o["id"]):
@@ -252,6 +262,8 @@ def lines(v: dict) -> list[str]:
         out.append(f"settles: {v['decides']}" + (f" things at once: {v['whole_list']}" if v["decides"] > 1 else " thing"))
     if v.get("touches"):
         out.append(f"also touches: {v['touches']}")
+    if v.get("try"):
+        out += trying.lines(v["try"])
     for o in v["options"]:
         best = " (recommended)" if o["id"] == v["recommended"] else ""
         out.append(f"{o['id']}: {o['label']}{best}" + (f". {o['result']}" if o["result"] else ""))

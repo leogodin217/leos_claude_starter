@@ -458,16 +458,14 @@ class EntryTests(Landing):
                          ("not_started", "Yes, a second cause.", ["report:tst-a", "pr:composite#1"]))
 
     def test_a_change_that_would_make_the_landed_entry_wrong_refuses(self):
-        _, out = self.entry("add", given={"kind": "promise", "said": "It is fast.", "state": "not_done", "rows": [],
+        _, out = self.entry("add", given={"kind": "promise", "said": "It is fast.", "state": "not_done", "rows": [{"what": "A run", "now": "9 min"}],
                                           "proof": "reported", "sources": ["report:tst-a"]})
         ident = out["entry"]["id"]
-        code, out = self.entry("set", ident, "--file", "-", "--source", "landing:tst-a", given={
-            "state": "kept", "nothing_else": True, "rows": [{"what": "A run", "before": "9 min", "now": "3 min"}]})
+        code, out = self.entry("set", ident, "--state", "kept", "--source", "landing:tst-a")
         self.assertEqual(code, 0, out)
         before = self.snapshot_files()
-        code, out = self.entry("set", ident, "--file", "-", given={"beyond": {"what": "More", "detail": "Memory."}})
-        self.assertEqual((code, out["problems"][0]), (1, "after the landing it waits for: says nothing else moved, but "
-                                                         "it is not kept and complete"))
+        code, out = self.entry("set", ident, "--file", "-", given={"rows": []})
+        self.assertEqual((code, out["problems"][0]), (1, "after the landing it waits for: no rows: show one a reader recognises"))
         self.assertEqual(self.snapshot_files(), before)
 
     def test_no_entry_can_wait_for_a_landing_that_was_just_settled(self):

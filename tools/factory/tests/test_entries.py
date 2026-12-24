@@ -42,7 +42,7 @@ class Entries(Kit):
     def question(self, text: str = "Buy a new till?", plan: str = "fin", *argv: str) -> str:
         """The id of a small question registered by control of `plan`."""
         f = self.root / "q.json"
-        f.write_text(json.dumps({"weight": "small", "question": text, "decides": 1, "recommended": "yes", "say": "Yes.",
+        f.write_text(json.dumps({"weight": "small", "question": text, "decides": 1, "try": "nothing", "recommended": "yes", "say": "Yes.",
                                  "because": "The old one is slow.", "sources": ["report:tst-a"]}))
         code, out = self.factory("ask", "--plan", plan, "--session", f"control-{plan}", "--file", str(f), *argv)
         self.assertEqual(code, 0, out)
@@ -113,6 +113,8 @@ class AddTests(Entries):
                 ({**DONE, "plan": "other"}, "plan: no single controlled plan matches 'other'"),
                 ({**PROBLEM, "state": "needs_you"}, "needs you, but names no question"),
                 ({**PROMISE, "state": "not_done"}, "shows a change that has not happened"),
+                ({**PROMISE, "state": "not_done", "rows": [], "beyond": {"what": "x", "detail": "y"}}, "says that something moved, but nothing is done yet"),
+                ({**PROMISE, "state": "more_moved", "beyond": {"what": "x", "detail": "y", "shows": [{"what": "Pasta"}]}}, "beyond: shows has no now"),
                 ({**PROMISE, "state": "more_moved"}, "does not say what else moved"),
                 ({**PROMISE, "nothing_else": True, "beyond": {"what": "x", "detail": "y"}}, "says nothing else moved"),
                 ({**PROMISE, "rows": []}, "no rows"),

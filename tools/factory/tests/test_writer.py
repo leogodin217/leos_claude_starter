@@ -49,6 +49,7 @@ ROOF = {"weight": "large", "question": "Mend the roof before winter?", "why_now"
         "options": [{"id": "mend", "label": "Mend it now", "result": "Two days, and the tools stay dry."},
                     {"id": "wait", "label": "Leave it", "result": "The bench stays wet."}],
         "recommended": "mend", "because": "The wood is here.", "evidence": ["A bucket fills in 3 nights."], "touches": "Nothing else.",
+        "try": {"where": "http://localhost:8/roof", "steps": [{"do": "Look at the left corner.", "see": "A dark spot over the bench."}]},
         "waiting_costs": "The first snow is near.", "discuss": "control-fin", "sources": ["file:~/shed/roof.md"]}
 
 
@@ -789,7 +790,7 @@ class InstructionTests(unittest.TestCase):
 
     def test_it_names_every_part_and_field_the_kit_asks_for(self):
         for word in (*writer.SAYS, "settled", "entry", "ask", "sources", "period", *briefs.TELLS,
-                     "needs_you", "nothing_else", "beyond", "no_work", "{id|words}"):
+                     "needs_you", "nothing_else", "beyond", "no_work", "{id|words}", "`try`"):
             with self.subTest(word=word):
                 self.assertIn(word, self.TEXT)
 
