@@ -699,11 +699,13 @@ def decisions(cfg: Config, limit: int = 50) -> list[dict]:
 
 
 class AskError(Exception):
-    """A question that cannot be asked, answered or closed; `state` is the question's, None when there is none."""
+    """A question that cannot be asked, answered or closed; `state` is the question's, None when there is none, and
+    `problems` names each thing that is wrong."""
 
-    def __init__(self, message: str, state: str | None = None):
+    def __init__(self, message: str, state: str | None = None, problems: list[str] | None = None):
         super().__init__(message)
         self.state = state
+        self.problems = problems or [message]
 
 
 @contextlib.contextmanager

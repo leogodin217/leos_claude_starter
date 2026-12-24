@@ -258,8 +258,11 @@ The other fields of the first table are there when the question has them.
 echo '{"option": "paint", "words": "but in green"}' | factory answer ID --from owner-page --file - --json
 ```
 
-which prints the question again, now `answered`. Refused, it exits 1 and prints `{"refused": "<why>", "state": "<the
-question's state, or null when there is none>"}`.
+which prints the question again, now `answered`.
+
+**Refused**, `ask`, `asks` and `answer` exit 1. With `--json` they print `{"ok": false, "problems": ["<why>", ...], "state":
+"<the question's state, or null when there is none>"}` on stdout: the shape `entry` and `brief` refuse in, and the state.
+A command line that is wrong in itself (exit 2: `--file` beside `--option`, no id) is told on stderr in plain text.
 
 **Where an answer came from** is in `from`: `owner-page`, `status-page`, `command-line`, or null (written before this was
 recorded); `by` names the Claude session that ran the command. The kit looks at the processes above the command: inside a

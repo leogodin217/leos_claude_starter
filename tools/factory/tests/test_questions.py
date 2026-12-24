@@ -359,9 +359,7 @@ class AnswerTests(Asked):
         self.pick_up()
         code, out = self.factory("answer", i, "--from", "owner-page", "--json", "--file", self.file({"option": "paint"}))
         self.assertEqual((code, json.loads(out)["state"]), (1, "picked_up"))
-        self.assertIn("control picked up the answer", json.loads(out)["refused"])
-        code, out = self.factory("answer", "nope", "x", "--json")
-        self.assertEqual((code, json.loads(out)["state"]), (1, None))
+        self.assertIn("control picked up the answer", json.loads(out)["problems"][0])
         for bad in ({"option": "paint", "note": "x"}, {"option": 1}, []):
             self.assertEqual(self.factory("answer", i, "--file", self.file(bad))[0], 1)
         self.assertEqual(self.factory("answer", i, "x", "--file", "f")[0], 2)
@@ -415,6 +413,39 @@ class AnswerTests(Asked):
             t.join(20)
             self.assertNotEqual(stored(), before)
         self.assertEqual(self.show(i)["answer"]["text"], "second")
+
+
+class RefusalTests(Asked):
+    def refusal(self, *argv) -> tuple[list[str], str | None]:
+        """What the command prints with --json when it refuses: every problem, and the question's state."""
+        code, out = self.factory(*argv, "--json")
+        r = json.loads(out)
+        self.assertEqual((code, set(r), r["ok"]), (1, {"ok", "problems", "state"}, False), out)
+        return r["problems"], r["state"]
+
+    def test_every_command_refuses_in_the_one_shape(self):
+        i = self.asked()
+        ask = ("ask", "--session", "control-fin", "--file")
+        self.assertEqual(self.refusal(*ask, self.file(changed(LARGE, question="Other?", why_now=None, because=None))),
+                         (["why_now: missing (a large question needs it)", "because: missing (a large question needs it)"],
+                          None))
+        self.assertEqual(self.refusal(*ask, self.file("[]")), (["--file: must hold one JSON object"], None))
+        self.assertEqual(self.refusal("asks", "show", "nope"), (["no single question matches 'nope'"], None))
+        self.assertEqual(self.refusal("answer", "nope", "x"), (["no single question matches 'nope'"], None))
+        self.assertEqual(self.refusal("answer", i, "--option", "burn"),
+                         ([f"question {i} has no option 'burn' (it has: paint, wait)"], "open"))
+        no_plan = ["no single controlled plan matches 'gone'"], None
+        for argv in ((*ask, self.file(SMALL)), ("asks",), ("asks", "show", i), ("answer", i, "x")):
+            self.assertEqual(self.refusal(*argv, "--plan", "gone"), no_plan)
+        self.factory("answer", i, "--option", "wait")
+        problems, was = self.refusal(*ask, self.file(SMALL), "--replace", i)
+        self.assertEqual(was, "answered")
+        self.assertIn("has an answer nobody has read yet", problems[0])
+        self.assertEqual(self.refusal("asks", "withdraw", i, "--reason", "moot")[1], "answered")
+
+    def test_withdraw_prints_the_question_as_it_stands(self):
+        code, out = self.factory("asks", "withdraw", self.asked(), "--reason", "moot", "--json")
+        self.assertEqual((code, json.loads(out)["state"], json.loads(out)["closed"]["reason"]), (0, "withdrawn", "moot"))
 
 
 class CallerTests(Kit):

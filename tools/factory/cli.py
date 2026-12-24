@@ -398,14 +398,13 @@ def cmd_ask(cfg, args) -> int:
             if plan is None:
                 bad.append("plan: missing, so an answer would reach no control; give --plan")
             if bad:
-                raise state.AskError("not registered:\n" + "\n".join(f"  {b}" for b in bad))
+                raise state.AskError("not registered:\n" + "\n".join(f"  {b}" for b in bad), problems=bad)
             content = questions.given(content)
             if not content.get("recommended_by") and not state.is_control(cfg, named["session"]):
                 content["recommended_by"] = named["session"]
         i = state.register_ask(cfg, sess, content, named["session"], plan, args.replace)
-    except state.AskError as exc:
-        print(f"ask: {exc}", file=sys.stderr)
-        return 1
+    except (state.AskError, PlanArgError) as exc:
+        return _ask_refused("ask", exc, args.json)
     v = state.find_ask(cfg, sess, i)
     if v["state"] == questions.PICKED_UP:
         print(f"ask: already asked and answered, and the answer was picked up: {v['answer']['text']}", file=sys.stderr)
@@ -413,27 +412,37 @@ def cmd_ask(cfg, args) -> int:
     return 0
 
 
+def _ask_refused(cmd: str, exc: Exception, as_json: bool) -> int:
+    """Say why `ask`, `asks` or `answer` refused; as JSON in the shape of every refusal, with the question's state."""
+    if as_json:
+        print(json.dumps({"ok": False, "problems": getattr(exc, "problems", [str(exc)]),
+                          "state": getattr(exc, "state", None)}, indent=1))
+    else:
+        print(f"{cmd}: {exc}", file=sys.stderr)
+    return 1
+
+
 def cmd_asks(cfg, args) -> int:
-    plan = plan_arg(cfg, args.plan)
-    short = plan.short_name if plan else None
     if (args.action == "list") != (args.id is None):
         print(f"asks: {'list takes no id' if args.id else args.action + ' needs the id of a question'}", file=sys.stderr)
         return 2
     if args.action == "withdraw" and not (args.reason or "").strip():
         print("asks: withdraw needs --reason: the owner sees why the question is gone", file=sys.stderr)
         return 2
-    sess = state.sessions(cfg, screens=False)
     try:
+        plan = plan_arg(cfg, args.plan)
+        short = plan.short_name if plan else None
+        sess = state.sessions(cfg, screens=False)
         if args.action == "withdraw":
-            print(f"withdrawn {state.withdraw_ask(cfg, sess, args.id, short, args.reason.strip())}")
+            i = state.withdraw_ask(cfg, sess, args.id, short, args.reason.strip())
+            print(json.dumps(state.find_ask(cfg, sess, i), indent=1) if args.json else f"withdrawn {i}")
             return 0
         if args.action == "show":
             v = state.find_ask(cfg, sess, args.id, short)
             print(json.dumps(v, indent=1) if args.json else "\n".join([f"{v['state']}", *_ask_lines(v)]))
             return 0
-    except state.AskError as exc:
-        print(f"asks: {exc}", file=sys.stderr)
-        return 1
+    except (state.AskError, PlanArgError) as exc:
+        return _ask_refused("asks", exc, args.json)
     unsettled = (questions.OPEN, questions.ANSWERED, questions.PICKED_UP)
     found = [v for v in state.asks(cfg, sess, past=args.all)
              if (short is None or v["plan"] == short) and (args.all or v["state"] in unsettled)]
@@ -457,11 +466,11 @@ def _ask_lines(v: dict) -> list[str]:
 
 
 def cmd_answer(cfg, args) -> int:
-    plan = plan_arg(cfg, args.plan)
     if args.file and (args.text is not None or args.option is not None):
         print("answer: with --file the option and the words are in the file", file=sys.stderr)
         return 2
     try:
+        plan = plan_arg(cfg, args.plan)
         by = state.calling_session(cfg)
         if args.source == questions.OWNER_PAGE and by:
             raise state.AskError(f"--from {questions.OWNER_PAGE}: this runs inside a Claude session ({by}), which is not"
@@ -475,12 +484,8 @@ def cmd_answer(cfg, args) -> int:
         sess = state.sessions(cfg, screens=False)
         rec = state.answer_ask(cfg, sess, args.id, plan.short_name if plan else None, given.get("words") or "",
                                given.get("option"), args.source, by)
-    except state.AskError as exc:
-        if args.json:
-            print(json.dumps({"refused": str(exc), "state": exc.state}, indent=1))
-        else:
-            print(f"answer: {exc}", file=sys.stderr)
-        return 1
+    except (state.AskError, PlanArgError) as exc:
+        return _ask_refused("answer", exc, args.json)
     print(json.dumps(state.find_ask(cfg, sess, rec["id"]), indent=1) if args.json else f"answered {rec['id']}")
     return 0
 

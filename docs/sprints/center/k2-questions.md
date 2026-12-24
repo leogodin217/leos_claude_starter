@@ -92,10 +92,10 @@ The stored content never changes, so an answer can never land on options it was 
 ```
 factory asks [--plan P] [--all] [--json]              open, answered, and picked up without a ruling; --all: every one
 factory asks show ID [--plan P] [--json]              one question
-factory asks withdraw ID --reason "<why>" [--plan P]  take it back (open or picked up)
+factory asks withdraw ID --reason "<why>" [--plan P] [--json]  take it back (open or picked up)
 ```
 
-ID may be a unique prefix. `--json` gives a list (`show`: one object) as in §4.
+ID may be a unique prefix. `--json` gives a list (`show` and `withdraw`: one object) as in §4.
 
 ### `factory answer`
 
@@ -105,8 +105,14 @@ factory answer ID --file <path or -> --from owner-page --json      what the page
 ```
 
 The file is `{"option": "fix", "words": "but tell me first"}`: either or both. The option must be one of the question's.
-With `--json` it prints the question after the answer. A refusal then prints `{"refused": "<why>", "state": "<its
-state, or null>"}` with exit 1.
+With `--json` it prints the question after the answer.
+
+### Refusals
+
+`ask`, `asks` and `answer` refuse with exit 1 and, with `--json`, in one shape, that of `entry` and `brief` with the
+question's state beside it: `{"ok": false, "problems": ["<why>", ...], "state": "<its state, or null>"}`. `problems` names each
+fault of a question on its own; for the rest it holds one text. A plan that `--plan` names and that is not there is
+refused this way too. Exit 2, a wrong command line, stays plain text on stderr.
 
 ### `factory record --ask ID`
 
