@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 
-from . import briefs, plans, records, state
+from . import briefs, plans, questions, records, state, words
 from .config import Config
 
 SCHEMA = "entry/1"
@@ -129,9 +129,22 @@ def _landing_plan(cfg: Config, source: str) -> tuple[str | None, str | None]:
     return res.plan.short_name, None
 
 
-def _checked(cfg: Config, e: dict, plan_name: str | None = None, had: str | None = None) -> dict:
-    """The entry with its plan's short name, or EntryError with everything that is wrong. `had`: the plan a stored
-    entry has already, which may be closed since."""
+def _ask_faults(cfg: Config, e: dict, plan: str) -> list[str]:
+    """The question an entry names is there, is this plan's, and, when the entry needs the owner, still waits."""
+    q = next((q for q in state.asks(cfg, state.sessions(cfg, screens=False), past=True) if q["id"] == e["ask"]), None)
+    if q is None or q["plan"] != plan:
+        whose = f", it is of plan {q['plan']}" if q else ""
+        return [f"ask {e['ask']}: plan {plan} has no question of that id{whose} (factory asks --plan {plan} lists them)"]
+    if e.get("state") == "needs_you" and q["state"] in (questions.RULED, questions.WITHDRAWN, questions.REPLACED):
+        by = f" by {q['closed']['replaced_by']}" if q["state"] == questions.REPLACED else ""
+        return [f"ask {e['ask']}: that question is {q['state']}{by}, so it asks the owner nothing: name the one that does, "
+                "or give another state"]
+    return []
+
+
+def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | None = None) -> dict:
+    """The entry with its plan's short name, or EntryError with everything that is wrong. `stored`: the entry as it is,
+    judged when it was written: its plan may be closed since, and its question settled or gone."""
     kind = e.get("kind")
     if not isinstance(kind, str) or kind not in FIELDS:
         raise EntryError(f"kind {kind!r} is not one of {', '.join(FIELDS)} (a question is an ask: factory ask)")
@@ -141,9 +154,9 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, had: str | None
     bad += briefs.text_faults(e, *(k for k in ("plan", "note") if k in e))
     texts = {k: v for k, v in e.items() if k in FIELDS[kind]}
     bad += [f"{k} is still '...'" for k, v in texts.items() if v == "..."]
-    bad += briefs.word_faults(cfg, texts)
+    bad += words.faults(texts, cfg.brief_words)
     bad += [f"{label} says {m.group()!r}: name the day, it is read on another one"
-            for label, text in briefs.shown(texts) if (m := CLOCK.search(text))]
+            for label, text in words.shown(texts) if (m := CLOCK.search(text))]
     if "ask" in e:
         bad += briefs.text_faults(e, "ask")
     elif e.get("state") == "needs_you":
@@ -152,7 +165,8 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, had: str | None
     landing = [_landing_plan(cfg, s) for s in _landings(e.get("sources"))]
     bad += [fault for _, fault in landing if fault]
     of_landing = next((p for p, _ in landing if p), None)
-    plan = had if had and e.get("plan") == had else None
+    same = lambda *keys: stored is not None and all(e.get(k) == stored.get(k) for k in keys)
+    plan = e["plan"] if same("plan") else None
     named = e.get("plan") if isinstance(e.get("plan"), str) else None
     try:
         plan = plan or plans.resolve(cfg.plans_dir, cfg.plan_statuses, named or plan_name or of_landing).short_name
@@ -160,6 +174,8 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, had: str | None
         bad.append(f"plan: {exc}")
     if plan and of_landing and plan != of_landing:
         bad.append(f"plan {plan}, but the session it names is of plan {of_landing}")
+    if plan and isinstance(e.get("ask"), str) and e["ask"].strip() and not same("plan", "ask", "state"):
+        bad += _ask_faults(cfg, e, plan)
     if bad:
         raise EntryError(*bad)
     return {**e, "plan": plan}
@@ -225,7 +241,7 @@ def change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> dict:
             if not isinstance(old, list):
                 raise EntryError("sources is not a list")
             whole["sources"] = old + [s for s in sources if s not in old]
-        whole = _checked(cfg, {k: v for k, v in whole.items() if v is not None}, had=e["plan"])
+        whole = _checked(cfg, {k: v for k, v in whole.items() if v is not None}, stored=given)
         diff = {k: whole.get(k) for k in {**given, **whole} if whole.get(k) != given.get(k)}
         if not diff and not cancel:
             return e
@@ -237,8 +253,9 @@ def change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> dict:
             _apply(e, diff, _iso())
             if waits:
                 e["on_landing"] = waits = {k: v for k, v in waits.items() if k == "sources" or k not in diff}
+                then = {k: v for k, v in _after(_given(e), waits).items() if v is not None}
                 try:
-                    _checked(cfg, {k: v for k, v in _after(_given(e), waits).items() if v is not None}, had=e["plan"])
+                    _checked(cfg, then, stored=then)
                 except EntryError as exc:
                     raise EntryError(*(f"after the landing it waits for: {p}" for p in exc.problems),
                                      'change it together with what waits, or call that off first ({"on_landing": null})'

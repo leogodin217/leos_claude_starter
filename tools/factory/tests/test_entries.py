@@ -7,7 +7,7 @@ import json
 import unittest
 from unittest import mock
 
-from factory import config, entries
+from factory import config, entries, state
 from factory.tests._kit import Kit
 
 DONE = {"kind": "done", "title": "Prices fit their products", "detail": "In both shops.",
@@ -38,6 +38,21 @@ class Entries(Kit):
             self.assertTrue(any(w in p for p in out["problems"]), (w, out["problems"]))
         self.assertFalse(list(self.cfg.entries_dir.glob("*.json")))
         return out["problems"]
+
+    def question(self, text: str = "Buy a new till?", plan: str = "fin", *argv: str) -> str:
+        """The id of a small question registered by control of `plan`."""
+        f = self.root / "q.json"
+        f.write_text(json.dumps({"weight": "small", "question": text, "recommended": "yes", "say": "Yes.",
+                                 "because": "The old one is slow.", "sources": ["report:tst-a"]}))
+        code, out = self.factory("ask", "--plan", plan, "--session", f"control-{plan}", "--file", str(f), *argv)
+        self.assertEqual(code, 0, out)
+        return out.split()[-1]
+
+    def second_plan(self) -> None:
+        other = self.root / "control-b"
+        other.mkdir()
+        (self.root / "plans" / "b.md").write_text(
+            self.note.read_text().replace(str(self.control), str(other)).replace("short-name: fin", "short-name: b"))
 
     def ids(self, *argv: str) -> list[str]:
         code, out = self.entry("list", *argv)
@@ -120,14 +135,51 @@ class AddTests(Entries):
     def test_a_session_of_another_plan_refuses_the_plan_given(self):
         wt = self.worktree("composite", "sprint1")
         self.add_tmux("claude-tst-a", wt, {"FACTORY_ROLE": "worker", "FACTORY_PLAN": "fin"})
-        other = self.root / "control-b"
-        other.mkdir()
-        (self.root / "plans" / "b.md").write_text(
-            self.note.read_text().replace(str(self.control), str(other)).replace("short-name: fin", "short-name: b"))
+        self.second_plan()
         self.refused({**DONE, "plan": "b", "sources": ["landing:tst-a"]}, "the session it names is of plan fin")
         self.refused(DONE, "plan: --plan is needed: 2 plans are controlled")
         self.assertEqual(self.add({**DONE, "sources": ["landing:tst-a"]})["plan"], "fin", "the session's plan")
         self.assertEqual(self.add(DONE, "--plan", "b")["plan"], "b")
+
+
+class QuestionTests(Entries):
+    """The question an entry names is there and is its plan's."""
+
+    def needs(self, ask: str, **more) -> dict:
+        return {**PROBLEM, "state": "needs_you", "ask": ask, "plan": "fin", **more}
+
+    def test_a_question_nobody_registered_and_one_of_another_plan_refuse(self):
+        self.second_plan()
+        mine, other = self.question(), self.question(plan="b")
+        self.refused(self.needs("3f2a9c1b7d04"), "ask 3f2a9c1b7d04: plan fin has no question of that id (factory asks")
+        self.refused(self.needs(mine[:6]), "has no question of that id")
+        self.refused(self.needs(other), f"ask {other}: plan fin has no question of that id, it is of plan b")
+        self.refused({**PROMISE, "plan": "fin", "ask": other}, "it is of plan b")
+        self.assertEqual(self.add(self.needs(mine))["ask"], mine)
+
+    def test_a_workers_ask_line_is_a_question_too(self):
+        self.add_tmux("claude-tst-a", self.worktree("composite", "sprint1"))
+        (self.control / "status" / "tst-a.md").write_text("session: tst-a\nask: may I drop the old till?\n")
+        self.add(self.needs(state.ask_id("tst-a", "may I drop the old till?")))
+
+    def test_a_settled_question_asks_the_owner_nothing(self):
+        gone, old, ruled = self.question("Sell it?"), self.question("Rent one?"), self.question("Buy two?")
+        self.assertEqual(self.factory("asks", "withdraw", gone, "--reason", "moot")[0], 0)
+        new = self.question("Rent one for a year?", "fin", "--replace", old)
+        self.assertEqual(self.factory("record", "--plan", "fin", "--ask", ruled, "Two it is.")[0], 0)
+        for ask, words in ((gone, "is withdrawn, so"), (old, f"is replaced by {new}, so"), (ruled, "is ruled, so")):
+            self.refused(self.needs(ask), words)
+        self.add(self.needs(ruled, state="in_progress"))  # decided, and being done
+
+    def test_an_entry_outlives_its_question(self):
+        ask = self.question()
+        ident = self.add(self.needs(ask))["id"]
+        self.assertEqual(self.factory("asks", "withdraw", ask, "--reason", "moot")[0], 0)
+        self.assertEqual(self.entry("set", ident, "--file", "-", given={"cost": "Two queues."})[0], 0)
+        self.assertEqual(self.entry("set", ident, "--state", "handled")[0], 0)
+        code, out = self.entry("set", ident, "--state", "needs_you")
+        self.assertEqual(code, 1)
+        self.assertIn("is withdrawn", out["problems"][0])
 
 
 class ChangeTests(Entries):
@@ -206,7 +258,7 @@ class ListTests(Entries):
     def test_what_is_open(self):
         beyond = {"what": "Names moved", "detail": "All of them."}
         cases = [({**PROBLEM, "state": s}, s != "handled") for s in ("not_started", "in_progress", "handled")]
-        cases += [({**PROBLEM, "state": "needs_you", "ask": "3f2a9c1b7d04"}, True), (DONE, False), (PROMISE, False),
+        cases += [({**PROBLEM, "state": "needs_you", "ask": self.question()}, True), (DONE, False), (PROMISE, False),
                   ({**PROMISE, "state": "not_decided", "rows": []}, True),
                   ({**PROMISE, "state": "more_moved", "beyond": beyond}, True),
                   ({**PROMISE, "state": "more_moved", "beyond": {**beyond, "word": "Keep it."}}, False),

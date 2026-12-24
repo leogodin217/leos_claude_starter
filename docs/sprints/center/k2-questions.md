@@ -225,7 +225,8 @@ open questions already have that name in `orient` and on the page); separate `wi
 **D8. The page's options have one shape everywhere, `{id, label, result}`,** the short form's too. `status --json` gave
 strings before. Its one reader, the status page, changes with it. Lost: strings for old and objects for new questions.
 
-**D9. Plain words are the skill's rule here, not a check.** The brief's word check moves into the kit in K3. Two copies of
+**D9 (replaced at the merge with K3: a full question is refused for words of the records, by the check in `words.py`).
+Plain words are the skill's rule here, not a check.** The brief's word check moves into the kit in K3. Two copies of
 that list, built at once, would drift; using K3's for questions is a few lines once both are in.
 
 **D10. `picked_up` without a ruling stays on control's list** (`asks`, `orient`), but leaves the status page, as today.

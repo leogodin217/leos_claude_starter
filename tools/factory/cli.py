@@ -349,11 +349,9 @@ def cmd_inbox(cfg, args) -> int:
 def _json_input(path: str) -> dict:
     """The JSON object in the file `path`, or on stdin for "-"."""
     try:
-        data = json.loads(sys.stdin.read() if path == "-" else Path(path).expanduser().read_text())
-    except OSError as exc:
-        raise state.AskError(f"--file: {exc}") from None
+        data = _json_file(path)
     except ValueError as exc:
-        raise state.AskError(f"--file: not JSON: {exc}") from None
+        raise state.AskError(f"--file: {exc}") from None
     if not isinstance(data, dict):
         raise state.AskError("--file: must hold one JSON object")
     return data
@@ -396,7 +394,7 @@ def cmd_ask(cfg, args) -> int:
         sess = state.sessions(cfg, screens=False)
         plan = _ask_plan(cfg, sess, named["session"], named["plan"])
         if args.file:
-            bad = questions.problems(content)
+            bad = questions.problems(content, cfg.brief_words)
             if plan is None:
                 bad.append("plan: missing, so an answer would reach no control; give --plan")
             if bad:

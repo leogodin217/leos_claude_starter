@@ -98,9 +98,10 @@ with no watcher while a session of P runs, and names the commands.
   `landing:<session>`; the kit puts the number in. A repo you land in by hand has nothing to refuse you: write its
   entry after the merge, with `pr:<repo>#<n>`. When a problem or promise moves, change its entry, do not add a second:
   `factory entry set <id> --state handled --source landing:<session>` (the change waits for the merge), with the
-  other fields that are no longer true, such as `again`, as JSON on stdin (`--file -`). At start-up and before you accept, look at what is
-  open: `factory entry list --plan P --open`. No PR numbers, codes or "last night" in the text; a refusal names what
-  is wrong. A question for the owner is an ask, not an entry.
+  other fields that are no longer true, such as `again`, as JSON on stdin (`--file -`). At start-up and before you
+  accept, look at what is open: `factory entry list --plan P --open`. No PR numbers, codes or "last night" in the text;
+  a refusal names what is wrong. A question for the owner is an ask, not an entry: register it first (below), then name
+  its id in the problem.
 - **Fresh sessions at stage boundaries.** A sprint, a findings batch, a fold, a review: each gets a new session from
   its brief. At `HANDOFF READY <sha>` the session's successor continues from the handoff (`factory relaunch`).
 - **Scripts for every deterministic step**, judgement for the rest:
@@ -135,7 +136,8 @@ with no watcher while a session of P runs, and names the commands.
     `small` has an answer to accept: `question`, `"recommended": "yes"`, `say` (that answer as a sentence), `because`,
     `sources`. When the recommendation is somebody else's, say whose in `recommended_by`.
   - Write for someone who has not followed the work: what is at stake for the people it is for, what each option leads
-    to. No pull request numbers, hashes, item codes or the fleet's inner words in the text; those go in `sources`.
+    to. No pull request numbers, hashes, item codes or the fleet's inner words in the text (a refusal names each);
+    those go in `sources`.
   - A session's ask that is the owner's to decide: register it in your own words. Its status line is addressed to you.
   - It changed: `factory ask` again with `--replace <id>`. It is moot: `factory asks withdraw <id> --reason "<why>"`. What
     is open, answered or waits for your ruling: `factory asks --plan P`.

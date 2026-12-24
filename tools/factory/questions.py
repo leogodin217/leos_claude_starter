@@ -7,6 +7,9 @@ or writes a file: the store is in state.py.
 from __future__ import annotations
 
 import re
+from typing import Iterable
+
+from . import words
 
 NEEDS = {
     "large": ("question", "why_now", "options", "recommended", "because", "evidence", "waiting_costs", "discuss",
@@ -49,8 +52,9 @@ def given(q: dict) -> dict:
     return {k: v for k, v in q.items() if v not in EMPTY}
 
 
-def problems(q) -> list[str]:
-    """Everything that keeps `q` from being a full question, each naming its field; empty when it is one."""
+def problems(q, own_words: Iterable[str] = ()) -> list[str]:
+    """Everything that keeps `q` from being a full question, each naming its field; empty when it is one. Its texts
+    are in plain words, as a brief's are; `own_words` are the project's record words."""
     if not isinstance(q, dict):
         return ["the question must be a JSON object"]
     q = given(q)
@@ -76,7 +80,7 @@ def problems(q) -> list[str]:
     elif _is_text(q.get("recommended")) and not _ID.fullmatch(q["recommended"]):
         bad.append("recommended: without options it is the id of the accepted answer, such as yes; the answer itself"
                    " goes in say")
-    return bad
+    return bad + words.faults({k: v for k, v in q.items() if k in FIELDS}, own_words)
 
 
 def _is_road(value, ends: tuple[str, ...]) -> bool:

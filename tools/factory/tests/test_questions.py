@@ -65,6 +65,20 @@ class FormatTests(unittest.TestCase):
         q["options"][1]["no_work"] = True
         self.assertEqual(questions.problems(q), [])
 
+    def test_its_texts_are_in_plain_words(self):
+        options = LARGE["options"]
+        for fields, fault in (
+                ({"why_now": "It is due after PR #12."}, "why_now uses 'PR #12'"),
+                ({"question": "Move the golden?"}, "question uses 'golden'"),
+                ({"evidence": ["K3 is in."]}, "evidence uses 'K3'"),
+                ({"options": [{**options[0], "result": "One more worktree."}, options[1]]}, "options result uses "
+                                                                                              "'worktree'"),
+                ({"because": "Two zebras moved."}, "because uses 'zebras'")):
+            with self.subTest(fault=fault):
+                self.assertEqual(questions.problems(changed(LARGE, **fields), ["zebra"]), [fault])
+        self.assertEqual(questions.problems(changed(LARGE, sources=["pr:composite#12"], discuss="k3-worktree")), [],
+                         "names and sources are not text")
+
     def test_what_is_wrong_is_named(self):
         options = LARGE["options"]
         for fields, words in (
@@ -136,6 +150,13 @@ class Asked(Kit):
 
 
 class AskTests(Asked):
+    def test_a_question_in_the_records_words_is_not_registered(self):
+        self.cfg_path.write_text(self.cfg_path.read_text() + '\n[brief]\nwords = ["zebra"]\n')
+        code, out = self.ask(changed(LARGE, because="The zebra moved in PR #12."))
+        self.assertEqual(code, 1)
+        self.assertIn("  because uses 'PR #12'\n  because uses 'zebra'", out)
+        self.assertFalse(self.cfg.asks_dir.exists())
+
     def test_a_question_from_a_file_is_stored_whole(self):
         v = self.show(self.asked())
         self.assertEqual({k: v[k] for k in LARGE}, LARGE)

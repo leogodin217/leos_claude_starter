@@ -69,8 +69,8 @@ memory caps. Those stay in the project's control folder until a second project n
    message = 'rm takes a literal path, or "${VAR:?}" of a variable set in the same command'
    ```
 
-   Optional, for the owner's brief: `[brief]` with `words` (the project's record words a brief may not use, beside the
-   kit's own) and `[[brief.repos]]` (`name`, `path`, `main`: repos whose landings a brief must tell although `land`
+   Optional, for the owner's brief: `[brief]` with `words` (the project's record words a brief, an entry or a question for the owner may not
+   use, beside the kit's own) and `[[brief.repos]]` (`name`, `path`, `main`: repos whose landings a brief must tell although `land`
    does not land in them; every `[[repos]]` entry is told anyway).
 
    A rule is a `pattern` (a Python regex on the command) or a `check`: a reading in `factory/guards.py` for what
@@ -222,6 +222,9 @@ a page, or in the conversation. Design and decisions: `docs/sprints/center/k2-qu
 | `recommended_by` | may | may | whose recommendation, when not control's; filled in with the session's name when another session asks |
 | `short`, `letter`, `road`, `invented`; on an option `fact`, `also`, `no_work`, `road` | may | may | what the pages can use (the brief's `format-requests.md`) |
 
+Its texts are in plain words, by the same check as a brief's (`words.py`, and `[brief] words`): a question with a PR
+number, a hash, an item code or a record word in its text is refused. The short form is not checked.
+
 **A stored question never changes,** so an answer cannot land on options it was not given for. The same content again
 is the same question, until it is ruled on or withdrawn. Other content under the same unsettled question, or
 `--replace ID`, closes the old one and gives a new id.
@@ -272,7 +275,8 @@ a tmux session or a service.
 Design, fields and decisions: `docs/sprints/center/k3-entries.md`. A brief written from raw records means digging, and
 context not written down at the time is lost. So control writes an **entry straight after reading a report**, when it
 knows the most: what is now true, what went wrong (when it breaks), what was promised and later whether it held. A
-question for the owner is not an entry; it is an ask.
+question for the owner is not an entry; it is an ask. A problem that needs the owner names it by its id, and is refused
+when the plan has no such question or it is settled.
 
 | Command | Use |
 |---|---|

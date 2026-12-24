@@ -141,7 +141,13 @@ main = "main"
    and forgotten in the other is dropped silently).
 6. **A landing made by hand** (the ecosystem repo) is not stopped by anything. The skill asks for its entry with
    `pr:`, and the brief's check catches a missing one.
-7. **`needs_you` asks for an ask id, and its existence is not checked.** K2 owns how asks are stored.
+7. **The question an entry names must exist and be its plan's** (control, 2026-12-23, once K2 was in), and for
+   `needs_you` it must not be ruled, withdrawn or replaced: then nothing asks the owner. Checked when the entry is
+   written and when its state, plan or question changes, not at every correction. Lost: at every one (a worker's `ask:`
+   line is gone once answered, and the problem could never be marked handled).
 8. **One file an entry, changes kept inside.** Lost: one append-only log (every reader would have to replay it).
 9. **A brief may still say "last night".** The rule against it is younger than a real brief that must pass.
-10. **`brief show` prints the text**, for a stored brief or a file. Lost: a separate `text` command.
+10. **One list of record words, `words.py`, for briefs, entries and questions** (K2's D9). Lost: questions importing it
+   from `briefs.py` (a circle: briefs, state, questions). The short form of `ask` stays free: running sessions use it to
+   ask control, in their own words.
+11. **`brief show` prints the text**, for a stored brief or a file. Lost: a separate `text` command.

@@ -1,7 +1,7 @@
 """The owner's brief: one JSON file, checked, stored and printed as text (docs/sprints/center/k3-entries.md; the format
 and its rules: vault note *daily brief: one file that the control center reads*).
 
-`done_faults`, `problem_faults`, `promise_faults` and `word_faults` judge one entry of a brief; entries.py asks the
+`done_faults`, `problem_faults` and `promise_faults` judge one entry of a brief; entries.py asks the
 same functions, so an entry that was accepted fits a brief.
 """
 
@@ -11,9 +11,8 @@ import json
 import re
 from datetime import datetime
 from pathlib import Path
-from typing import Iterator
 
-from . import records, state
+from . import records, state, words
 from .config import Config
 
 SCHEMA = "brief/1"
@@ -29,14 +28,6 @@ UNDONE = ("not_done", "not_decided")
 PROOFS = {"compared": "compared by control or center-design", "fingerprint": "from the session's own fingerprints",
           "reported": "from the session's report"}
 
-RECORD_WORDS = ("golden", "emit", "bundle", "sidecar", "digest", "freeze", "worktree", "re-vendor")
-"""The kit's own; a project adds its own with [brief] words."""
-CODES = re.compile(r"\bPR ?#?\d+|#\d+|\b[0-9a-f]{8,}\b", re.I)
-ITEM = re.compile(r"\b[A-PRTUW-Z]\d[a-z]?\b")
-"""An item code (A1, K3, F2b). Not Q, S or V: Q4, S3 and V2 are ordinary words."""
-NOT_SHOWN = {"id", "sources", "session", "discuss", "ask", "decision", "road", "recommended", "recommended_by", "state",
-             "proof", "weight"}
-"""Fields that hold a name or an id, not text of the page."""
 PR = re.compile(r"pr:([\w-]+)#(\d+)")
 
 
@@ -94,26 +85,6 @@ def promise_faults(x: dict) -> list[str]:
     if x.get("nothing_else") and (beyond or x.get("state") != "kept"):
         bad.append("says nothing else moved, but it is not kept and complete")
     return bad
-
-
-def shown(x, label: str = "") -> Iterator[tuple[str, str]]:
-    """Every text of `x` a page shows, each with the name of its field."""
-    if isinstance(x, dict):
-        for k, v in x.items():
-            if k not in NOT_SHOWN:
-                yield from shown(v, f"{label} {k}".strip())
-    elif isinstance(x, list):
-        for v in x:
-            yield from shown(v, label)
-    elif isinstance(x, str):
-        yield label, re.sub(r"\{[\w-]+\|", "{", x)  # a letter's {option-id|words}
-
-
-def word_faults(cfg: Config, x) -> list[str]:
-    """Words of the records in a text the owner reads (rule 1)."""
-    words = re.compile(rf"\b(?:{'|'.join(map(re.escape, [*RECORD_WORDS, *cfg.brief_words]))})s?\b", re.I)
-    return [f"{label} uses {m.group()!r}".strip() for label, text in shown(x) for r in (CODES, ITEM, words)
-            if (m := r.search(text))]
 
 
 def _decision_faults(d: dict) -> list[str]:
@@ -187,13 +158,13 @@ def faults(cfg: Config, b) -> list[str]:
     for part in PARTS:
         for x in b[part]:
             name = f"{NAMES.get(part, part)} {x.get('id') or str(x.get('what', ''))[:30]}"
-            found = FAULTS[part](x) + word_faults(cfg, x)
+            found = FAULTS[part](x) + words.faults(x, cfg.brief_words)
             sources = x.get("sources")
             if part in SOURCED and not (isinstance(sources, list) and sources
                                         and all(isinstance(s, str) for s in sources)):
                 found.append("no source")
             bad += [f"{name}: {f}" for f in found]
-    bad += [f"headline: {f}" for f in word_faults(cfg, b["headline"])]
+    bad += [f"headline: {f}" for f in words.faults(b["headline"], cfg.brief_words)]
     asked = [d.get("id") for d in b["decisions"]]
     if len({str(i) for i in asked}) != len(asked):
         bad.append("two decisions share an id")
