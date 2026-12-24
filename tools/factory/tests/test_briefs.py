@@ -1,0 +1,199 @@
+"""The owner's brief: its text, every fault its check names, the landings it must tell (every configured repo and the
+[[brief.repos]] ones), and the store. The fixture is an invented bakery."""
+
+from __future__ import annotations
+
+import copy
+import io
+import json
+import os
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from factory import briefs
+from factory.tests._kit import Kit
+
+FIXTURES = Path(__file__).parent / "fixtures"
+BAKERY = json.loads((FIXTURES / "brief-bakery.json").read_text())
+"""Every state of a problem and three of a promise, a large and a small decision; it tells composite#4, forge#7 and
+eco#2."""
+
+
+class Briefs(Kit):
+    extra_toml = Kit.extra_toml + """
+        [[brief.repos]]
+        name = "eco"
+        path = "repos/eco"
+        main = "main"
+        """
+
+    def setUp(self):
+        super().setUp()
+        self.repos["eco"] = self.make_origin_and_checkout("eco")
+        self.merge("composite", 3, "2030-01-02T06:59:59")  # before the period
+        self.merge("composite", 4, "2030-01-02T07:00:00")
+        self.merge("forge", 7, "2030-01-02T18:00:00")
+        self.merge("eco", 2, "2030-01-03T06:00:00")
+        self.merge("eco", 3, "2030-01-03T07:00:01")        # after it
+        self.b = copy.deepcopy(BAKERY)
+
+    def merge(self, repo: str, number: int, at: str) -> None:
+        """A pull request merged on origin's main at a local time."""
+        main = self.repos[repo]
+        with mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": at, "GIT_AUTHOR_DATE": at}):
+            tree = self.git(main, "rev-parse", "HEAD^{tree}")
+            side = self.git(main, "commit-tree", tree, "-p", "HEAD", "-m", "work")
+            merge = self.git(main, "commit-tree", tree, "-p", "HEAD", "-p", side, "-m",
+                             f"Merge pull request #{number} from o/b")
+        self.git(main, "reset", "-q", "--hard", merge)
+        self.git(main, "push", "-q", "origin", "main")
+
+    def brief(self, action: str, *argv: str, given=None) -> tuple[int, str]:
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(self.b if given is None else given))):
+            return self.factory("brief", action, *argv)
+
+    def faults(self, given=None) -> list[str]:
+        code, out = self.brief("check", "-", "--json", given=given)
+        out = json.loads(out)
+        self.assertEqual(code, 0 if out["ok"] else 1)
+        return out["problems"]
+
+
+class TextTests(Briefs):
+    def test_the_text(self):
+        code, out = self.brief("show", str(FIXTURES / "brief-bakery.json"))
+        self.assertEqual((code, out), (0, (FIXTURES / "brief-bakery.md").read_text()))
+        self.assertIn("- **Not started.** The till is slow on Saturdays.", out)
+
+    def test_a_file_the_text_cannot_be_made_from_is_refused_by_name(self):
+        del self.b["problems"][0]["cost"]
+        code, out = self.brief("show", "-")
+        self.assertEqual(code, 1)
+        self.assertIn("problem rye-gone: no cost", out)
+
+
+class CheckTests(Briefs):
+    def test_a_whole_brief_passes_and_says_how_many_landings_it_tells(self):
+        code, out = self.brief("check", "-", "--json")
+        self.assertEqual((code, json.loads(out)), (0, {"ok": True, "problems": [], "landings": 3}))
+        self.assertEqual(self.brief("check", "-")[1], "ok: 2 decisions, 3 promises, all 3 landings told\n")
+
+    def test_what_landed_must_be_told_in_every_repo_the_configuration_names(self):
+        self.b["also_landed"] = []
+        self.b["done"][0]["sources"] = ["finding:x"]
+        self.b["promises"][1]["sources"] = ["finding:x"]
+        self.assertEqual(self.faults(), ["landed but not told: eco#2", "landed but not told: forge#7"])
+
+    def test_finished_work_belongs_to_the_period_but_a_promise_may_be_older(self):
+        self.b["promises"][0]["sources"].append("pr:composite#3")
+        self.assertEqual(self.faults(), [])
+        self.b["done"][0]["sources"].append("pr:composite#3")
+        self.b["also_landed"][0]["sources"].append("pr:eco#3")
+        self.assertEqual(self.faults(), ["told but not landed in the period: composite#3",
+                                         "told but not landed in the period: eco#3"])
+
+    def test_a_repo_whose_landings_cannot_be_read_is_a_fault(self):
+        self.git(self.repos["eco"], "update-ref", "-d", "refs/remotes/origin/main")
+        self.assertTrue(any(f.startswith("eco: cannot read what landed in ") for f in self.faults()))
+
+    def test_sources_that_name_no_landing(self):
+        self.b["problems"][1]["sources"] = ["pr:nowhere#1", "landing:oven-b"]
+        self.assertEqual(self.faults(), ["source pr:nowhere#1: no repo of that name in the configuration",
+                                         "source landing:oven-b: it has not landed"])
+
+    def test_each_fault_is_named(self):
+        def put(part, n, **fields):
+            def do(b):
+                x = b[part][n] if n is not None else b[part]
+                for k, v in fields.items():
+                    x.pop(k) if v is None else x.__setitem__(k, v)
+            return do
+        cases = (
+            (put("decisions", 0, why_now=None), "decision rye: no why_now"),
+            (put("decisions", 0, evidence=[]), "decision rye: no evidence"),
+            (put("decisions", 0, options=[]), "decision rye: no options"),
+            (put("decisions", 0, recommended="maybe"), "decision rye: the recommendation is not one of its options"),
+            (put("decisions", 0, weight="huge"), "decision rye: weight 'huge' is not one of large, small"),
+            (put("decisions", 1, say=None), "decision names: no say"),
+            (put("decisions", 1, id="rye"), "two decisions share an id"),
+            (put("problems", 0, decision="none"), "problem rye-gone: needs you, but no decision asks"),
+            (put("problems", 1, state="waiting"), "problem slow: state 'waiting' is not one of needs_you, not_started, "
+                                                  "in_progress, handled"),
+            (put("problems", 1, sources=None), "problem slow: no source"),
+            (put("done", 0, detail=None), "done till: no detail"),
+            (put("done", 0, title="The worktree is gone"), "done till: title uses 'worktree'"),
+            (put("done", 0, detail="See #12."), "done till: detail uses '#12'"),
+            (put("also_landed", 0, what="The digests moved"), "also_landed The digests moved: what uses 'digests'"),
+            (put("promises", 0, state="more_moved", nothing_else=None),
+             "promise weights: does not say what else moved (beyond)"),
+            (put("promises", 1, nothing_else=True), "promise hours: says nothing else moved, but it is not kept and "
+                                                    "complete"),
+            (put("promises", 2, rows=[{"what": "Rye", "before": "yes", "now": "no"}]),
+             "promise rye-list: shows a change that has not happened (a row with before)"),
+            (put("promises", 2, rows=[{"what": "Item B1", "now": "no"}]), "promise rye-list: rows what uses 'B1'"),
+            (put("promises", 2, proof="felt"), "promise rye-list: proof 'felt' is not one of compared, fingerprint, "
+                                               "reported"),
+            (put("road", 0, state=None), "road part: no state"),
+            (put("working_now", 0, session=None), "working_now The cold oven: no session"),
+            (put("covers", None, to="2030-01-03T07:31"), "covers must run from an earlier to a later time, and end no "
+                                                         "later than written_at"),
+            (put("covers", None, to="Thursday"), "written_at, covers.from and covers.to must be times "
+                                                 "(2026-01-31T07:30)"),
+            (lambda b: b.update(headline="It landed as deadbeef1."), "headline: uses 'deadbeef1'"),
+            (lambda b: b.pop("road"), "road is not a list of entries"),
+            (lambda b: b.update(schema="brief/9"), "schema 'brief/9' is not brief/1"),
+        )
+        for change, fault in cases:
+            with self.subTest(fault=fault):
+                b = copy.deepcopy(BAKERY)
+                change(b)
+                self.assertIn(fault, self.faults(b))
+        self.assertEqual(self.faults([]), ["a brief is a JSON object"])
+
+    def test_an_option_id_in_the_letter_is_no_word_of_it(self):
+        self.b["decisions"][0]["letter"] = "Rye is out. {freeze|Leave it}, or {wait|wait}."
+        self.assertEqual(self.faults(), [])
+
+
+class StoreTests(Briefs):
+    def add(self, **changes) -> tuple[int, dict]:
+        code, out = self.brief("add", "-", "--json", given={**self.b, **changes})
+        return code, json.loads(out)
+
+    def test_a_brief_is_stored_by_the_time_it_was_written_and_read_back(self):
+        self.assertEqual(self.add(), (0, {"ok": True, "name": "2030-01-03T0730", "landings": 3}))
+        self.assertTrue((self.cfg.state_dir / "briefs" / "2030-01-03T0730.json").is_file())
+        self.assertEqual(self.add(written_at="2030-01-03T09:05", headline="Later.")[1]["name"], "2030-01-03T0905")
+        code, out = self.brief("list", "--json")
+        found = json.loads(out)
+        self.assertEqual([b["name"] for b in found], ["2030-01-03T0905", "2030-01-03T0730"], "newest first")
+        self.assertEqual(found[1], {"name": "2030-01-03T0730", **{k: BAKERY[k] for k in (
+            "written_at", "written_by", "covers", "headline")},
+            "counts": {"decisions": 2, "problems": 4, "done": 1, "promises": 3}})
+        self.assertEqual(json.loads(self.brief("show", "2030-01-03T0730", "--json")[1]), BAKERY)
+        self.assertIn("\nLater.\n", self.brief("show")[1], "the newest, when none is named")
+        self.assertIn("2030-01-03T0905  Later.", self.brief("list")[1])
+
+    def test_a_stored_brief_is_not_edited(self):
+        self.add()
+        self.assertEqual(self.add()[0], 0, "the same brief again is the one that is there")
+        code, out = self.add(headline="Another story.")
+        self.assertEqual(code, 1)
+        self.assertIn("a brief is not edited; write a new one", out["problems"][0])
+        self.assertEqual(json.loads(self.brief("show", "--json")[1])["headline"], BAKERY["headline"])
+
+    def test_a_faulty_brief_is_not_stored(self):
+        code, out = self.add(also_landed=[])
+        self.assertEqual((code, out), (1, {"ok": False, "problems": ["landed but not told: eco#2"]}))
+        self.assertEqual(json.loads(self.brief("list", "--json")[1]), [])
+
+    def test_a_name_that_is_not_there(self):
+        for argv, words in ((["2030-01-01T0000"], "no brief 2030-01-01T0000: the newest is none"),
+                            ([], "no brief is stored")):
+            code, out = self.brief("show", *argv, "--json")
+            self.assertEqual((code, json.loads(out)["problems"]), (1, [words]))
+
+
+if __name__ == "__main__":
+    unittest.main()

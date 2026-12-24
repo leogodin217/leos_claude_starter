@@ -17,6 +17,8 @@ Background and evidence: the vault research note *the control session as an acci
 | Heartbeat | What the hooks see, whether or not the model remembers to write; with the pid and start time of the Claude process the latest event came from, so a session resumed in a new process is not shown dead | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
 | Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests | `state.liveness` |
 | Ask → decision | A question for the owner, and the ruling recorded for it | a worker's `ask:` line, or `factory ask` (question, options, recommendation, impact); answers in `<state_dir>/answers/` |
+| Entry | One plain-word note when something lands, breaks or is promised, written by control straight after reading the report | `entries.py`, `factory entry`; `<state_dir>/entries/` |
+| Brief | What the owner reads: one checked JSON file, written from the entries when the owner asks (not a session's brief, which control writes) | `briefs.py`, `factory brief`; `<state_dir>/briefs/` |
 | Guards | The rules a script can decide from the command alone | `hooks/factory_guard.py` with `[[guard.rules]]` from the project config |
 | Policy | Owner judgement no script can check | a file the project names (`paths.policy`); briefs point to it |
 | Observer | Reads the state, shows it, carries the owner's answers back | `factory status`, `factory watch`, `factory ui` |
@@ -67,6 +69,10 @@ memory caps. Those stay in the project's control folder until a second project n
    message = 'rm takes a literal path, or "${VAR:?}" of a variable set in the same command'
    ```
 
+   Optional, for the owner's brief: `[brief]` with `words` (the project's record words a brief may not use, beside the
+   kit's own) and `[[brief.repos]]` (`name`, `path`, `main`: repos whose landings a brief must tell although `land`
+   does not land in them; every `[[repos]]` entry is told anyway).
+
    A rule is a `pattern` (a Python regex on the command) or a `check`: a reading in `factory/guards.py` for what
    a pattern cannot say. A check's refusal names the case, then the rule's `message`. `factory check` reports a
    rule with both, neither, or an unknown check name; the hook skips such a rule and records it. The one check
@@ -102,6 +108,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `inbox [--mark-seen] [--plan P]` | Owner answers control has not picked up; `--plan`: only that plan's (an answer is stamped with its ask's plan; older answers without one show only unfiltered) |
 | `ask --session S --question Q [--option O]... [--recommendation R] [--impact I] [--plan P]` | Raise a structured decision; the same question twice is one ask. Its plan is the session's (`--plan` for a session the kit does not know; another plan than the session's refuses) |
 | `answer [--plan P] <id> "<text>"` | Answer from the command line |
+| `entry add\|set\|withdraw\|list`, `brief check\|add\|list\|show` | The owner's entries and briefs (below) |
 | `ui [--port 8765]` | The status page on localhost (below): a section per controlled plan, then the fleet's shared parts |
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
 | `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (below) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct`. pytest sessions are not series |
@@ -124,7 +131,7 @@ Exit codes: 0 done, 1 refused or failed, 2 usage or config error, 3 waiting (re-
 | `launch [--plan P] <name> <worktree> <brief>` | Starts a worker in tmux (`FACTORY_ROLE=worker`, `FACTORY_PLAN`): the repo's MCP servers off for the worktree, the base brief (relative: to the plan's control folder) plus the identity line; writes the session record |
 | `relaunch <name> <sha> [--name N] [--note T]...` | At `HANDOFF READY <sha>`, with `<handoffs>/<branch>/HANDOFF.md` naming the sha (the branch's name, not the sprint's: a base brief names this path): pushes the branch as a backup, stops the session, closes its status file, writes the continuation, launches the next session in the same worktree. Resumable |
 | `check-goldens <name> [--allowed FILE]` | The branch's golden moves since `merge-base(main, HEAD)`, judged against `<control>/allowed/<branch>.toml`. Globs are fnmatch (`*` spans folders); `**/`, and `*/` as a whole folder, also match no folder (`*/sidecar` takes a top-level `sidecar`). Exit 1 on a move not allowed, 2 on a bad allowed file. A repo with `goldens = []` needs no allowed file: it passes with "no goldens declared for <repo>" |
-| `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
+| `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log, and an entry that names the landing, which `--override` does not cover); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, the PR's number put in the entries, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
 | `record [--plan P] ["<text>"] [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing |
 | `report <name>` | The session's last `Control session:` text, with its transcript and time (land and relaunch read the latest that gives their verdict) |
 | `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or the commands to start one), inbox and open asks, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
@@ -196,6 +203,44 @@ check (a job whose `if:` left it out, such as an empty Datasets matrix) did not 
 The starter's own land gate is the kit suite, run through the gate with a series name so the timing log records it
 at the commit: `cd tools && GATE_SERIES="factory kit" <gate> python3 -m unittest discover -s factory/tests -t .`
 (about a minute, one slot).
+
+## Entries and the owner's brief
+
+Design, fields and decisions: `docs/sprints/center/k3-entries.md`. A brief written from raw records means digging, and
+context not written down at the time is lost. So control writes an **entry straight after reading a report**, when it
+knows the most: what is now true, what went wrong (when it breaks), what was promised and later whether it held. A
+question for the owner is not an entry; it is an ask.
+
+| Command | Use |
+|---|---|
+| `entry add [FILE] [--plan P]` | Checks and stores one entry (JSON; stdin by default). Everything wrong is named at once, and nothing is stored |
+| `entry set ID [FILE] [--state S] [--source X]...` | Changes a problem or promise, or corrects an entry: a field in FILE replaces the old one (`null` removes it), `--source` adds. What was replaced is kept in `changes` |
+| `entry withdraw ID REASON` | Takes back an entry that should not be there; its file stays |
+| `entry list [--since T] [--open] [--kind K] [--plan P]` | What became true or changed from T on, and with `--open` also what is still open, whatever its age. Entries whose landing has not happened are listed apart |
+| `brief check FILE` | Every fault of a brief: plain words, complete decisions, no invented "after", every landing of its period told |
+| `brief add FILE` | Checks it, then stores it by the time it was written. A stored brief is not edited |
+| `brief list`, `brief show [NAME\|FILE]` | The stored briefs, newest first; one as text (default: the newest) |
+
+`--json` on each gives JSON on stdout, refusals too (`{"ok": false, "problems": [...]}`, exit 1): the owner's page calls
+these commands and never reads the files.
+
+```bash
+factory entry add - <<'END'
+{"kind": "done", "title": "Prices fit their products", "detail": "In both shops.", "sources": ["landing:prices-b"]}
+END
+factory entry add - <<'END'
+{"kind": "problem", "what": "The till is slow on Saturdays.", "cost": "A queue.", "again": "Yes, until it is fixed.",
+ "state": "not_started", "sources": ["report:till-c"]}
+END
+factory entry set 20300102-the-till-is-slow --state handled --source landing:till-d
+```
+
+**A landing needs an entry.** Its pull request has no number yet when control accepts, so the entry's source is
+`landing:<session>`, the name `land` takes. `land` refuses until an entry names it, and after the merge puts
+`pr:<repo>#<n>` in its place and dates the entry by the merge. A change that names a landing (`entry set ... --source
+landing:<session>`) waits for the merge too: until then the problem is still open. A resumed landing does not ask again.
+Nothing refuses a pull request merged by hand; its entry is written after the merge with `pr:<repo>#<n>`, and the
+brief's check finds one that was forgotten.
 
 ## The status page
 

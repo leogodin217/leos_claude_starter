@@ -1,0 +1,328 @@
+"""Entries: one short plain-word note when something lands, breaks or is promised, written by control straight after
+reading the report; a brief is written from them later (docs/sprints/center/k3-entries.md).
+
+`<state_dir>/entries/<id>.json`, one file each. An entry whose source is `landing:<session>` waits for that landing:
+`land` refuses without one, and after the merge puts the pull request's number in its place (`settle`).
+"""
+
+from __future__ import annotations
+
+import fcntl
+import re
+import time
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+
+from . import briefs, plans, records, state
+from .config import Config
+
+SCHEMA = "entry/1"
+FIELDS = {
+    "done": ("title", "detail"),
+    "problem": ("what", "cost", "again", "state", "ask"),
+    "promise": ("said", "rows", "state", "proof", "note", "beyond", "nothing_else", "asked", "weight", "ask"),
+}
+"""What the writer of each kind may give, beside COMMON; the first field is the one the id is made from."""
+COMMON = ("kind", "plan", "sources")
+FAULTS = {"done": briefs.done_faults, "problem": briefs.problem_faults, "promise": briefs.promise_faults}
+LANDING = "landing:"
+SOURCES = {
+    "pr": re.compile(r"pr:[\w-]+#\d+"), "landing": re.compile(r"landing:\S+"),
+    "ruling": re.compile(r"ruling:\d{4}-\d\d-\d\d \d\d:\d\d"), "finding": re.compile(r"finding:\S+"),
+    "report": re.compile(r"report:\S+"), "file": re.compile(r"file:\S.*"),
+}
+SOURCE_FORMS = ("pr:<repo>#<n>, landing:<session>, ruling:<YYYY-MM-DD HH:MM>, finding:<slug>, report:<session> or "
+                "file:<path>")
+CLOCK = re.compile(r"\b(?:this (?:morning|afternoon|evening)|last night|tonight|yesterday|tomorrow)\b", re.I)
+
+
+class EntryError(Exception):
+    """A refusal; `problems` names each thing that is wrong."""
+
+    def __init__(self, *problems: str):
+        super().__init__("; ".join(problems))
+        self.problems = list(problems)
+
+
+def _iso(ts: float | None = None) -> str:
+    return datetime.fromtimestamp(time.time() if ts is None else ts).astimezone().isoformat(timespec="seconds")
+
+
+def _landings(sources) -> list[str]:
+    return [s for s in sources or [] if isinstance(s, str) and s.startswith(LANDING)]
+
+
+# ---------------------------------------------------------------- the store
+
+
+@contextmanager
+def _lock(cfg: Config):
+    """One writer at a time: a landing in the background changes entries while control writes others."""
+    cfg.entries_dir.mkdir(parents=True, exist_ok=True)
+    with open(cfg.entries_dir / ".lock", "w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        yield
+
+
+def load_all(cfg: Config) -> list[dict]:
+    """Every entry that was not withdrawn. A file that cannot be read is an error, never an entry left out."""
+    out = []
+    for p in sorted(cfg.entries_dir.glob("*.json")):
+        e = state.read_json(p)
+        if not isinstance(e, dict) or e.get("schema") != SCHEMA:
+            raise EntryError(f"{p} is not an entry ({SCHEMA})")
+        if not e.get("withdrawn"):
+            out.append(e)
+    return out
+
+
+def _save(cfg: Config, e: dict) -> None:
+    state.write_json(_path(cfg, e["id"]), e)
+
+
+def _path(cfg: Config, ident: str) -> Path:
+    return cfg.entries_dir / f"{ident}.json"
+
+
+def _find(cfg: Config, ident: str) -> dict:
+    found = load_all(cfg)
+    match = [e for e in found if e["id"] == ident] or [e for e in found if e["id"].startswith(ident)]
+    if len(match) != 1:
+        raise EntryError(f"no single entry matches {ident!r}" + (f" ({len(match)} do)" if match else ""))
+    return match[0]
+
+
+# ---------------------------------------------------------------- the check
+
+
+def _given(e: dict) -> dict:
+    """What its writer gave, without what the kit keeps."""
+    return {k: v for k, v in e.items() if k in COMMON or k in FIELDS[e["kind"]]}
+
+
+def _source_faults(cfg: Config, sources) -> list[str]:
+    if not isinstance(sources, list) or not sources:
+        return [f"no sources: a list of {SOURCE_FORMS}"]
+    known, bad = [r.name for r in cfg.told_repos()], []
+    for s in sources:
+        form = SOURCES.get(s.split(":")[0]) if isinstance(s, str) else None
+        if form is None or not form.fullmatch(s):
+            bad.append(f"source {s!r} is not {SOURCE_FORMS}")
+        elif s.startswith("pr:") and s[3:].split("#")[0] not in known:
+            bad.append(f"source {s}: no repo of that name in the configuration (known: {', '.join(known) or 'none'})")
+    return bad
+
+
+def _landing_plan(cfg: Config, source: str) -> tuple[str | None, str | None]:
+    """The plan of the session a `landing:` source names, and what is wrong with it."""
+    name = source[len(LANDING):]
+    try:
+        res = records.resolve(cfg, name)
+    except records.SessionError as exc:
+        return None, f"source {source}: {exc}"
+    journal = state.read_json(cfg.state_dir / "landings" / f"{name}.json") or {}
+    if "entries" in journal.get("steps", {}) or not res.worktree.exists():
+        return None, f"source {source}: its work has landed, or its worktree is gone: name the pull request (pr:<repo>#<n>)"
+    return res.plan.short_name, None
+
+
+def _checked(cfg: Config, e: dict, plan_name: str | None = None, had: str | None = None) -> dict:
+    """The entry with its plan's short name, or EntryError with everything that is wrong. `had`: the plan a stored
+    entry has already, which may be closed since."""
+    kind = e.get("kind")
+    if kind not in FIELDS:
+        raise EntryError(f"kind {kind!r} is not one of {', '.join(FIELDS)} (a question is an ask: factory ask)")
+    bad = [f"{kind} has no field {k!r}: it has {', '.join(FIELDS[kind])}, sources and plan" for k in e
+           if k not in COMMON and k not in FIELDS[kind]]
+    bad += FAULTS[kind](e)
+    texts = {k: v for k, v in e.items() if k in FIELDS[kind]}
+    bad += briefs.word_faults(cfg, texts)
+    bad += [f"{label} says {m.group()!r}: name the day, it is read on another one"
+            for label, text in briefs.shown(texts) if (m := CLOCK.search(text))]
+    if "ask" in e:
+        bad += briefs.text_faults(e, "ask")
+    elif e.get("state") == "needs_you":
+        bad.append("needs you, but names no question: ask it first (factory ask), then give its id as ask")
+    bad += _source_faults(cfg, e.get("sources"))
+    landing = [_landing_plan(cfg, s) for s in _landings(e.get("sources"))]
+    bad += [fault for _, fault in landing if fault]
+    of_landing = next((p for p, _ in landing if p), None)
+    plan = had if had and e.get("plan") == had else None
+    try:
+        plan = plan or plans.resolve(cfg.plans_dir, cfg.plan_statuses, e.get("plan") or plan_name or of_landing).short_name
+    except plans.PlanError as exc:
+        bad.append(f"plan: {exc}")
+    if plan and of_landing and plan != of_landing:
+        bad.append(f"plan {plan}, but the session it names is of plan {of_landing}")
+    if bad:
+        raise EntryError(*bad)
+    return {**e, "plan": plan}
+
+
+# ---------------------------------------------------------------- writing
+
+
+def add(cfg: Config, given: dict, plan_name: str | None = None) -> dict:
+    """Check and store a new entry. The same entry again on the same day is the one that is there."""
+    if not isinstance(given, dict):
+        raise EntryError("an entry is a JSON object")
+    e = _checked(cfg, given, plan_name)
+    now = _iso()
+    first = e[FIELDS[e["kind"]][0]]
+    base = "-".join([now[:10].replace("-", ""), *re.findall(r"[a-z0-9]+", first.lower())[:6]])
+    with _lock(cfg):
+        for old in load_all(cfg):
+            if re.fullmatch(rf"{re.escape(base)}(-\d+)?", old["id"]) and _given(old) == e:
+                return old
+        ident, n = base, 1
+        while _path(cfg, ident).exists():
+            n += 1
+            ident = f"{base}-{n}"
+        e = {"schema": SCHEMA, "id": ident, **e, "written": now, "at": now, "changes": []}
+        _save(cfg, e)
+    return e
+
+
+def _apply(e: dict, patch: dict, at: str) -> None:
+    """Put a change into the entry, keeping what it replaces."""
+    was = {k: e.get(k) for k in patch if e.get(k) != patch[k]}
+    for k, v in patch.items():
+        e.pop(k, None) if v is None else e.__setitem__(k, v)
+    e["changes"].append({"at": at, "was": was})
+    e["at"] = at
+
+
+def change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> dict:
+    """Change an entry: the fields of `patch` replace its own (None removes), `sources` are added, and the whole is
+    checked. A change that names a landing waits for it in `on_landing`, unless the entry itself still waits."""
+    if not isinstance(patch, dict):
+        raise EntryError("a change is a JSON object of fields")
+    if "kind" in patch:
+        raise EntryError("an entry's kind does not change: withdraw it and add another")
+    with _lock(cfg):
+        e = _find(cfg, ident)
+        cancel = "on_landing" in patch and patch["on_landing"] is None
+        patch = {k: v for k, v in patch.items() if not (cancel and k == "on_landing")}
+        given, waits = _given(e), {} if cancel else e.get("on_landing", {})
+        whole = {**given, **patch}
+        if waits and any(s.startswith(LANDING) for s in [*sources, *_landings(patch.get("sources"))]):
+            whole = {**given, **waits, "sources": given["sources"], **patch}  # more to the change that waits
+        if sources:
+            old = whole.get("sources") or []
+            whole["sources"] = old + [s for s in sources if s not in old]
+        whole = _checked(cfg, {k: v for k, v in whole.items() if v is not None}, had=e["plan"])
+        diff = {k: whole.get(k) for k in {**given, **whole} if whole.get(k) != given.get(k)}
+        if not diff and not cancel:
+            return e
+        if cancel:
+            e.pop("on_landing", None)
+        if _landings(whole["sources"]) and not _landings(given["sources"]):
+            e["on_landing"] = diff
+        elif diff:
+            _apply(e, diff, _iso())
+        _save(cfg, e)
+    return e
+
+
+def withdraw(cfg: Config, ident: str, reason: str) -> dict:
+    if not reason.strip():
+        raise EntryError("say why it is withdrawn")
+    with _lock(cfg):
+        e = _find(cfg, ident)
+        e["withdrawn"] = {"at": _iso(), "reason": reason.strip()}
+        _save(cfg, e)
+    return e
+
+
+# ---------------------------------------------------------------- landings
+
+
+def naming(cfg: Config, landing: records.Record) -> list[dict]:
+    """The entries that name this landing, themselves or in a change that waits."""
+    return [e for e in load_all(cfg)
+            if any(_is(cfg, s, landing) for s in e["sources"] + e.get("on_landing", {}).get("sources", []))]
+
+
+def _is(cfg: Config, source: str, landing: records.Record) -> bool:
+    """`source` names the landing of this session, or of one before it on the same branch (a relaunch gives the
+    work a new session; the entry stays true)."""
+    if not source.startswith(LANDING):
+        return False
+    name = source[len(LANDING):]
+    rec = landing if name == landing.name else records.load(cfg, name)
+    return rec is not None and (rec.repo, rec.branch) == (landing.repo, landing.branch)
+
+
+def settle(cfg: Config, landing: records.Record, pr: str, merged_at: float) -> list[str]:
+    """The landing happened: `pr` takes the place of `landing:<session>`, waiting changes are applied, and what no
+    longer waits is true as of the merge. The ids of the entries that named it."""
+    at = _iso(merged_at)
+
+    def swap(sources: list[str]) -> list[str]:
+        return list(dict.fromkeys(pr if _is(cfg, s, landing) else s for s in sources))
+
+    with _lock(cfg):
+        named = naming(cfg, landing)
+        for e in named:
+            waiting = e.get("on_landing")
+            if waiting:
+                waiting["sources"] = swap(waiting["sources"])
+                if not _landings(waiting["sources"]):
+                    del e["on_landing"]
+                    both = dict.fromkeys(e["sources"] + waiting["sources"])  # a source added while it waited stays
+                    _apply(e, {**waiting, "sources": list(both)}, at)
+            if _landings(e["sources"]):
+                e["sources"] = swap(e["sources"])
+                if not _landings(e["sources"]):
+                    e["at"] = at
+            _save(cfg, e)
+    return [e["id"] for e in named]
+
+
+def how_to_write(session: str) -> str:
+    """What `land` prints when no entry names the landing."""
+    return (f"write what is now true, in the owner's words, then land again:\n"
+            f"         factory entry add - <<'END'\n"
+            f'         {{"kind": "done", "title": "...", "detail": "...", "sources": ["{LANDING}{session}"]}}\n'
+            f"         END\n"
+            f"       or, when it settles a problem or a promise that has an entry (factory entry list --open):\n"
+            f"         factory entry set <id> --state <state> --source {LANDING}{session}")
+
+
+# ---------------------------------------------------------------- reading
+
+
+def is_open(e: dict) -> bool:
+    """Told again in every brief until it is settled (rule 8)."""
+    if e["kind"] == "problem":
+        return e["state"] != "handled"
+    if e["kind"] == "promise":
+        beyond = e.get("beyond")
+        return e["state"] in briefs.UNDONE or bool(beyond and not beyond.get("word") and not beyond.get("because"))
+    return False
+
+
+def select(cfg: Config, since: datetime | None = None, open_too: bool = False, kind: str | None = None,
+           plan: str | None = None) -> dict[str, list[dict]]:
+    """`entries`, newest first, and apart from them `waiting`: those whose landing has not happened. `since` keeps what
+    became true or changed from then on; `open_too` keeps, or adds to that, what is open whatever its age."""
+    found = [{**e, "open": is_open(e)} for e in load_all(cfg)
+             if (kind is None or e["kind"] == kind) and (plan is None or e["plan"] == plan)]
+    found.sort(key=lambda e: (briefs.when(e["at"]), e["id"]), reverse=True)
+    keep = lambda e: (since is None and not open_too) or (since is not None and briefs.when(e["at"]) >= since) \
+        or (open_too and e["open"])
+    return {"entries": [e for e in found if not _landings(e["sources"]) and keep(e)],
+            "waiting": [e for e in found if _landings(e["sources"])]}
+
+
+def as_text(e: dict) -> str:
+    first = e[FIELDS[e["kind"]][0]]
+    rest = {"done": e.get("detail"), "problem": f"Cost: {e.get('cost')} Again? {e.get('again')}",
+            "promise": e.get("note")}[e["kind"]]
+    head = f"{e['at'][:16].replace('T', ' ')}  {e['kind']}" + (f", {e['state'].replace('_', ' ')}" if "state" in e else "")
+    waits = e.get("on_landing")
+    return "\n".join([f"{head}  [{e['plan']}]  {e['id']}", f"    {first}" + (f"  {rest}" if rest else ""),
+                      f"    {', '.join(e['sources'])}"]
+                     + ([f"    waits for {', '.join(_landings(waits['sources']))}: then {', '.join(sorted(waits))} change"]
+                        if waits else []))

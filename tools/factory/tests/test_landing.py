@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from factory import landing, records
+from factory import briefs, landing, records
 from factory.tests._kit import Kit
 from factory.tests.test_goldens import golden
 
@@ -48,6 +48,7 @@ class Landing(Kit):
                             "Visible to authors and consumers: none")
         self.write_report(self.wt, self.report_text)
         self.use_gh_origin(repo)
+        self.told = self.done_entry(f"landing:{name}")["id"]
         return self.sha
 
     def gate_run(self, series: str = "make test", **kw) -> None:
@@ -313,6 +314,121 @@ class LocalGatesTests(Landing):
         self.assertIn("already done: PR #7 (open) for sprint1", out)
         self.assertFalse([c for c in self.calls("gh") if c[2] == "create"])
         self.assertIn("COMPOSITE PR #7 (sprint1, session tst-a)", self.decisions()[-1])
+
+
+class EntryTests(Landing):
+    """A landing needs an entry (docs/sprints/center/k3-entries.md), and its number reaches the entry's sources."""
+
+    def setUp(self):
+        super().setUp()
+        self.prepare("composite", "sprint1", "tst-a", {"src.py": "x\n"}, 'repo = "composite"\n')
+        self.gate_run()
+
+    def listed(self, *argv: str) -> dict:
+        code, out = self.entry("list", *argv)
+        self.assertEqual(code, 0, out)
+        return out
+
+    def merged_at(self) -> float:
+        return float(self.git(self.repos["composite"], "show", "-s", "--format=%ct", "origin/main"))
+
+    def test_a_landing_without_an_entry_refuses_and_the_command_it_prints_works(self):
+        self.entry("withdraw", self.told, "written by mistake")
+        before = self.snapshot_files()
+        code, out = self.land("--override", "no time")
+        self.assertEqual(code, 1, out)
+        self.assertIn("check  FAIL  no entry names this landing (landing:tst-a)", out)
+        self.assertIn("factory entry set <id> --state <state> --source landing:tst-a", out)
+        self.assertEqual((self.snapshot_files(), self.changing_calls()), (before, []))
+        printed = json.loads(next(l for l in out.splitlines() if '"kind"' in l))
+        code, out = self.entry("add", given={**printed, "title": "Queues empty in order", "detail": "First come."})
+        self.assertEqual(code, 0, out)
+        self.assert_landed(*self.land())
+
+    def test_the_number_takes_the_landings_place_and_the_entry_counts_from_the_merge(self):
+        self.assertEqual([e["id"] for e in self.listed()["waiting"]], [self.told])
+        self.assertEqual(self.listed()["entries"], [])
+        code, out = self.land()
+        self.assert_landed(code, out)
+        self.assertIn(f"check  ok    entry {self.told} names this landing", out)
+        self.assertIn(f"{self.told}: pr:composite#1", out)
+        found = self.listed()
+        self.assertEqual(found["waiting"], [])
+        self.assertEqual(found["entries"][0]["sources"], ["pr:composite#1"])
+        self.assertEqual(briefs.when(found["entries"][0]["at"]).timestamp(), self.merged_at())
+
+    def test_a_problem_it_settles_stays_open_until_the_merge(self):
+        self.entry("withdraw", self.told, "the problem's entry tells it")
+        _, out = self.entry("add", given={"kind": "problem", "what": "A queue served people twice.", "cost": "A day.",
+                                          "again": "Yes, until it is fixed.", "state": "in_progress",
+                                          "sources": ["ruling:2026-12-23 07:12"]})
+        ident, at = out["entry"]["id"], out["entry"]["at"]
+        code, out = self.entry("set", ident, "-", "--state", "handled", "--source", "landing:tst-a",
+                               given={"again": "No."})
+        self.assertEqual(code, 0, out)
+        p = self.listed("--open")["entries"][0]
+        self.assertEqual((p["state"], p["again"], p["at"], p["open"]),
+                         ("in_progress", "Yes, until it is fixed.", at, True))
+        self.entry("set", ident, "-", given={"cost": "Two days."})  # a correction while it waits is not lost
+        self.assert_landed(*self.land())
+        self.assertEqual(self.listed("--open")["entries"], [])
+        p = self.listed()["entries"][0]
+        self.assertEqual((p["state"], p["again"], p["cost"], p["sources"]),
+                         ("handled", "No.", "Two days.", ["ruling:2026-12-23 07:12", "pr:composite#1"]))
+        self.assertEqual(p["changes"][-1]["was"]["state"], "in_progress")
+        self.assertNotIn("on_landing", p)
+
+    def test_a_change_that_waits_can_be_called_off(self):
+        _, out = self.entry("add", given={"kind": "problem", "what": "It is slow.", "cost": "Time.", "again": "Yes.",
+                                          "state": "not_started", "sources": ["report:tst-a"]})
+        ident = out["entry"]["id"]
+        self.entry("set", ident, "--state", "handled", "--source", "landing:tst-a")
+        code, out = self.entry("set", ident, "-", given={"on_landing": None})
+        self.assertEqual((code, "on_landing" in out["entry"]), (0, False))
+        self.assert_landed(*self.land())
+        self.assertEqual([e["id"] for e in self.listed("--open")["entries"]], [ident])
+
+    def test_more_can_be_said_while_a_change_waits(self):
+        _, out = self.entry("add", given={"kind": "problem", "what": "It is slow.", "cost": "Time.", "again": "Yes.",
+                                          "state": "in_progress", "sources": ["report:tst-a"]})
+        ident = out["entry"]["id"]
+        self.entry("set", ident, "--state", "handled", "--source", "landing:tst-a")
+        self.entry("set", ident, "-", "--source", "landing:tst-a", given={"again": "No."})
+        self.assert_landed(*self.land())
+        p = next(e for e in self.listed()["entries"] if e["id"] == ident)
+        self.assertEqual((p["state"], p["again"], p["sources"]), ("handled", "No.", ["report:tst-a", "pr:composite#1"]))
+
+    def test_an_entry_holds_when_the_work_goes_on_in_a_new_session(self):
+        rec = records.resolve(self.cfg, "tst-a").record
+        rec.ended = time.time()
+        records.save(self.cfg, rec)
+        tmux = {"claude-tst-b": self.tmux_state()["claude-tst-a"]}  # what relaunch leaves
+        (self.root / "tmux.json").write_text(json.dumps({"sessions": tmux}))
+        self.name, self.status = "tst-b", self.control / "status" / "tst-b.md"
+        self.status.write_text("session: tst-b\nphase: 9\n")
+        self.assertEqual(self.entry("set", self.told, "-", given={"detail": "Always."})[0], 0)
+        code, out = self.land()
+        self.assert_landed(code, out)
+        self.assertIn(f"entry {self.told} names this landing", out)
+        self.assertEqual(self.listed()["entries"][0]["sources"], ["pr:composite#1"])
+
+    def test_a_resumed_landing_does_not_ask_again(self):
+        self.set_gh(fail="pr merge")
+        self.assertEqual(self.land()[0], 1)
+        self.entry("withdraw", self.told, "to see whether it asks")
+        self.set_gh(fail=None)
+        code, out = self.land()
+        self.assertIn("resuming", out)
+        self.assertIn("no entry names this landing (it began before entries were asked for): add one with source "
+                      "pr:composite#1", out)
+        self.assert_landed(code, out)
+
+    def test_after_the_landing_its_session_can_be_named_no_more(self):
+        self.assert_landed(*self.land())
+        code, out = self.entry("add", given={"kind": "done", "title": "More", "detail": "Of it.",
+                                             "sources": ["landing:tst-a"]})
+        self.assertEqual(code, 1)
+        self.assertIn("landing:tst-a: its work has landed, or its worktree is gone: name the pull request", out["problems"][0])
 
 
 class SprintNamedApartTests(Landing):

@@ -139,6 +139,15 @@ class Repo:
 
 
 @dataclass
+class ToldRepo:
+    """A repo whose landings a brief must tell: every [[repos]] entry, and [[brief.repos]] for one `land` does not
+    land in."""
+    name: str
+    path: Path   # the main checkout
+    main: str    # its main branch
+
+
+@dataclass
 class Launch:
     command: list[str]    # the claude command line, before --system-prompt-file and the prompt
 
@@ -163,12 +172,18 @@ class Config:
     nightly: Nightly | None = None
     launch: Launch | None = None
     repos: list[Repo] = field(default_factory=list)
+    brief_words: list[str] = field(default_factory=list)       # [brief] words: record words a brief may not use
+    brief_repos: list[ToldRepo] = field(default_factory=list)  # [[brief.repos]]: told beside `repos`
     vault: str | None = None       # [plans] vault: its name, and its folder from the note registry
     vault_path: Path | None = None
     _controlled: list | None = field(default=None, init=False, repr=False, compare=False)
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)
+
+    def told_repos(self) -> list[ToldRepo]:
+        """Every repo whose landings a brief must tell (docs/sprints/center/k3-entries.md, decision 5)."""
+        return [ToldRepo(r.name, r.path, r.main) for r in self.repos] + self.brief_repos
 
     def controlled_plans(self) -> list:
         """The controlled plans (plans.controlled), read at first use and kept for the process. Not at load:
@@ -216,6 +231,15 @@ class Config:
     @property
     def asks_dir(self) -> Path:
         return self.state_dir / "asks"
+
+    @property
+    def entries_dir(self) -> Path:
+        return self.state_dir / "entries"
+
+    @property
+    def briefs_dir(self) -> Path:
+        """The owner's briefs, `<when written>.json`; not a plan's `briefs/`, which holds its sessions' briefs."""
+        return self.state_dir / "briefs"
 
     @property
     def watchers_dir(self) -> Path:
@@ -314,9 +338,13 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
         for r in raw.get("guard", {}).get("rules", [])
     ]
 
+    repos = _repos(raw.get("repos", []), base, path)
+    brief_words, brief_repos = _brief(raw.get("brief", {}), {r.name for r in repos}, base, path)
     return Config(
         launch=_launch(raw.get("launch"), path),
-        repos=_repos(raw.get("repos", []), base, path),
+        repos=repos,
+        brief_words=brief_words,
+        brief_repos=brief_repos,
         timing_log=_path(raw.get("timing", {}).get("log"), base) or state_dir / "timing.jsonl",
         nightly=_nightly(raw.get("nightly"), base, path, raw.get("launch")),
         name=name,
@@ -394,6 +422,25 @@ def _repos(raw: list, base: Path, path: Path) -> list[Repo]:
     if len(set(names)) != len(names):
         raise ConfigError(f"{path}: two [[repos]] entries share a name")
     return repos
+
+
+def _brief(raw: dict, landing: set[str], base: Path, path: Path) -> tuple[list[str], list[ToldRepo]]:
+    """[brief]: the project's record words, and the repos to tell that are not in [[repos]] (`landing`)."""
+    where = f"{path}: brief"
+    unknown = set(raw) - {"words", "repos"}
+    if unknown:
+        raise ConfigError(f"{where}: unknown keys {', '.join(sorted(unknown))}")
+    words = raw.get("words", [])
+    if not isinstance(words, list) or not all(isinstance(w, str) and w for w in words):
+        raise ConfigError(f"{where}.words must be a list of words")
+    repos = []
+    for r in raw.get("repos", []):
+        if set(r) != {"name", "path", "main"} or not all(isinstance(v, str) and v for v in r.values()):
+            raise ConfigError(f"{where}.repos: each entry is exactly a name, a path and a main")
+        if r["name"] in landing | {x.name for x in repos}:
+            raise ConfigError(f"{where}.repos: {r['name']} is there already (every [[repos]] entry is told)")
+        repos.append(ToldRepo(r["name"], _path(r["path"], base), r["main"]))
+    return list(words), repos
 
 
 def _hhmm(value: str, what: str, path: Path) -> str:

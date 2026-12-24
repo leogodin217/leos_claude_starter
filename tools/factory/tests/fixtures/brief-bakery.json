@@ -1,0 +1,190 @@
+{
+ "schema": "brief/1",
+ "written_at": "2030-01-03T07:30",
+ "written_by": "invented for the kit's tests",
+ "covers": {
+  "from": "2030-01-02T07:00",
+  "to": "2030-01-03T07:00"
+ },
+ "headline": "The bakery's data is ready. One decision needs you.",
+ "decisions": [
+  {
+   "id": "rye",
+   "weight": "large",
+   "ask": "3f2a9c1b7d04",
+   "short": "Rye",
+   "letter": "Rye is out of stock. {drop|Leave it out}, or {wait|wait for it}.",
+   "question": "Should rye bread stay on the list?",
+   "why_now": "The mill has none until March.",
+   "options": [
+    {
+     "id": "drop",
+     "label": "Leave it out",
+     "result": "The list is right today."
+    },
+    {
+     "id": "wait",
+     "label": "Wait",
+     "result": "The list promises bread nobody can buy."
+    }
+   ],
+   "recommended": "drop",
+   "because": "A list should not promise what is not there.",
+   "recommended_by": "control-bakery",
+   "evidence": [
+    "Nobody bought rye in December."
+   ],
+   "waiting_costs": "Customers ask for it.",
+   "discuss": "control-bakery",
+   "sources": [
+    "ruling:2030-01-02 09:00"
+   ]
+  },
+  {
+   "id": "names",
+   "weight": "small",
+   "question": "Two loaves share a name.",
+   "recommended": "yes",
+   "say": "Call one the small loaf.",
+   "because": "It is smaller.",
+   "sources": [
+    "finding:two-loaves-share-a-name"
+   ]
+  }
+ ],
+ "problems": [
+  {
+   "id": "rye-gone",
+   "state": "needs_you",
+   "decision": "rye",
+   "what": "Rye is out of stock.",
+   "cost": "Four orders.",
+   "again": "Yes, until March.",
+   "sources": [
+    "ruling:2030-01-02 09:00"
+   ]
+  },
+  {
+   "id": "slow",
+   "state": "not_started",
+   "what": "The till is slow on Saturdays.",
+   "cost": "A queue.",
+   "again": "Yes. Nobody is working on it.",
+   "sources": [
+    "finding:slow-till"
+   ]
+  },
+  {
+   "id": "oven",
+   "state": "in_progress",
+   "what": "One oven runs cold.",
+   "cost": "Pale rolls.",
+   "again": "Until the part arrives.",
+   "sources": [
+    "file:~/oven.md"
+   ]
+  },
+  {
+   "id": "dup",
+   "state": "handled",
+   "what": "An order was counted twice.",
+   "cost": "None.",
+   "again": "No.",
+   "sources": [
+    "pr:composite#4"
+   ]
+  }
+ ],
+ "done": [
+  {
+   "id": "till",
+   "title": "The till keeps its own clock",
+   "detail": "Receipts show the right hour.",
+   "sources": [
+    "pr:forge#7"
+   ]
+  }
+ ],
+ "also_landed": [
+  {
+   "what": "The price list is sorted",
+   "sources": [
+    "pr:eco#2"
+   ]
+  }
+ ],
+ "promises": [
+  {
+   "id": "weights",
+   "state": "kept",
+   "nothing_else": true,
+   "said": "A loaf weighs what its label says.",
+   "rows": [
+    {
+     "what": "The large loaf",
+     "before": "640 g",
+     "now": "800 g"
+    }
+   ],
+   "note": "Every loaf was weighed.",
+   "proof": "compared",
+   "sources": [
+    "pr:composite#4"
+   ]
+  },
+  {
+   "id": "hours",
+   "state": "more_moved",
+   "said": "Shops open at eight.",
+   "rows": [
+    {
+     "what": "Opening",
+     "before": "9:00",
+     "now": "8:00"
+    }
+   ],
+   "beyond": {
+    "what": "They also close later",
+    "detail": "At seven, not six.",
+    "word": null
+   },
+   "proof": "reported",
+   "sources": [
+    "pr:forge#7"
+   ]
+  },
+  {
+   "id": "rye-list",
+   "state": "not_decided",
+   "said": "The list shows only what can be bought.",
+   "rows": [
+    {
+     "what": "Rye on the list",
+     "now": "yes"
+    }
+   ],
+   "proof": "fingerprint",
+   "sources": [
+    "ruling:2030-01-02 09:00"
+   ]
+  }
+ ],
+ "road": [
+  {
+   "id": "part",
+   "what": "The oven's part arrives",
+   "state": "now"
+  },
+  {
+   "id": "open",
+   "what": "The new shop opens",
+   "state": "yours"
+  }
+ ],
+ "working_now": [
+  {
+   "session": "oven-b",
+   "what": "The cold oven"
+  }
+ ]
+}

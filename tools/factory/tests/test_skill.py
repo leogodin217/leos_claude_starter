@@ -9,7 +9,7 @@ import subprocess
 import unittest
 from pathlib import Path
 
-from factory import cli
+from factory import briefs, cli, entries
 from factory.tests._support import Project
 
 REPO = Path(__file__).resolve().parents[3]
@@ -26,6 +26,15 @@ def subcommands() -> dict:
     return sub.choices
 
 
+def flags_of(parser) -> set[str]:
+    """The flags of a command, those of its actions (`entry add`, `entry set`) among them."""
+    out = {o for a in parser._actions for o in a.option_strings}
+    for a in parser._actions:
+        if isinstance(a.choices, dict):
+            out |= {f for p in a.choices.values() for f in flags_of(p)}
+    return out
+
+
 class SkillTests(unittest.TestCase):
     def test_every_command_and_flag_it_names_is_real(self):
         cmds = subcommands()
@@ -35,12 +44,12 @@ class SkillTests(unittest.TestCase):
         for cmd, rest in uses:
             with self.subTest(cmd=cmd, rest=rest):
                 self.assertIn(cmd, cmds)
-                flags = {o for a in cmds[cmd]._actions for o in a.option_strings}
+                flags = flags_of(cmds[cmd])
                 for flag in re.findall(r"(?<![\w-])--[a-z][\w-]*", rest):
                     self.assertIn(flag, flags)
                 named.add(cmd)
         self.assertTrue({"orient", "watch", "status", "report", "launch", "relaunch", "check-goldens", "land",
-                         "record", "answer", "quiet"} <= named)
+                         "record", "answer", "quiet", "entry"} <= named)
         for flag in ("--mark-seen", "--dry-run"):  # named in prose, outside a command line
             self.assertTrue(any(flag in {o for a in c._actions for o in a.option_strings} for c in cmds.values()))
 
@@ -61,6 +70,17 @@ class SkillTests(unittest.TestCase):
             self.assertIn(rule, flat)
         self.assertIn("quotes the line it rests on", flat)
         self.assertIn("Not for standard-tier plans or handoffs", flat)
+
+    def test_when_control_writes_an_entry_is_stated(self):
+        flat = " ".join(TEXT.split())
+        wake = flat.split("## On every wake")[1].split("## Standing rules")[0]
+        self.assertIn("2. Write the entries each report calls for, straight after reading it", wake)
+        self.assertIn("Straight after reading a report, and before you act on it, write what it makes true", flat)
+        for kind, fields in entries.FIELDS.items():
+            example = re.search(rf'\{{"kind": "{kind}"[^}}]*\}}', flat).group()
+            self.assertLessEqual(set(re.findall(r'"(\w+)"', example)) - {"kind", kind, "sources"}, set(fields))
+        for state in briefs.PROBLEM_STATES:
+            self.assertIn(f"`{state}`", flat)
 
     def test_it_holds_no_fleet_names(self):
         for name in FLEET:

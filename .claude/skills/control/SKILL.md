@@ -17,10 +17,10 @@ Below, `P` is the plan's short name. One control per plan: a newer control of P 
 it loads this skill (installed: `~/.claude/skills/control/factory`). Always pass `--plan P` to commands that take it.
 
 **Dry run.** When the arguments hold `--dry-run`, this is a trial: run only what reads (`orient` without `--mark-seen`,
-`status`, `report`, `finding`, `check-goldens`, `inbox` without `--mark-seen`, reading files) and the changing commands
-(`wake` among them) only with their own `--dry-run`. Do not start the watcher: print the exact command you would
-start. Send nothing to a session, answer nothing, record nothing, write no file, push, kill or launch nothing. End with
-what you would do next.
+`status`, `report`, `finding`, `check-goldens`, `inbox` without `--mark-seen`, `entry list`, `brief list` and `show`,
+reading files) and the changing commands (`wake` among them) only with their own `--dry-run`. Do not start the watcher:
+print the exact command you would start. Send nothing to a session, answer nothing, record nothing, write no file or
+entry, push, kill or launch nothing. End with what you would do next.
 
 ## Start-up
 
@@ -41,9 +41,10 @@ what you would do next.
    and its open asks), then each session whose liveness or report changed since the last wake, with its whole latest
    report and its status (phase, waiting on, ask), and ends with the command for the next watcher. Read each report
    it prints whole. Open a session's screen or transcript only when its status is stale, unclear or carries an ask.
-2. Act: answer the owner's answers and the sessions' asks, rule, accept.
-3. Record each ruling (`factory record`).
-4. Start the new watcher it names before the turn ends while any session of P runs.
+2. Write the entries each report calls for, straight after reading it (below, **Entries**).
+3. Act: answer the owner's answers and the sessions' asks, rule, accept.
+4. Record each ruling (`factory record`).
+5. Start the new watcher it names before the turn ends while any session of P runs.
 
 The Stop hook enforces this: it blocks, once, a turn that ends after the watcher woke with no `factory wake` since, or
 with no watcher while a session of P runs, and names the commands.
@@ -80,14 +81,32 @@ with no watcher while a session of P runs, and names the commands.
   a fresh read-only agent with the raw material (the plan file, or the finding and its evidence), not your
   conclusion, and ask for its own reading. Compare the two, and tell the owner where they differ. Not for
   standard-tier plans or handoffs.
+- **Entries: write it down when you know the most.** The owner's brief is written later, from your entries, by a
+  session that has read nothing else. Straight after reading a report, and before you act on it, write what it makes
+  true, in the owner's words (`factory entry add`, one JSON object on stdin):
+  - `{"kind": "done", "title", "detail", "sources"}`: what is now true that was not, and for whom.
+  - `{"kind": "problem", "what", "cost", "again", "state", "sources"}`: what went wrong, what it cost, whether it can
+    happen again. State: `needs_you` (with `"ask"`, the id of the question), `not_started` (nobody is working on it),
+    `in_progress`, `handled`. Write it when it breaks, not when it is fixed.
+  - `{"kind": "promise", "said", "rows", "state", "proof", "sources"}`: what a piece of work says it will do to what
+    people see, written when it is promised (`not_done`), changed when it is proven. `rows`: one or two a reader
+    recognises, `{"what", "before", "now"}`; `proof`: `compared` only when someone other than the session looked.
+  A landing needs one: `factory land` refuses without. Before the merge there is no number, so the source is
+  `landing:<session>`; the kit puts the number in. A repo you land in by hand has nothing to refuse you: write its
+  entry after the merge, with `pr:<repo>#<n>`. When a problem or promise moves, change its entry, do not add a second:
+  `factory entry set <id> --state handled --source landing:<session>` (the change waits for the merge), with the
+  other fields that are no longer true, such as `again`, as JSON. At start-up and before you accept, look at what is
+  open: `factory entry list --plan P --open`. No PR numbers, codes or "last night" in the text; a refusal names what
+  is wrong. A question for the owner is an ask, not an entry.
 - **Fresh sessions at stage boundaries.** A sprint, a findings batch, a fold, a review: each gets a new session from
   its brief. At `HANDOFF READY <sha>` the session's successor continues from the handoff (`factory relaunch`).
 - **Scripts for every deterministic step**, judgement for the rest:
   - start a session: `factory launch --plan P <name> <worktree> <brief>`;
   - at `HANDOFF READY <sha>`: `factory relaunch <name> <sha>`;
   - golden moves against the sprint's allowed file: `factory check-goldens <name>`;
-  - at `READY FOR ACCEPT <sha>`, once you accept: `factory land <name> <sha> --title "<plain words>"` (a background
-    task where CI is required; exit 3 means re-run it to resume). Push, PRs and merges go through it only;
+  - at `READY FOR ACCEPT <sha>`, once you accept and its entry is written:
+    `factory land <name> <sha> --title "<plain words>"` (a background task where CI is required; exit 3 means re-run
+    it to resume). Push, PRs and merges go through it only;
   - each ruling, once, when it is made: `factory record --plan P "<ruling>"`, and an item's state with
     `--item <id> --status todo|doing|done`.
   Run a changing command with `--dry-run` first when unsure. Yours to judge: reading reports, accepting, rulings, base

@@ -1,0 +1,291 @@
+"""The owner's brief: one JSON file, checked, stored and printed as text (docs/sprints/center/k3-entries.md; the format
+and its rules: vault note *daily brief: one file that the control center reads*).
+
+`done_faults`, `problem_faults`, `promise_faults` and `word_faults` judge one entry of a brief; entries.py asks the
+same functions, so an entry that was accepted fits a brief.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Iterator
+
+from . import records, state
+from .config import Config
+
+SCHEMA = "brief/1"
+PARTS = ("decisions", "problems", "done", "also_landed", "promises", "road", "working_now")
+SOURCED = PARTS[:5]
+PROBLEM_STATES = {"needs_you": "Needs you", "not_started": "Not started", "in_progress": "In progress",
+                  "handled": "Handled"}
+"""Each state and its heading, in the order the text tells them."""
+PROMISE_STATES = {"kept": "Kept", "more_moved": "Kept, and something else moved",
+                  "answers_changed": "Kept, but the answers changed", "not_done": "Not done yet",
+                  "not_decided": "Not decided yet"}
+UNDONE = ("not_done", "not_decided")
+PROOFS = {"compared": "compared by control or center-design", "fingerprint": "from the session's own fingerprints",
+          "reported": "from the session's report"}
+
+RECORD_WORDS = ("golden", "emit", "bundle", "sidecar", "digest", "freeze", "worktree", "re-vendor")
+"""The kit's own; a project adds its own with [brief] words."""
+CODES = re.compile(r"\bPR ?#?\d+|#\d+|\b[0-9a-f]{8,}\b", re.I)
+ITEM = re.compile(r"\b[A-PRTUW-Z]\d[a-z]?\b")
+"""An item code (A1, K3, F2b). Not Q, S or V: Q4, S3 and V2 are ordinary words."""
+NOT_SHOWN = {"id", "sources", "session", "discuss", "ask", "decision", "road", "recommended", "recommended_by", "state",
+             "proof", "weight"}
+"""Fields that hold a name or an id, not text of the page."""
+PR = re.compile(r"pr:([\w-]+)#(\d+)")
+
+
+class BriefError(Exception):
+    pass
+
+
+def when(text: str) -> datetime:
+    """A time as briefs and entries write it; one without an offset is local. ValueError when it is not a time."""
+    if not isinstance(text, str):
+        raise ValueError(f"{text!r} is not a time")
+    return datetime.fromisoformat(text).astimezone()
+
+
+# ---------------------------------------------------------------- one entry of a brief
+
+
+def text_faults(x: dict, *keys: str) -> list[str]:
+    return [f"no {k}" if x.get(k) is None or isinstance(x[k], str) else f"{k} is not text" for k in keys
+            if not isinstance(x.get(k), str) or not x[k].strip()]
+
+
+def _choice(x: dict, key: str, allowed) -> list[str]:
+    return [] if x.get(key) in tuple(allowed) else [f"{key} {x.get(key)!r} is not one of {', '.join(allowed)}"]
+
+
+def done_faults(x: dict) -> list[str]:
+    return text_faults(x, "title", "detail")
+
+
+def problem_faults(x: dict) -> list[str]:
+    return text_faults(x, "what", "cost", "again") + _choice(x, "state", PROBLEM_STATES)
+
+
+def promise_faults(x: dict) -> list[str]:
+    bad = text_faults(x, "said") + _choice(x, "state", PROMISE_STATES) + _choice(x, "proof", PROOFS)
+    undone, rows, beyond = x.get("state") in UNDONE, x.get("rows"), x.get("beyond")
+    if not isinstance(rows, list) or not all(isinstance(r, dict) for r in rows):
+        return bad + ["rows is not a list of {what, now, before}"]
+    if not rows and not undone:
+        bad.append("no rows: show one a reader recognises")
+    for r in rows:
+        bad += [f"a row has {f}" for f in text_faults(r, "what", "now", *(["before"] if "before" in r else []))]
+    if undone and any("before" in r for r in rows):
+        bad.append("shows a change that has not happened (a row with before)")
+    if beyond is not None:
+        bad += [f"beyond has {f}" for f in text_faults(beyond, "what", "detail")] if isinstance(beyond, dict) \
+            else ["beyond is not {what, detail, ...}"]
+    if x.get("state") in ("more_moved", "answers_changed") and not beyond:
+        bad.append("does not say what else moved (beyond)")
+    if x.get("nothing_else") and (beyond or x.get("state") != "kept"):
+        bad.append("says nothing else moved, but it is not kept and complete")
+    return bad
+
+
+def shown(x, label: str = "") -> Iterator[tuple[str, str]]:
+    """Every text of `x` a page shows, each with the name of its field."""
+    if isinstance(x, dict):
+        for k, v in x.items():
+            if k not in NOT_SHOWN:
+                yield from shown(v, f"{label} {k}".strip())
+    elif isinstance(x, list):
+        for v in x:
+            yield from shown(v, label)
+    elif isinstance(x, str):
+        yield label, re.sub(r"\{[\w-]+\|", "{", x)  # a letter's {option-id|words}
+
+
+def word_faults(cfg: Config, x) -> list[str]:
+    """Words of the records in a text the owner reads (rule 1)."""
+    words = re.compile(rf"\b(?:{'|'.join(map(re.escape, [*RECORD_WORDS, *cfg.brief_words]))})s?\b", re.I)
+    return [f"{label} uses {m.group()!r}".strip() for label, text in shown(x) for r in (CODES, ITEM, words)
+            if (m := r.search(text))]
+
+
+def _decision_faults(d: dict) -> list[str]:
+    bad = text_faults(d, "id", "question", "recommended", "because") + _choice(d, "weight", ("large", "small"))
+    if d.get("weight") != "large":
+        return bad + text_faults(d, "say")
+    bad += text_faults(d, "why_now", "waiting_costs", "discuss")
+    options, evidence = d.get("options"), d.get("evidence")
+    if not isinstance(options, list) or not options or not all(isinstance(o, dict) for o in options):
+        return bad + ["no options"]
+    bad += [f"an option has {f}" for o in options for f in text_faults(o, "id", "label", "result")]
+    if not isinstance(evidence, list) or not evidence or not all(isinstance(e, str) for e in evidence):
+        bad.append("no evidence")
+    if d.get("recommended") not in [o.get("id") for o in options]:
+        bad.append("the recommendation is not one of its options")
+    return bad
+
+
+FAULTS = {
+    "decisions": _decision_faults, "problems": problem_faults, "done": done_faults, "promises": promise_faults,
+    "also_landed": lambda x: text_faults(x, "what"), "road": lambda x: text_faults(x, "what", "state"),
+    "working_now": lambda x: text_faults(x, "session", "what"),
+}
+NAMES = {"decisions": "decision", "problems": "problem", "promises": "promise"}
+
+
+# ---------------------------------------------------------------- the whole brief
+
+
+def _shape(b) -> list[str]:
+    """What must hold before anything else can be read."""
+    if not isinstance(b, dict):
+        return ["a brief is a JSON object"]
+    bad = [] if b.get("schema") == SCHEMA else [f"schema {b.get('schema')!r} is not {SCHEMA}"]
+    bad += text_faults(b, "headline", "written_by")
+    try:
+        start, end = when(b["covers"]["from"]), when(b["covers"]["to"])
+        written = when(b["written_at"])
+        if not start < end <= written:
+            bad.append("covers must run from an earlier to a later time, and end no later than written_at")
+    except (KeyError, TypeError, ValueError):
+        bad.append("written_at, covers.from and covers.to must be times (2026-01-31T07:30)")
+    for part in PARTS:
+        if not isinstance(b.get(part), list) or not all(isinstance(x, dict) for x in b[part]):
+            bad.append(f"{part} is not a list of entries")
+    return bad
+
+
+def landings(cfg: Config, b: dict) -> tuple[set[str], list[str]]:
+    """What landed in the brief's period, `<repo>#<n>` for each merge on each told repo's main, and what went wrong."""
+    found, bad = set(), []
+    for r in cfg.told_repos():
+        log = records.git(r.path, "log", f"origin/{r.main}", "--first-parent", "--merges", "--format=%s",
+                          f"--since={when(b['covers']['from']).isoformat()}",
+                          f"--until={when(b['covers']['to']).isoformat()}")
+        if log.returncode:
+            bad.append(f"{r.name}: cannot read what landed in {r.path}: {log.stderr.strip()[:200]}")
+        found |= {f"{r.name}#{n}" for n in re.findall(r"^Merge pull request #(\d+)", log.stdout, re.M)}
+    return found, bad
+
+
+def _told(parts) -> set[str]:
+    return {f"{r}#{n}" for r, n in PR.findall(json.dumps(parts))}
+
+
+def faults(cfg: Config, b) -> list[str]:
+    """Every fault of a brief that shows without asking what landed."""
+    bad = _shape(b)
+    if bad:
+        return bad
+    for part in PARTS:
+        for x in b[part]:
+            name = f"{NAMES.get(part, part)} {x.get('id') or str(x.get('what', ''))[:30]}"
+            found = FAULTS[part](x) + word_faults(cfg, x)
+            sources = x.get("sources")
+            if part in SOURCED and not (isinstance(sources, list) and sources
+                                        and all(isinstance(s, str) for s in sources)):
+                found.append("no source")
+            bad += [f"{name}: {f}" for f in found]
+    bad += [f"headline: {f}" for f in word_faults(cfg, b["headline"])]
+    asked = [d.get("id") for d in b["decisions"]]
+    if len(set(asked)) != len(asked):
+        bad.append("two decisions share an id")
+    bad += [f"problem {p.get('id')}: needs you, but no decision asks" for p in b["problems"]
+            if p.get("state") == "needs_you" and p.get("decision") not in asked]
+    known = {r.name for r in cfg.told_repos()}
+    bad += [f"source pr:{x}: no repo of that name in the configuration" for x in sorted(_told(b))
+            if x.split("#")[0] not in known]
+    waiting = set(re.findall(r'"(landing:[^"]*)"', json.dumps(b)))
+    return bad + [f"source {x}: it has not landed" for x in sorted(waiting)]
+
+
+def check(cfg: Config, b) -> tuple[list[str], int]:
+    """Every fault of a brief, and how many landings its period had."""
+    if bad := _shape(b):
+        return bad, 0
+    bad = faults(cfg, b)
+    # Everything that landed in the period is somewhere in the brief (rule 2).
+    landed, unread = landings(cfg, b)
+    bad += unread + [f"landed but not told: {x}" for x in sorted(landed - _told(b))]
+    # Finished work belongs to this period. A promise may be proven later than its work landed.
+    bad += [f"told but not landed in the period: {x}" for x in sorted(_told([b["done"], b["also_landed"]]) - landed)]
+    return bad, len(landed)
+
+
+# ---------------------------------------------------------------- as text
+
+
+def _low(s: str) -> str:
+    return s[0].lower() + s[1:]
+
+
+def text(b: dict) -> str:
+    """A checked brief as prose (markdown)."""
+    day = when(b["written_at"])
+    out = [f"# {day:%A} {day.day} {day:%B}, {day:%H:%M}", "", b["headline"], "", "## Needs you", ""]
+    for n, d in enumerate((d for d in b["decisions"] if d["weight"] == "large"), 1):
+        out += [f"**{n}. {d['question']}** {d['why_now']}", ""]
+        out += [f"- **{o['label']}**{' (recommended)' if o['id'] == d['recommended'] else ''}: {o['result']}"
+                for o in d["options"]]
+        by = f" *Recommended by {d['recommended_by']}.*" if d.get("recommended_by") else ""
+        out += ["", f"Why: {d['because']}{by} {' '.join(d['evidence'])}", "", f"If you wait: {d['waiting_costs']}", ""]
+    small = [d for d in b["decisions"] if d["weight"] == "small"]
+    if small:
+        out += ["**Small ones, each with an answer you can accept:**", ""]
+        out += [f"- {d['question']} *{d['say']}* {d['because']}" for d in small] + [""]
+    out += ["## What went wrong", ""]
+    for st, head in PROBLEM_STATES.items():
+        out += [f"- **{head}.** {p['what']} *Cost:* {p['cost']} *Again?* {p['again']}"
+                for p in b["problems"] if p["state"] == st]
+    out += ["", "## What got done", ""] + [f"- **{x['title']}.** {x['detail']}" for x in b["done"]]
+    out += [f"- Also: {'; '.join(_low(x['what']) for x in b['also_landed'])}.", "", "## Did it do what it promised?", ""]
+    for p in b["promises"]:
+        rows = "; ".join(f"{r['what']}: " + (f"{r['before']}, now {r['now']}" if "before" in r else r["now"])
+                         for r in p["rows"])
+        note = f" {p['note']}" if p.get("note") else ""
+        beyond, more = p.get("beyond"), ""
+        if beyond:
+            word = beyond.get("word") or beyond.get("because") or "Waits for your word."
+            more = f" **{beyond['what']}.** {beyond['detail']} {word}"
+        out += [f"- **{PROMISE_STATES[p['state']]}:** {p['said']} {rows}.{note}{more} ({PROOFS[p['proof']]})"]
+    out += ["", "## The road to the release", ""]
+    out += [f"{n}. {r['what']}{' (now)' if r['state'] == 'now' else ''}" for n, r in enumerate(b["road"], 1)]
+    out += ["", "Working now: " + "; ".join(f"{w['session']} ({_low(w['what'])})" for w in b["working_now"]) + "."]
+    return "\n".join(out) + "\n"
+
+
+# ---------------------------------------------------------------- stored
+
+
+def names(cfg: Config) -> list[str]:
+    """The stored briefs' names (`2026-12-23T0738`), newest first."""
+    return sorted((p.stem for p in cfg.briefs_dir.glob("*.json")), reverse=True)
+
+
+def load(cfg: Config, name: str) -> dict:
+    path = cfg.briefs_dir / f"{name}.json"
+    if name not in names(cfg):
+        raise BriefError(f"no brief {name}: the newest is {next(iter(names(cfg)), 'none')}")
+    b = state.read_json(path)
+    if b is None:
+        raise BriefError(f"{path} cannot be read")
+    return b
+
+
+def add(cfg: Config, b: dict) -> str:
+    """Store a brief that passed its check; its name, the time it was written."""
+    name = f"{when(b['written_at']):%Y-%m-%dT%H%M}"
+    if name in names(cfg):
+        if load(cfg, name) != b:
+            raise BriefError(f"brief {name} is there already, and it differs: a brief is not edited; write a new one")
+        return name
+    state.write_json(cfg.briefs_dir / f"{name}.json", b)
+    return name
+
+
+def summary(name: str, b: dict) -> dict:
+    return {"name": name, **{k: b[k] for k in ("written_at", "written_by", "covers", "headline")},
+            "counts": {k: len(b[k]) for k in ("decisions", "problems", "done", "promises")}}

@@ -49,7 +49,8 @@ Times are local with their offset, `2026-12-23T20:35:12-05:00`. A time without a
 ## An entry and its landing
 
 The PR number does not exist when control accepts. So the entry's source is **`landing:<session>`**, the name `factory
-land` takes. The session must be known to the kit and not yet stopped, or the entry is refused.
+land` takes. The session must be known to the kit and its work not landed yet, or the entry is refused. When the work goes
+on in another session on the same branch (a relaunch), the entry still names the landing.
 
 1. `land` checks, with its other checks and before anything is done, that an entry names the landing. If none does it
    refuses and prints the command to write one. Any kind counts. `--override` does not cover it.
@@ -60,7 +61,8 @@ land` takes. The session must be known to the kit and not yet stopped, or the en
    way when this kit arrived finds no entry; the step says so, and how to write one with the PR's number.
 
 `entry set` with a `landing:` source changes nothing yet: the change waits in `on_landing`, and the problem stays open as
-it is until the merge applies it. Control can write everything straight after reading the report.
+it is until the merge applies it. Control can write everything straight after reading the report. A second such change
+adds to the first; `{"on_landing": null}` calls it off.
 
 ## Commands
 
@@ -125,7 +127,8 @@ main = "main"
 ## Decisions
 
 1. **An entry names its landing by the session.** Lost: the commit (every fix round gives a new one, and the entry
-   would be refused though still true); the branch (land takes a session, so control would have to look it up); a
+   would be refused though still true); the branch (land takes a session, so control would have to look it up; the
+   kit compares branches itself, so a relaunch costs nothing); a
    number filled in by hand afterwards (forgotten). Would change it: a session that lands twice.
 2. **An unlanded entry is shown apart, and a change waits.** Lost: showing it at once (the page would say done during
    the CI wait, or for ever if the landing fails); asking control to write after the merge (it knows the most before).

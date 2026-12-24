@@ -13,6 +13,9 @@
   nightly   run the nightly heavy checks (run, plan = dry run, install-timer; review = the reviews' log)
   signals   the nightly's signals; triage them (dismiss, watch, promote)
 
+  entry     what landed, broke or was promised, in plain words, as it happens (add, set, withdraw, list)
+  brief     the owner's brief, written from the entries (check, add, list, show)
+
 Control's procedures (each takes --dry-run; a session's plan comes from its record):
   record        append a ruling to the plan's DECISIONS.md; set Items rows' status
   report        a session's last "Control session:" text (read only)
@@ -30,14 +33,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import (config, goldens, landing, launching, orient, plans, procedures, pytest_runs, records, report, signals,
-               state, timing, waking)
+from . import (briefs, config, entries, goldens, landing, launching, orient, plans, procedures, pytest_runs, records,
+               report, signals, state, timing, waking)
 
 
 class PlanArgError(Exception):
@@ -546,6 +550,95 @@ def cmd_check_goldens(cfg, args) -> int:
     return result.code
 
 
+def _json_file(name: str):
+    """The JSON in a file, or on stdin for `-`; ValueError says what is wrong."""
+    try:
+        return json.loads(sys.stdin.read() if name == "-" else Path(name).expanduser().read_text())
+    except OSError as exc:
+        raise ValueError(f"{name}: {exc.strerror}") from None
+    except ValueError as exc:
+        raise ValueError(f"{'stdin' if name == '-' else name} is not JSON: {exc}") from None
+
+
+def _refused(what: str, problems: list[str], as_json: bool) -> int:
+    if as_json:
+        print(json.dumps({"ok": False, "problems": problems}, indent=1))
+    else:
+        print(f"{what} REFUSED:\n" + "\n".join(f"  {p}" for p in problems), file=sys.stderr)
+    return 1
+
+
+def cmd_entry(cfg, args) -> int:
+    plan = plan_arg(cfg, getattr(args, "plan", None))
+    short = plan.short_name if plan else None
+    try:
+        if args.action == "list":
+            found = entries.select(cfg, briefs.when(args.since) if args.since else None, args.open, args.kind, short)
+            if args.json:
+                print(json.dumps(found, indent=1))
+                return 0
+            print("\n".join(map(entries.as_text, found["entries"])) or "no entries")
+            if found["waiting"]:
+                print("\nwaiting for their landing:")
+                print("\n".join(map(entries.as_text, found["waiting"])))
+            return 0
+        if args.action == "add":
+            e, done = entries.add(cfg, _json_file(args.file), short), "stored"
+        elif args.action == "set":
+            patch = _json_file(args.file) if args.file else {}
+            if args.state and isinstance(patch, dict):
+                patch["state"] = args.state
+            if not patch and not args.source:
+                raise ValueError("give a FILE of fields, --state or --source")
+            e, done = entries.change(cfg, args.id, patch, args.source), "set"
+        else:
+            e, done = entries.withdraw(cfg, args.id, args.reason), "withdrawn"
+    except entries.EntryError as exc:
+        return _refused(f"entry {args.action}", exc.problems, args.json)
+    except ValueError as exc:
+        return _refused(f"entry {args.action}", [str(exc)], args.json)
+    print(json.dumps({"ok": True, "entry": e}, indent=1) if args.json else f"{done}: {entries.as_text(e)}")
+    return 0
+
+
+def cmd_brief(cfg, args) -> int:
+    try:
+        if args.action == "list":
+            found = [briefs.summary(n, briefs.load(cfg, n)) for n in briefs.names(cfg)]
+            if args.json:
+                print(json.dumps(found, indent=1))
+            else:
+                print("\n".join(f"{b['name']}  {b['headline']}" for b in found) or "no briefs")
+            return 0
+        if args.action == "show":
+            name = args.brief or next(iter(briefs.names(cfg)), None)
+            if name is None:
+                raise briefs.BriefError("no brief is stored")
+            stored = re.fullmatch(r"\d{4}-\d\d-\d\dT\d{4}", name)
+            b = briefs.load(cfg, name) if stored else _json_file(name)
+            if args.json:
+                print(json.dumps(b, indent=1))
+                return 0
+            bad = [] if stored else briefs.faults(cfg, b)
+            if bad:
+                return _refused("brief show", bad, False)
+            print(briefs.text(b), end="")
+            return 0
+        b = _json_file(args.brief)
+        bad, landed = briefs.check(cfg, b)
+        if bad:
+            return _refused(f"brief {args.action}", bad, args.json)
+        name = briefs.add(cfg, b) if args.action == "add" else None
+    except (briefs.BriefError, ValueError) as exc:
+        return _refused(f"brief {args.action}", [str(exc)], args.json)
+    if args.json:
+        print(json.dumps({"ok": True, **({"name": name} if name else {"problems": []}), "landings": landed}, indent=1))
+    else:
+        print(f"{f'stored {name}' if name else 'ok'}: {len(b['decisions'])} decisions, {len(b['promises'])} promises, "
+              f"all {landed} landings told")
+    return 0
+
+
 def cmd_ui(cfg, args) -> int:
     from .server import serve
 
@@ -690,6 +783,42 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--override", help="land despite a failed golden check or a missing local gate run; recorded")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=lambda c, a: landing.land(c, a.name, a.sha, a.title, a.override, a.dry_run))
+
+    p = sub.add_parser("entry", help="what landed, broke or was promised, one plain-word entry each")
+    act = p.add_subparsers(dest="action", required=True)
+    a = act.add_parser("add", help="check and store one entry")
+    a.add_argument("file", nargs="?", default="-", help="its JSON (default: stdin)")
+    a.add_argument("--plan", help="when several plans are controlled and the entry names neither plan nor landing")
+    b = act.add_parser("set", help="change a problem or promise, or correct an entry")
+    b.add_argument("id", help="the entry's id or a unique prefix")
+    b.add_argument("file", nargs="?", help="JSON of the fields to replace (null removes one); - for stdin")
+    b.add_argument("--state")
+    b.add_argument("--source", action="append", default=[], help="a source to add; landing:<session>: the change "
+                                                                 "waits for that landing")
+    c = act.add_parser("withdraw", help="take back an entry that should not be there")
+    c.add_argument("id", help="the entry's id or a unique prefix")
+    c.add_argument("reason")
+    d = act.add_parser("list", help="newest first; --since and --open add up")
+    d.add_argument("--since", help="what became true or changed from this time on (2026-01-31T07:30, local)")
+    d.add_argument("--open", action="store_true", help="what is still open, whatever its age")
+    d.add_argument("--kind", choices=list(entries.FIELDS))
+    d.add_argument("--plan", help="only this plan: short name, slug or unique slug prefix")
+    for x in (a, b, c, d):
+        x.add_argument("--json", action="store_true")
+        x.set_defaults(fn=cmd_entry)
+
+    p = sub.add_parser("brief", help="the owner's brief, written from the entries")
+    act = p.add_subparsers(dest="action", required=True)
+    for name, about, needs in (("check", "every fault of a brief, its period's landings among them", None),
+                               ("add", "check a brief and store it by the time it was written", None),
+                               ("list", "the stored briefs, newest first", False),
+                               ("show", "a brief as text (default: the newest)", "?")):
+        x = act.add_parser(name, help=about)
+        if needs is not False:
+            x.add_argument("brief", nargs=needs, help="a stored brief's name or a file (-: stdin)" if needs else
+                           "its JSON file (-: stdin)")
+        x.add_argument("--json", action="store_true")
+        x.set_defaults(fn=cmd_brief)
 
     p = sub.add_parser("ui")
     p.add_argument("--host", default="127.0.0.1")

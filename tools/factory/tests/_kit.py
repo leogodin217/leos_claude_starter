@@ -225,6 +225,18 @@ class Kit(Project):
             code = cli.main(list(argv))
         return code, out.getvalue()
 
+    def entry(self, *argv: str, given: dict | None = None) -> tuple[int, dict]:
+        """`factory entry ... --json`, with `given` on stdin: the exit code and the JSON it prints."""
+        with mock.patch("sys.stdin", io.StringIO(json.dumps(given))):
+            code, out = self.factory("entry", *argv, "--json")
+        return code, json.loads(out)
+
+    def done_entry(self, *sources: str, title: str = "Queues empty in order") -> dict:
+        code, out = self.entry("add", given={"kind": "done", "title": title, "detail": "Who comes first is served first.",
+                                             "sources": list(sources)})
+        self.assertEqual(code, 0, out)
+        return out["entry"]
+
     def snapshot_files(self) -> dict[str, bytes]:
         """Every file under the temp root but the call log (git's own files included): what a dry run must
         leave unchanged."""
