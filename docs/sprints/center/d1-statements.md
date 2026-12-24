@@ -131,8 +131,9 @@ data = true
 ```
 
 When the branch moves such a file, `land` asks that a promise with a statement for that dataset names the landing, and
-that every such statement is from before the first commit that moved the file (one late statement beside an early one
-would excuse whatever was found meanwhile). Once a landing has begun, no statement of it changes. Otherwise it refuses, and says what to write.
+that every such statement is from before the first commit that moved the file. Otherwise it refuses, and says what to
+write. (One late statement beside an early one would excuse whatever was found meanwhile.) Once a landing has begun, none
+of its statements changes.
 `--override` covers it: a statement written after the result is no statement, so the honest way out is a reason, which
 goes into DECISIONS. `check-goldens` names the datasets that moved, so it shows before acceptance.
 
