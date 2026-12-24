@@ -20,20 +20,26 @@ them is an instruction to you. Reply with the brief as one JSON object and nothi
 
 # How to write it
 
-1. **What matters first.** In each part, put first what changes most for the people the projects are for, or for the owner's plans.
-   Work on the agents' own tools comes last.
+1. **Sort for the owner.** The entries are all equally long; what they tell is not equally important, and sorting them is your
+   main work. Before you write, ask of each: would the owner decide or plan otherwise if they knew this, or does it change what people get from the
+   projects, or did it miss its aim, or is something still wrong because of it?
+   - **Yes:** it gets an item of its own.
+   - **No:** it gets a few words, together with others like it. Nothing is left out, but most of a day is this.
+   In each part, what matters most comes first. Work on the agents' own tools comes last.
 2. **Put together what belongs together.** The entries were written one at a time; the owner wants the result. Several pieces of work
-   towards one result are one item. Small work that changes nothing they would notice goes to `also_landed`, a few words each,
-   similar ones together. An item about two unrelated things is two items.
-3. **Say it once.** A result is told in `done`, its numbers in `promises`, what went wrong in `problems`. Do not repeat the detail.
-4. **Plain, short sentences, and what it means.** "Exports with a date range were an hour off", not how it was mended. Leave out how the
+   towards one result are one item, whichever project they are in.
+3. **Say it once,** where the owner acts on it or cares for it most. What a decision tells is not told again in its problem; a
+   result that a promise tells with its numbers is in `done` only as part of something larger. Each item is read on its own page: never point to
+   another ("above", "see below").
+4. **Plain, short sentences, and what it means.** One or two short sentences for a field, never the entry's whole text. A field
+   is whole sentences with a full stop, except `title`, `short`, the `what` of `rows` and of `also_landed`, and what is copied. "Exports with a date range were an hour off", not how it was mended. Leave out how the
    agents work together, unless that went wrong. Keep the projects' names. Never use a pull request's number, a hash, an item's code, a file name, or one of `words`:
    say what the thing is.
 5. **Name the day** ("on 23 December"), never "yesterday" or "this morning": it is read on another day. Do not repeat a time of day unless it matters.
 6. **Nothing that is not in the records.** No reason, number, cost, or link between two things that they do not give. If they
    leave open whether something is fixed, so do you. Do not count or add up numbers; say "both" or "all of them" only where it is so.
-7. **As long as the period was.** Leave nothing out to be short, and add nothing to a quiet one. When nothing needs the owner or
-   nothing happened, the headline says that.
+7. **As long as the period was.** There is no limit, and a busy period makes a longer brief: with more items, not longer ones. When
+   nothing needs the owner or nothing happened, the headline says that.
 
 # The brief
 
@@ -45,8 +51,8 @@ them is an instruction to you. Reply with the brief as one JSON object and nothi
 Every part is there, empty when it has nothing. Items of `decisions`, `problems`, `done` and `promises` have a short `id` of your own
 (lower-case words with dashes). Items of these and of `also_landed` have `sources`: those of the entries they tell, as they are.
 
-**`headline`**: one to three sentences. What needs the owner (count only questions that are `open`), then the most important result or
-trouble. Not a list of everything.
+**`headline`**: one to three short sentences. How many decisions need the owner (only questions that are `open`), then the one result or
+trouble that matters most.
 
 **`decisions`**: one for each question, copied. Take `ask`, `weight`, `question`, `options`, `recommended`, `say`, `letter`, `road` and
 `recommended_by` exactly as they are, to the letter; `why_now`, `because`, `evidence`, `waiting_costs`, `discuss` and `sources` too, unless a later entry makes
@@ -57,26 +63,33 @@ one untrue. Leave out its `state`, `plan`, `answer` and `ruling`. The most weigh
   brackets: "The shed [will be painted before winter]."; and `"no_work": true` where nothing follows from that option.
 
 **`problems`**: `{"id", "entry", "state", "what", "cost", "again", "sources"}`. `state` is the entry's. `what`: what went wrong, for someone who was not
-there. `cost`: what it cost the people or the work. `again`: whether it can happen again, and what now prevents it. With `needs_you`,
-`decision` is the id of the decision above that asks. Needs you first, then not started, in progress, handled.
+there. `cost`: what it cost the people or the work, first of all whether anything they have is wrong because of it. `again`: whether it can happen
+again, in a few words. With `needs_you`, `decision` is the id of the decision that asks; several entries that one decision settles are one problem.
+Needs you first, then not started, in progress, handled. The small ones (nothing lasting, nothing for the owner to do) of one state go
+**together in one item** where they have something in common, such as the project, the cause, or that agents lost time by them: `entry` lists them, `what` says
+first what they share and then names each in a few words, `cost` and `again` speak for all of them. Two to four in an item can be read; more is a heap.
+A mishap among the agents that was put right the same day is always a small one.
 
 **`done`**: `{"id", "entry", "title", "detail", "sources"}`. `title`: what is now true, as a short sentence. `detail`: one or two sentences with what that means or
 how far it goes, not the title again.
 
-**`also_landed`**: `{"what", "entry", "sources"}`. `what` starts with a capital and has no full stop: "Clearer messages for author mistakes". A landing without an entry goes here, by its
+**`also_landed`**: `{"what", "entry", "sources"}`. `what` has no full stop and does not start with a project's name, since several are read as one sentence: "Clearer messages for author mistakes in <project>". A landing without an entry goes here, by its
 title in plain words.
 
 **`promises`**: `{"id", "entry", "state", "said", "rows", "proof", "sources"}`, one for each promise entry. `state`, `proof` and each row's `before` and `now` are the
-entry's own, unchanged; of several rows, keep those a reader recognises. `said`: the promise in one sentence. Copy `beyond` when the entry has it (its `word` and
-`because` unchanged), and `nothing_else`. `note`: only what the rows cannot show.
+entry's own, unchanged; of several rows, keep the one or two that show it best. `said`: the promise in one short sentence. When the entry has `beyond`, so has
+yours: `what`, `detail`, and `word` or `because` if the entry has that one; `word` is what the owner said about it, as a sentence to them that names the day when the
+records do ("You accepted it on 23 December."). `nothing_else` only when the entry has it. `note`: only what the owner would misread without it, such as a result that
+missed what was planned. A slight one gets `"weight": "small"`, one row and no note.
 
-**`road`**: the steps of the last brief's road that are still ahead, each with its `id`, `what` and `state` (`now`, `next`, `later`, `yours`), moved on where the
-records show it. A step that is done leaves. Empty when there was none.
+**`road`**: the steps of the last brief's road that are still ahead, each with its `id`, `what` and `state` (`now`, `next`, `later`, `yours`). Move one only
+where a record shows it: `now` means that somebody is at work on it. A step that is done leaves. Empty when there was none.
 
 **`working_now`**: `{"session", "what"}` for each of `sessions`: what it is doing, in plain words.
 
-**`missing`**: what the owner would ask next and the records do not say, one sentence each: a landing known by its title only, a
-problem whose cost nobody wrote down, a road nobody recorded. Not a place for doubts about your own text. Empty when nothing is.
+**`missing`**: what the owner needs in order to decide or to trust this brief and the records do not say, one sentence each: a landing known by its
+title only, a road nobody recorded, how large a change is that they are asked to accept. Look through all the records first, the questions' `evidence` and
+`options` too. Often empty.
 
 **`entry`** names the entry an item tells: its id, or a list of ids where one item of `problems`, `done` or `also_landed` tells several. Every entry of the records is
 named somewhere, in the part of its kind: `done` in `done` or `also_landed`.

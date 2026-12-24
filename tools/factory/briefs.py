@@ -91,10 +91,15 @@ def promise_faults(x: dict) -> list[str]:
 
 def _decision_faults(d: dict) -> list[str]:
     bad = text_faults(d, "id", "question", "recommended", "because") + _choice(d, "weight", ("large", "small"))
-    if d.get("weight") != "large":
-        return bad + text_faults(d, "say")
-    bad += text_faults(d, "why_now", "waiting_costs", "discuss")
     options, evidence = d.get("options"), d.get("evidence")
+    if d.get("weight") != "large":
+        bad += text_faults(d, "say")
+        if options and not (isinstance(options, list) and all(isinstance(o, dict) and not text_faults(o, "id", "label") for o in options)):
+            bad.append("options is not a list of {id, label, result}")
+        if evidence and not (isinstance(evidence, list) and all(isinstance(e, str) for e in evidence)):
+            bad.append("evidence is not a list of facts")
+        return bad
+    bad += text_faults(d, "why_now", "waiting_costs", "discuss")
     if not isinstance(options, list) or not options or not all(isinstance(o, dict) for o in options):
         return bad + ["no options"]
     bad += [f"an option has {f}" for o in options for f in text_faults(o, "id", "label", "result")]
@@ -282,6 +287,13 @@ def _low(s: str) -> str:
     return s[0].lower() + s[1:]
 
 
+def _more(d: dict) -> str:
+    """What else a small decision has: nobody accepts an answer without seeing how large it is and what the others are."""
+    others = [o["label"] for o in d.get("options") or [] if o["id"] != d["recommended"]]
+    return ("".join(f" {e}" for e in d.get("evidence") or []) + (f" *Or: {'; '.join(others)}.*" if others else "")
+            + (f" *Recommended by {d['recommended_by']}.*" if d.get("recommended_by") else ""))
+
+
 def text(b: dict) -> str:
     """A checked brief as prose (markdown)."""
     day = when(b["written_at"])
@@ -295,7 +307,7 @@ def text(b: dict) -> str:
     small = [d for d in b["decisions"] if d["weight"] == "small"]
     if small:
         out += ["**Small ones, each with an answer you can accept:**", ""]
-        out += [f"- {d['question']} *{d['say']}* {d['because']}" for d in small] + [""]
+        out += [f"- {d['question']} *{d['say']}* {d['because']}{_more(d)}" for d in small] + [""]
     out += ["## What went wrong", ""]
     for st, head in PROBLEM_STATES.items():
         out += [f"- **{head}.** {p['what']} *Cost:* {p['cost']} *Again?* {p['again']}"

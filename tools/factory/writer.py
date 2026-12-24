@@ -101,7 +101,8 @@ def _claude(cfg: Config) -> list[str]:
     if cfg.launch is None:
         raise Refused("the configuration has no [launch] command, which names Claude Code and its model")
     name = cfg.launch.command[0]
-    exe = shutil.which(name, path=os.pathsep.join([os.environ.get("PATH", ""), _path()]))
+    # The owner's own first: the page's host may run with a service's PATH, where another, older one was found.
+    exe = shutil.which(name, path=os.pathsep.join([_path(), os.environ.get("PATH", "")]))
     if exe is None:
         raise Refused(f"{name} is not found: Claude Code is not installed here")
     out = ["setpriv", "--pdeathsig", "KILL", exe, "-p", "--restricted", "--tools", "", "--strict-mcp-config",
@@ -321,8 +322,8 @@ def _unlike(x: dict, e: dict) -> list[str]:
         ours, was = next(iter(_dicts([x.get("beyond")])), {}), e.get("beyond") or {}
         if bool(ours) != bool(was):
             bad.append("beyond: its entry says that something else moved" if was else "beyond: its entry has none")
-        bad += [f"beyond: {k} is {ours.get(k)!r}, but its entry has {was.get(k)!r}" for k in ("word", "because")
-                if (ours.get(k) or None) != (was.get(k) or None)]
+        bad += [f"beyond: it has a {k} that its entry has not" if ours.get(k) else f"beyond: its entry has a {k}: {was[k]!r}"
+                for k in ("word", "because") if ours and was and bool(ours.get(k)) != bool(was.get(k))]
         if x.get("nothing_else") and not e.get("nothing_else"):
             bad.append("says that nothing else moved, and its entry does not")
     return bad

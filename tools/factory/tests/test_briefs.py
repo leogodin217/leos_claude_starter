@@ -77,6 +77,16 @@ class TextTests(Briefs):
             whole = whole.replace(line, instead)
         self.assertEqual((code, out), (0, whole))
 
+    def test_a_small_decision_shows_its_size_the_other_answers_and_whose_advice_it_is(self):
+        small = next(d for d in self.b["decisions"] if d["weight"] == "small")
+        small.update(options=[{"id": small["recommended"], "label": small["say"], "result": "x"}, {"id": "no", "label": "Leave them", "result": "y"}],
+                     evidence=["There are 28 of them."], recommended_by="the reader")
+        self.assertIn(f"*{small['say']}* {small['because']} There are 28 of them. *Or: Leave them.* *Recommended by the reader.*\n",
+                      self.brief("show", "-")[1])
+        small.update(options="none", evidence="28")
+        self.assertEqual(self.brief("show", "-")[0], 1)
+        self.assertEqual([f.split(": ", 1)[1] for f in self.faults()], ["options is not a list of {id, label, result}", "evidence is not a list of facts"])
+
     def test_a_file_the_text_cannot_be_made_from_is_refused_by_name(self):
         del self.b["problems"][0]["cost"]
         code, out = self.brief("show", "-")

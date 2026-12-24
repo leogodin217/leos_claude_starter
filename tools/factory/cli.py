@@ -857,7 +857,7 @@ def cmd_brief_write(cfg, args) -> int:
         return 0
     says = {"none": "no brief was asked for yet", "asked": f"asked {job['asked_at']}: the kit gathers the records",
             "writing": f"asked {job['asked_at']}: being written", "ready": f"ready: {job['brief']} (factory brief show "
-            f"{job['brief']})", "failed": f"FAILED {job['ended_at']}: {job['why']}"}[job["state"]]
+            f"{job['brief']})", "failed": f"FAILED (asked {job['asked_at']}): {job['why']}"}[job["state"]]
     print(("one is at work already, and no second was started; " if job.get("started") is False else "") + says)
     return 0
 

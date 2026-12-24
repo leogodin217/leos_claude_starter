@@ -64,7 +64,9 @@ class Shed(Kit):
         self.fakes.mkdir()
         (self.fakes / "claude").write_text(FAKE_CLAUDE)
         (self.fakes / "claude").chmod(0o755)
-        for p in (mock.patch.dict(os.environ, {"PATH": f"{self.fakes}{os.pathsep}{os.environ['PATH']}", "SECRET": "s"}),
+        self.cfg_path.write_text(self.cfg_path.read_text().replace('command = ["claude"', f'command = ["{self.fakes}/claude"'))
+        self.cfg = config.load(self.cfg_path)
+        for p in (mock.patch.dict(os.environ, {"SECRET": "s"}),
                   mock.patch.object(state, "claude_pid", lambda start=None: (None, None))):
             p.start()
             self.addCleanup(p.stop)
@@ -213,8 +215,20 @@ class JobTests(Shed):
         self.assertEqual(ran["files"], [])
 
     def test_a_permission_the_launch_command_gives_does_not_reach_it(self):
-        self.cfg_path.write_text(self.cfg_path.read_text().replace('"claude", "--model"', '"claude", "--dangerously-skip-permissions", "--model"'))
-        self.assertNotIn("--dangerously-skip-permissions", writer._claude(config.load(self.cfg_path)))
+        self.cfg_path.write_text(self.cfg_path.read_text().replace('claude", "--model"', 'claude", "--dangerously-skip-permissions", "--model"'))
+        cfg = config.load(self.cfg_path)
+        self.assertIn("--dangerously-skip-permissions", cfg.launch.command)
+        self.assertNotIn("--dangerously-skip-permissions", writer._claude(cfg))
+
+    def test_the_owners_own_claude_code_goes_before_one_a_service_would_find(self):
+        for d in ("own", "other"):
+            (self.root / d).mkdir()
+            (self.root / d / "claude").write_text("#!/bin/sh\n")
+            (self.root / d / "claude").chmod(0o755)
+        self.cfg.launch.command[0] = "claude"
+        with mock.patch.dict(os.environ, {"PATH": str(self.root / "other")}), mock.patch.object(
+                writer, "_path", lambda: str(self.root / "own")):
+            self.assertIn(str(self.root / "own" / "claude"), writer._claude(self.cfg))
 
     def test_faults_go_back_to_the_same_session(self):
         wrong = self.reply()
@@ -320,7 +334,7 @@ class JobTests(Shed):
             self.assertEqual((code, out["ok"]), (1, False))
             self.assertIn("this runs inside a Claude session", out["problems"][0])
             self.assertEqual(self.brief("status")[0], 0)
-        self.cfg_path.write_text(self.cfg_path.read_text().replace('command = ["claude"', 'command = ["no-such-claude"'))
+        self.cfg_path.write_text(self.cfg_path.read_text().replace(f"{self.fakes}/claude", "no-such-claude"))
         self.assertIn("no-such-claude is not found", self.brief("write")[1]["problems"][0])
         self.assertEqual(self.brief("status")[1]["state"], "none")
 
@@ -466,10 +480,11 @@ class HeldTests(Shed):
         self.given = writer.gather(self.cfg)
         kept = lambda **b: lambda x: x["promises"][0].update(state="more_moved", **b)
         self.assertEqual(self.faults(kept(beyond={**beyond, "detail": "Only a little."})), [])
-        self.assertEqual(self.faults(kept()), ["promise paint: beyond: its entry says that something else moved",
-                                               "promise paint: beyond: word is None, but its entry has 'Leave it.'"])
-        self.assertEqual(self.faults(kept(beyond={**beyond, "word": "Fine."})),
-                         ["promise paint: beyond: word is 'Fine.', but its entry has 'Leave it.'"])
+        self.assertEqual(self.faults(kept(beyond={**beyond, "word": "You said: leave it."})), [])
+        self.assertEqual(self.faults(kept()), ["promise paint: beyond: its entry says that something else moved"])
+        self.assertEqual(self.faults(kept(beyond={**beyond, "word": None, "because": "It dries."})),
+                         ["promise paint: beyond: its entry has a word: 'Leave it.'",
+                          "promise paint: beyond: it has a because that its entry has not"])
 
     def test_an_open_matter_of_the_last_brief_may_be_settled_by_a_record_and_by_nothing_else(self):
         def settled(by):
