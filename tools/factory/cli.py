@@ -385,6 +385,8 @@ def cmd_ask(cfg, args) -> int:
             named[key] = content.pop(key, None) or getattr(args, key)
             if getattr(args, key) not in (None, named[key]):
                 raise state.AskError(f"{key}: the file says {named[key]}, --{key} {getattr(args, key)}")
+        if not all(x is None or isinstance(x, str) for x in named.values()):
+            raise state.AskError("session and plan must be texts")
         if not named["session"]:
             raise state.AskError("session: missing; give --session (control of plan P is control-P)")
         sess = state.sessions(cfg, screens=False)

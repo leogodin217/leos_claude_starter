@@ -16,7 +16,7 @@ Background and evidence: the vault research note *the control session as an acci
 | Status | What the worker says it is doing: `<name>.md` of `key: value` lines | read from `status_dirs` |
 | Heartbeat | What the hooks see, whether or not the model remembers to write; with the pid and start time of the Claude process the latest event came from, so a session resumed in a new process is not shown dead | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
 | Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests | `state.liveness` |
-| Ask → decision | A question for the owner, and the ruling recorded for it | a worker's `ask:` line, or `factory ask` (question, options, recommendation, impact); answers in `<state_dir>/answers/` |
+| Ask → decision | A question for the owner, its answer, and the ruling recorded for it (§ Questions for the owner) | `factory ask`, or a worker's `ask:` line; `<state_dir>/asks/`, `answers/`, `rulings/`; `questions.py` says what one holds |
 | Guards | The rules a script can decide from the command alone | `hooks/factory_guard.py` with `[[guard.rules]]` from the project config |
 | Policy | Owner judgement no script can check | a file the project names (`paths.policy`); briefs point to it |
 | Observer | Reads the state, shows it, carries the owner's answers back | `factory status`, `factory watch`, `factory ui` |
@@ -99,9 +99,12 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `status [--plan P]` | Problems first, then running sessions (attention first; `[plan]` after a planned session's name), open asks, plan progress. Finished sessions are counted; `--all` lists them. `--json`. `--plan`: only that plan's sessions, asks, rulings and progress |
 | `check` | Validates the config, every guard pattern and the configured paths, and reports hook failures from the last 24 h. Exit 1 on any problem. Run it after editing the project config |
 | `watch --timeout 30 [--plan P]` | Blocks until a session needs attention or goes idle, or the owner answers; prints only that. Run it as a background task in place of screen-scraping watchers. `--plan`: that plan's sessions and answers (factory problems always). Control sessions are never watched. While it runs it is registered in `<state_dir>/watchers/<pid>.json` (the watch guard reads it). A Bash call a session runs in the background past `tool_budget_minutes` ("long tool") wakes it once: the command goes into `<state_dir>/long-background.json` (kept 7 days), and the session going back to waiting on it later wakes no watcher; another command wakes once too. When it exits on a change (not on "no change") it writes the plan's woke stamp `<state_dir>/woke/<P>.json` (without `--plan`: every controlled plan's) and its last line is `next: factory wake --plan P` |
-| `inbox [--mark-seen] [--plan P]` | Owner answers control has not picked up; `--plan`: only that plan's (an answer is stamped with its ask's plan; older answers without one show only unfiltered) |
-| `ask --session S --question Q [--option O]... [--recommendation R] [--impact I] [--plan P]` | Raise a structured decision; the same question twice is one ask. Its plan is the session's (`--plan` for a session the kit does not know; another plan than the session's refuses) |
-| `answer [--plan P] <id> "<text>"` | Answer from the command line |
+| `inbox [--mark-seen] [--plan P]` | Answers control has not picked up, each with where it came from; `--plan`: only that plan's (an answer is stamped with its ask's plan; older answers without one show only unfiltered) |
+| `ask --plan P --session S --file F [--replace ID] [--json]` | Register a question for the owner from JSON (`-`: stdin); prints its id. Refused, naming everything missing, when it lacks what its weight needs. Its plan is the session's (`--plan` for a session the kit does not know; another plan than the session's refuses) |
+| `ask --session S --question Q [--option O]... [--recommendation R] [--impact I] [--plan P]` | The short form, for a question that is not going into a brief |
+| `asks [--plan P] [--all] [--json]`, `asks show ID [--json]` | The questions that are open, answered, or picked up without a ruling (`--all`: every one), and where each stands |
+| `asks withdraw ID --reason R` | Take a question back |
+| `answer <id> ["<words>"] [--option O] [--file F] [--plan P] [--json]` | Answer from the command line: an option, words, or both. `--from owner-page` is the page's host's |
 | `ui [--port 8765]` | The status page on localhost (below): a section per controlled plan, then the fleet's shared parts |
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
 | `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (below) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct`. pytest sessions are not series |
@@ -125,9 +128,9 @@ Exit codes: 0 done, 1 refused or failed, 2 usage or config error, 3 waiting (re-
 | `relaunch <name> <sha> [--name N] [--note T]...` | At `HANDOFF READY <sha>`, with `<handoffs>/<branch>/HANDOFF.md` naming the sha (the branch's name, not the sprint's: a base brief names this path): pushes the branch as a backup, stops the session, closes its status file, writes the continuation, launches the next session in the same worktree. Resumable |
 | `check-goldens <name> [--allowed FILE]` | The branch's golden moves since `merge-base(main, HEAD)`, judged against `<control>/allowed/<branch>.toml`. Globs are fnmatch (`*` spans folders); `**/`, and `*/` as a whole folder, also match no folder (`*/sidecar` takes a top-level `sidecar`). Exit 1 on a move not allowed, 2 on a bad allowed file. A repo with `goldens = []` needs no allowed file: it passes with "no goldens declared for <repo>" |
 | `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
-| `record [--plan P] ["<text>"] [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing |
+| `record [--plan P] ["<text>"] [--ask ID]... [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing. `--ask` marks a question ruled and ends the line with `(ask <id>)` |
 | `report <name>` | The session's last `Control session:` text, with its transcript and time (land and relaunch read the latest that gives their verdict) |
-| `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or the commands to start one), inbox and open asks, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
+| `orient [--plan P] [--mark-seen]` | Where a plan stands, for control starting or waking: its files to read and the kit command, its Status and Items, live watchers (or the commands to start one), inbox, open asks and picked-up ones without a ruling, the vault's open questions for the plan's repos (age, title, slug; when `[plans] vault` names one), each session (liveness, worktree, branch, phase, the first line of its last report and its age), an older control still running, and "beside you": the other plans' running sessions. Without `--plan` and several plans controlled, it lists them. Read only; `--mark-seen` marks the plan's answers seen |
 | `wake [--plan P] [--dry-run]` | Control's wake in one command: what `orient --plan P --mark-seen` shows (the inbox answers, now marked picked up, and the open asks), then each session of P whose liveness or report changed since the last wake (the busy states working, in tool and background count as one), each with its status file's phase, waiting on and ask and its whole latest report (a report already printed by the last wake is named, not printed again), the sessions gone and unchanged since, and the exact commands for the next watcher. Writes the plan's wake stamp `<state_dir>/wakes/<P>.json` (when, and what each session showed). Read only otherwise; `--dry-run` writes no stamp and marks nothing seen |
 | `finding <slug>` | A vault note printed whole, its Log included, after its path: the slug or a unique prefix, resolved by the note CLI's `path` (the note CLI of the kit's repo) in the vault `[plans] vault` names. Read only. Exit 1 when the slug is unknown or ambiguous (the note CLI's words), 2 when the config names no vault |
 
@@ -146,7 +149,7 @@ The control folder's layout (`factory check` names what is missing):
 
 | Path | Holds | Written by |
 |---|---|---|
-| `STATE.md` | Operating state only: running sessions, standing rulings in force, the RULES file its sessions follow, the next action | control |
+| `STATE.md` | Operating state only: running sessions, standing rulings in force, the RULES file its sessions follow, the next action. No question for the owner: those are registered (`factory ask`) and named by id | control |
 | `DECISIONS.md` | `- YYYY-MM-DD HH:MM <ruling>`, one line each; the plan's archive when it closes | `factory record`, `relaunch`, `land` |
 | `status/<session>.md` | Each session's status | the session; `relaunch` and `land` close it |
 | `briefs/` | `<sprint>.md` base briefs; `<session>.md` continuations | control; `relaunch` |
@@ -197,6 +200,64 @@ The starter's own land gate is the kit suite, run through the gate with a series
 at the commit: `cd tools && GATE_SERIES="factory kit" <gate> python3 -m unittest discover -s factory/tests -t .`
 (about a minute, one slot).
 
+## Questions for the owner
+
+Control registers every question for the owner with `factory ask` when it arises, in plain words. The owner answers it on
+a page, or in the conversation. Design and decisions: `docs/sprints/center/k2-questions.md`.
+
+**What one holds.** The names are those of a brief's `decisions`, so a brief writer copies them:
+
+| Field | `weight: large` | `weight: small` | |
+|---|---|---|---|
+| `question`, `recommended`, `because`, `sources` | needed | needed | `recommended` is an option's id; for a small one without options, the id of the answer to accept (`yes`) |
+| `why_now`, `options`, `evidence`, `waiting_costs`, `discuss` | needed | may | `options`: two or more, each `id`, `label`, `result`; `evidence` and `sources` are lists |
+| `say` | may | needed | the recommended answer as a sentence |
+| `recommended_by` | may | may | whose recommendation, when not control's; filled in with the session's name when another session asks |
+| `short`, `letter`, `road`, `invented`; on an option `fact`, `also`, `no_work`, `road` | may | may | what the pages can use (the brief's `format-requests.md`) |
+
+**A stored question never changes,** so an answer cannot land on options it was not given for. The same content again is
+the same question. Other content under the same open question, or `--replace ID`, closes the old one and gives a new id.
+
+**States:** `open`; `answered` (not read yet); `picked_up` (read by `wake`, `orient --mark-seen` or `inbox --mark-seen`);
+`ruled` (`factory record --ask`, with or without an answer before it); `withdrawn`; `replaced`. A question whose answer
+nobody has read cannot be withdrawn, replaced or ruled on, and a session's answer does not replace an unread one from a
+page.
+
+**The JSON** that `asks --json` (a list), `asks show --json`, `ask --json` and `answer --json` (one object) give, also under
+`asks` in `status --json`. These keys are always there, times in epoch seconds:
+
+| Key | Value |
+|---|---|
+| `id`, `session`, `plan`, `created`, `replaces` | `replaces`: the earlier question's id or null |
+| `form` | `full`; `short` (the flags); `line` (a worker's `ask:` line) |
+| `state` | as above |
+| `weight`, `question`, `options`, `recommended` | null or empty where the form has none; the short form's options have the ids `1`, `2`, … |
+| `recommendation`, `impact` | the short form's texts, else empty |
+| `answered` | whether there is an answer, read or not |
+| `answer` | null, or `text` (the option's label and the words), `option`, `words`, `from`, `by`, `at`, `picked_up_at` |
+| `ruling` | null, or `at`, `text` |
+| `closed` | null, or `at`, `how` (`withdrawn`, `replaced`), `reason`, `replaced_by` |
+
+The other fields of the first table are there when the question has them.
+
+**A page's host** reads with `asks --all --json` or `asks show ID --json`, and answers with
+
+```
+echo '{"option": "paint", "words": "but in green"}' | factory answer ID --from owner-page --file - --json
+```
+
+which prints the question again, now `answered`. Refused, it exits 1 and prints `{"refused": "<why>", "state": "<the
+question's state, or null when there is none>"}`.
+
+**Where an answer came from** is in `from`: `owner-page`, `status-page`, `command-line`, or null (written before this was
+recorded); `by` names the Claude session that ran the command. The kit looks at the processes above the command: inside a
+Claude session `--from owner-page` is refused and `by` is filled in. So the host runs outside any session: in a terminal,
+a tmux session or a service.
+- It proves that a session using the kit as documented cannot pass for the owner's page.
+- It does not prove that the owner clicked. Every process on this machine runs as the same user; one that means to can
+  write the answer file itself, post to the status page, or start a command outside its session. The record tells sources
+  apart. It is not a signature.
+
 ## The status page
 
 `factory ui` serves the page and `/api/state`, the snapshot `factory status --json` prints. Every request reads the
@@ -213,7 +274,8 @@ restart; the page writes nothing but the owner's answers.
   (series of the timing log past `nightly.drift_pct` of their median, by at least the nightly's floors), plans without control ("Other plans", shown as
   before), the sessions and asks of no controlled plan, and every decision and milestone with a filter.
 
-An answer typed in any box is stamped with its ask's plan and reaches that plan's control (`inbox --plan P`,
+A question shows its reasons, a button per option (press it, add words if you like, send) and, once answered, the
+answer and where it came from. An answer sent from any box is stamped with its ask's plan and reaches that plan's control (`inbox --plan P`,
 `orient --plan P`, and `watch --plan P` wakes on it). The server reads `ui.html` at every request but runs the Python
 it started with: after an update of the kit, restart it (stop it by its PID, run `factory ui` again), or a new page
 meets an old snapshot.

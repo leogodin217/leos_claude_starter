@@ -186,7 +186,7 @@ def origin(answer: dict) -> str:
         return "the status page"
     if source == COMMAND_LINE:
         return f"the command line, by {by}" if by else "the command line, outside any session"
-    return "where from was not recorded"
+    return "a source that was not recorded"
 
 
 def answered_by(answer: dict) -> str:

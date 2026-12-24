@@ -313,12 +313,14 @@ class PageTests(VaultKit):
           const send = {dataset: {send: ""}, closest: q => q === ".ask" ? card : null};
           const click = async target => { for (const fn of listeners.click) await fn({target}); };
           await click(button); out.pressed = button.set["aria-pressed"];
+          document.activeElement = {blur() { out.left = true; }};  // the Send button: with focus inside, no redraw
           await click(send);
           ta.value = ""; await click(send); out.empty = msg.textContent;
           await click(button); await click(button); await click(send); out.takenBack = posted.length;
           out.posted = posted;
         """)
         self.assertEqual(el["pressed"], "true")
+        self.assertTrue(el["left"], "the button lets go of the focus, so the card is drawn again as answered")
         self.assertEqual(el["posted"], [{"id": "x", "option": "paint", "answer": "in green"}])
         self.assertEqual(el["empty"], "Choose or write an answer first.")
         self.assertEqual(el["takenBack"], 1, "pressed twice is not chosen")

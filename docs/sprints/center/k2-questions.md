@@ -117,7 +117,8 @@ as `record` is today.
 
 `status`, `orient`, `wake`, `inbox`, `watch` and the page show the fields of §1, and beside each answer where it came
 from. `orient` (and so `wake`) also lists each registered question that was picked up and has no ruling, so an answer
-read just before a context ends is not forgotten.
+read just before a context ends is not forgotten. The list of decisions says "Owner answered" only for an answer from a
+page. Until now it said so for every answer, a session's too.
 
 ## 4. The question as JSON
 
@@ -163,7 +164,8 @@ open* is K4's to say.
 | `factory answer` in a Claude session | `command-line` | the session's name, or `unnamed session` |
 | `factory answer` in a plain terminal | `command-line` | null |
 
-The kit looks at the processes above the command. `--from owner-page` is refused when a Claude session is among them, so
+The kit looks at the processes above the command, up to the tmux server: that one keeps the command line of whatever
+session started it, so a host in a tmux window would otherwise look like a Claude session. `--from owner-page` is refused when a Claude session is among them, so
 a session that answers for the owner by the normal way is always recorded as itself.
 
 **It proves:** no session that uses the kit as documented can pass for the owner's page, by mistake or by habit.

@@ -161,6 +161,7 @@ class AskTests(Asked):
             self.assertEqual(code, 1)
             self.assertIn(words, out)
         self.assertEqual(self.factory("ask", "--file", str(self.root / "none.json"))[0], 1)
+        self.assertIn("must be texts", self.factory("ask", "--file", self.file({**LARGE, "session": 5}))[1])
         self.assertFalse(self.cfg.asks_dir.exists())
 
     def test_a_question_needs_a_session_and_a_plan_that_agree(self):
@@ -511,7 +512,7 @@ class BeforeTests(Asked):
         self.write(self.cfg.answers_dir, self.OLD_ANSWER, self.WITH_PLAN)
         code, out = self.factory("inbox", "--plan", "fin")
         self.assertIn("[e4d99ff7da4f] tst-b: Yes.\n    asked: May item 3 move? Recommend: yes.\n"
-                      "    from: where from was not recorded", out)
+                      "    from: a source that was not recorded", out)
         self.assertEqual(self.listed("--all"), {"e4d99ff7da4f": "answered"})
         v = self.show("125c")
         self.assertEqual((v["state"], v["form"], v["plan"], v["question"]), ("picked_up", "line", None, self.OLD_ANSWER["ask"]))

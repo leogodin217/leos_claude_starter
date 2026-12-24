@@ -268,7 +268,7 @@ const rec = (label, text) => text ? `<div class="rec">${esc(label)}: ${esc(text)
 // A small question without options has one choice: its recommended answer.
 const choices = a => a.options.length ? a.options : a.say ? [{id: a.recommended, label: a.say, result: ""}] : [];
 const cameFrom = x => x.from === "owner-page" ? "the owner's page" : x.from === "status-page" ? "the status page"
-  : x.from === "command-line" ? `the command line${x.by ? ", by " + x.by : ""}` : "where from was not recorded";
+  : x.from === "command-line" ? `the command line${x.by ? ", by " + x.by : ""}` : "a source that was not recorded";
 
 function renderAsks(asks, empty) {
   if (!asks.length) return `<p class="empty">${esc(empty)}</p>`;
@@ -493,7 +493,7 @@ document.addEventListener("click", async e => {
   msg.textContent = "Sending…";
   const r = await fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"},
                                         body: JSON.stringify({id: card.dataset.id, option, answer: ta.value})});
-  if (r.ok) { delete drafts[card.dataset.id]; delete picked[card.dataset.id]; msg.textContent = "Saved for control."; ta.blur(); setTimeout(refresh, 300); }
+  if (r.ok) { delete drafts[card.dataset.id]; delete picked[card.dataset.id]; msg.textContent = "Saved for control."; document.activeElement?.blur(); setTimeout(refresh, 300); }
   else { msg.textContent = `Not saved: ${(await r.json()).error || r.status}`; }
 });
 document.addEventListener("click", e => {
