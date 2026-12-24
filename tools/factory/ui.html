@@ -79,23 +79,43 @@
   .mini time { color: var(--muted); text-align: right; font-variant-numeric: tabular-nums; }
   .ask { border: 1px solid var(--line); border-left: 3px solid var(--warn); border-radius: 6px;
          padding: 10px 12px; margin-bottom: 10px; }
-  .ask.answered { border-left-color: var(--done); opacity: .75; }
+  .ask.answered { border-left-color: var(--done); }
   .ask .who { font-size: 12px; color: var(--muted); }
   .ask .q { margin: 4px 0 8px; white-space: pre-wrap; }
   .ask .rec { font-size: 13px; color: var(--muted); margin-bottom: 6px; }
   .ask .given { font-size: 13px; margin-bottom: 6px; }
-  .ask .opts button { text-align: left; }
-  .ask .opts button small { display: block; color: var(--muted); }
-  .ask .opts button[aria-pressed="true"] { border-color: var(--fill); box-shadow: inset 0 0 0 1px var(--fill); }
-  .ask .opts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
-  .ask textarea { width: 100%; min-height: 54px; resize: vertical; font: inherit; color: inherit;
+  .ask .opts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .ask .opt { display: flex; gap: 8px; align-items: baseline; border: 1px solid var(--line); border-radius: 4px;
+              background: var(--bg); padding: 5px 10px 5px 8px; font-size: 13px; cursor: pointer; overflow-wrap: anywhere; }
+  .ask .opt small { display: block; color: var(--muted); }
+  .ask .opt input { margin: 0; accent-color: var(--fill); flex: none; position: relative; top: 1px; scroll-margin: 40px 0 170px; }
+  .ask .opt:has(input:checked) { border-color: var(--fill); }
+  .ask .opt:has(input:focus-visible) { outline: 2px solid var(--fill); outline-offset: 1px; }
+  .ask .opt input:focus-visible { outline: none; }
+  .ask .hint { font-size: 13px; color: var(--muted); }
+  .ask .how { margin-bottom: 6px; }
+  /* Below a long list of options the button would be out of sight: it stays at the window's edge until it is reached. */
+  .ask .send { padding: 8px 0; font-size: 13px; overflow-wrap: anywhere; }
+  .ask .send:has(.primary) { position: sticky; bottom: 0; background: var(--panel); }
+  .ask .send .row { flex-wrap: wrap; margin: 0; }
+  .ask .send .primary { font-size: 14px; font-weight: 600; padding: 6px 14px; text-align: left; }
+  .ask .send .primary[aria-disabled="true"] { opacity: .6; cursor: default; }
+  .ask .note { margin-bottom: 6px; white-space: pre-wrap; }
+  .ask .note:last-child { margin-bottom: 0; }
+  .ask .note.saved b { color: var(--done); }
+  .ask .note.refused b { color: var(--bad); }
+  .ask .words { display: block; font-size: 13px; color: var(--muted); margin-bottom: 8px; }
+  .ask .unsent { white-space: pre-wrap; margin: 6px 0; font-size: 13px; }
+  .ask:focus, .asks:focus { outline: none; }
+  .ask:focus-visible, .asks:focus-visible { outline: 2px solid var(--fill); outline-offset: 2px; }
+  .unseen { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  .ask textarea { display: block; width: 100%; min-height: 54px; resize: vertical; font: inherit; color: var(--ink);
                   background: var(--bg); border: 1px solid var(--line); border-radius: 4px; padding: 6px; }
   button { font: inherit; font-size: 13px; border: 1px solid var(--line); background: var(--bg); color: var(--ink);
            border-radius: 4px; padding: 3px 10px; cursor: pointer; }
   button.primary { background: var(--fill); border-color: var(--fill); color: #fff; }
   button:focus-visible, textarea:focus-visible, input:focus-visible { outline: 2px solid var(--fill); outline-offset: 1px; }
   .row { display: flex; gap: 8px; align-items: center; margin-top: 6px; }
-  .row .msg { font-size: 12px; color: var(--muted); }
 
   .dec { padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 13px; }
   .dec:last-child { border-bottom: 0; }
@@ -152,10 +172,11 @@
 </header>
 <div class="err" id="err"></div>
 <div class="problems" id="problems" role="alert" hidden></div>
+<div class="unseen" id="said" role="status"></div>
 <div id="controlled"></div>
 <main>
   <div class="col">
-    <section aria-labelledby="h-asks"><h2 id="h-asks">Decisions needed <span class="count" id="n-asks"></span></h2><div id="asks" class="asks"></div></section>
+    <section aria-labelledby="h-asks"><h2 id="h-asks">Decisions needed <span class="count" id="n-asks"></span></h2><div id="asks" class="asks" tabindex="-1"></div></section>
     <section aria-labelledby="h-night" id="night-sec" hidden><h2 id="h-night">Nightly <span class="count" id="n-night"></span></h2><div id="nightly"></div></section>
     <section aria-labelledby="h-plans"><h2 id="h-plans">Progress</h2><div id="plans"></div></section>
   </div>
@@ -171,9 +192,13 @@
 const ATTN = new Set(["blocked", "dead", "long tool", "stale", "needs input"]);
 const BAD = new Set(["blocked", "dead"]);
 const DONE = new Set(["done", "complete", "completed", "merged", "accepted", "resolved"]);
-const drafts = {};  // per question, until sent: the words typed
-const picked = {};  // and the option pressed
+const drafts = {};   // per question, until saved: the words typed
+const picked = {};   // and the option chosen
+const sending = {};  // the answer is on its way
+const notes = {};    // what became of it: {saved, text, at}, until the question shows an answer from `at` or later
+const seen = {};     // every question as it was last read, for those that leave while they hold one of these
 let snap = null;
+let asked = 0, got = 0;  // reads of the state, so that a slow one does not bring back an older state
 let planKeys = "";
 
 const $ = id => document.getElementById(id);
@@ -270,20 +295,102 @@ const choices = a => a.options.length ? a.options : a.say ? [{id: a.recommended,
 const cameFrom = x => x.from === "owner-page" ? "the owner's page" : x.from === "status-page" ? "the status page"
   : x.from === "command-line" ? `the command line${x.by ? ", by " + x.by : ""}` : "a source that was not recorded";
 
-function renderAsks(asks, empty) {
-  if (!asks.length) return `<p class="empty">${esc(empty)}</p>`;
-  return asks.map(a => `<div class="ask${a.answered ? " answered" : ""}" data-id="${esc(a.id)}">
-      <div class="who">${esc(a.session)} · ${esc(a.id)}${a.answered ? " · answered, waiting for control" : ""}</div>
-      <div class="q">${esc(a.question)}</div>
+const words = id => (drafts[id] || "").trim();
+const unsent = id => picked[id] !== undefined || words(id) !== "";
+const label = (a, id) => (choices(a).find(o => o.id === id) || {label: id}).label;
+const toControl = a => `control${a.plan ? " of " + a.plan : ""}`;
+const noteHtml = n => n ? `<div class="note ${n.saved ? "saved" : "refused"}"><b>${n.saved ? "Saved" : "Not saved"}</b> ${esc(n.text)}</div>` : "";
+
+// Above the choice, always: that it does not send.
+function howTo(a) {
+  const some = choices(a).length > 0;
+  const saved = !a.answered ? "" : `${a.state === "picked_up" ? "Control has read this answer." : "This answer is saved."} To replace it, ${some ? "choose or write" : "write"} another. `;
+  return `<div class="hint how" id="how-${esc(a.id)}">${saved}${some ? "Choosing does not send yet: the button to send appears below your choice." : "The button to send appears below once you write."}</div>`;
+}
+
+// Below the choice: what became of the last answer, and the button that sends the next one.
+function sendBox(a) {
+  const id = a.id, note = noteHtml(notes[id]), some = choices(a).length > 0;
+  if (!unsent(id)) return note;
+  const chosen = picked[id] !== undefined, both = chosen && words(id);
+  const what = chosen ? `: ${label(a, picked[id])}${both ? " + your words" : ""}` : " your words";
+  const button = sending[id] ? `Sending${what}…` : `${a.answered ? "Replace the answer with" : "Send"}${what}`;
+  const goes = both ? "Your choice and your words both go" : chosen ? "Your choice goes" : some ? "Only your words go, with nothing chosen," : "Your words go";
+  return `${note}<div class="row"><button class="primary" type="button" data-part="send"${sending[id] ? ' aria-disabled="true"' : ""}>${esc(button)}</button>
+      ${chosen ? `<button type="button" data-part="clear">Clear the choice</button>` : ""}
+      <span class="hint">Not sent yet. ${goes} to ${esc(toControl(a))}.</span></div>`;
+}
+
+function askCard(a) {
+  const some = choices(a).length > 0;
+  const send = `<div class="send">${sendBox(a)}</div>`;
+  const box = `<label class="words">${some ? "Add words to your choice, or answer in your own words" : "Your answer"}<textarea data-part="words" aria-describedby="q-${esc(a.id)}">\n${esc(drafts[a.id] || "")}</textarea></label>`;
+  return `<div class="ask${a.answered ? " answered" : ""}" data-id="${esc(a.id)}" role="group" aria-labelledby="q-${esc(a.id)}" tabindex="-1">
+      <div class="who">${esc(a.session)} · ${esc(a.id)}${!a.answered ? "" : a.state === "picked_up" ? " · answered, read by control" : " · answered, waiting for control"}</div>
+      <div class="q" id="q-${esc(a.id)}">${esc(a.question)}</div>
       ${a.answer ? `<div class="given">Answer: ${esc(a.answer.text)} <span class="rec">(${esc(cameFrom(a.answer))})</span></div>` : ""}
       ${rec("Why now", a.why_now)}${rec("Recommends", a.recommendation)}${rec("Impact", a.impact)}
-      ${choices(a).length ? `<div class="opts">${choices(a).map(o => `<button type="button" data-opt="${esc(o.id)}" aria-pressed="${picked[a.id] === o.id}">${esc(o.label)}${o.id === a.recommended ? " (recommended)" : ""}${o.result ? `<small>${esc(o.result)}</small>` : ""}</button>`).join("")}</div>` : ""}
+      ${howTo(a)}
+      ${some ? `<div class="opts" role="radiogroup" aria-labelledby="q-${esc(a.id)}" aria-describedby="how-${esc(a.id)}">${choices(a).map(o => `<label class="opt"><input type="radio" name="opt-${esc(a.id)}" value="${esc(o.id)}" data-part="opt:${esc(o.id)}"${picked[a.id] === o.id ? " checked" : ""}><span>${esc(o.label)}${o.id === a.recommended ? " (recommended)" : ""}${o.result ? `<small>${esc(o.result)}</small>` : ""}</span></label>`).join("")}</div>${send}${box}` : `${box}${send}`}
       ${rec(a.recommended_by ? `Why (recommended by ${a.recommended_by})` : "Why", a.because)}${rec("Evidence", (a.evidence || []).join(" "))}
       ${rec("Settles", a.decides > 1 ? `${a.decides} things at once; the whole list: ${a.whole_list}` : "")}${rec("Also touches", a.touches)}
       ${rec("If you wait", a.waiting_costs)}${rec("Discuss with", a.discuss)}
-      <textarea aria-label="Answer for ${esc(a.session)}" placeholder="Your answer">${esc(drafts[a.id] || "")}</textarea>
-      <div class="row"><button class="primary" type="button" data-send>${a.answered ? "Replace answer" : `Send to control${a.plan ? " of " + esc(a.plan) : ""}`}</button><span class="msg"></span></div>
-    </div>`).join("");
+    </div>`;
+}
+
+// A question that takes no answer any more, while it holds something the owner has not seen the end of.
+function leftCard(a) {
+  const id = a.id, n = notes[id];
+  const lost = [picked[id] === undefined ? "" : label(a, picked[id]), words(id)].filter(Boolean).join("\n");
+  return `<div class="ask" data-id="${esc(id)}" role="group" aria-labelledby="q-${esc(id)}" tabindex="-1">
+      <div class="who">${esc(a.session)} · ${esc(id)} · takes no answer any more</div>
+      <div class="q" id="q-${esc(id)}">${esc(a.question)}</div>
+      ${noteHtml(n)}
+      <div class="rec">${n && n.saved ? "Control has read the answer, or the session that asked has moved on." : "It was settled, withdrawn or replaced, or the session that asked has moved on."}</div>
+      ${lost ? `<div class="unsent"><b>Your answer that was not sent:</b>\n${esc(lost)}</div>` : ""}
+      <button type="button" data-part="close">Remove from this page</button>
+    </div>`;
+}
+
+// Every list of questions on the page: the id of its element, and its HTML.
+function askLists() {
+  const mine = new Set(snap.controlled.map(p => p.short_name)), here = new Set(snap.asks.map(a => a.id));
+  const left = Object.values(seen).filter(a => !here.has(a.id) && (unsent(a.id) || notes[a.id]));
+  const html = (asks, gone, empty) => gone.map(leftCard).join("") + (asks.map(askCard).join("") || `<p class="empty">${esc(empty)}</p>`);
+  return [...snap.controlled.map(p => [pid(p, "asks"), html(p.asks, left.filter(a => a.plan === p.short_name), "Nothing waiting on you.")]),
+          ["asks", html(snap.asks.filter(a => !mine.has(a.plan)), left.filter(a => !mine.has(a.plan)),
+                        mine.size ? "Nothing outside the plans above." : "Nothing waiting on you.")]];
+}
+
+// Only a list that changed is written, so the box being typed in is left alone.
+function drawAsks() {
+  for (const [id, html] of askLists()) {
+    const el = $(id);
+    if (el.drawn !== html) { el.innerHTML = html; el.drawn = html; }
+  }
+}
+
+// After a choice or a letter the browser shows it already; only what stands by the send button follows.
+function followCard(card) {
+  card.querySelector(".send").innerHTML = sendBox(seen[card.dataset.id]);
+  for (const [id, html] of askLists()) $(id).drawn = html;
+}
+
+// Runs `draw` and puts the keyboard's focus back where it was, by the question and the part of its card (`to`: another
+// part), with the caret and the heights of the text boxes. A part that is gone leaves it on the card, a card on its list.
+function keepingPlace(draw, to) {
+  const on = document.activeElement, card = on && on.closest && on.closest(".ask");
+  const id = card && card.dataset.id, list = card && card.closest(".asks").id;
+  const caret = card && on.tagName === "TEXTAREA" ? [on.selectionStart, on.selectionEnd, on.selectionDirection] : null, top = on && on.scrollTop;
+  const heights = {};
+  for (const t of document.querySelectorAll(".ask textarea")) heights[t.closest(".ask").dataset.id] = t.style.height;
+  draw();
+  for (const t of document.querySelectorAll(".ask textarea")) t.style.height = heights[t.closest(".ask").dataset.id] || "";
+  if (!card || on.isConnected) return;
+  const now = [...document.querySelectorAll(".ask")].find(c => c.dataset.id === id);
+  const part = now && [...now.querySelectorAll("[data-part]")].find(e => e.dataset.part === (to || on.dataset.part));
+  (part || now || $(list))?.focus({preventScroll: true});
+  if (part && caret) { part.setSelectionRange(...caret); part.scrollTop = top; }
 }
 
 function decisionRows(list) {
@@ -344,7 +451,7 @@ function planSkeleton(p) {
       <div>
         <h3>Status</h3><div class="ptext" id="${pid(p, "status")}"></div>
         <h3>Items</h3><div id="${pid(p, "items")}"></div>
-        <h3>Decisions needed <span class="count" id="${pid(p, "nasks")}"></span></h3><div class="asks" id="${pid(p, "asks")}"></div>
+        <h3>Decisions needed <span class="count" id="${pid(p, "nasks")}"></span></h3><div class="asks" id="${pid(p, "asks")}" tabindex="-1"></div>
         <h3>Open questions <span class="count" id="${pid(p, "nq")}"></span></h3><div id="${pid(p, "questions")}"></div>
       </div>
       <div>
@@ -403,8 +510,6 @@ function renderControlled(list) {
     $(pid(p, "status")).innerHTML = p.status_text ? md(p.status_text) : `<span class="empty">The plan note has no ## Status section.</span>`;
     $(pid(p, "items")).innerHTML = planItems(p);
     $(pid(p, "nasks")).textContent = open || "";
-    const asksEl = $(pid(p, "asks"));
-    if (!asksEl.contains(document.activeElement)) asksEl.innerHTML = renderAsks(p.asks, "Nothing waiting on you.");
     const qs = p.questions || [];
     $(pid(p, "nq")).textContent = qs.length || "";
     $(pid(p, "questions")).innerHTML = planQuestions(qs);
@@ -461,18 +566,33 @@ function render() {
   $("sessions").innerHTML = renderSessions(shared);
   if (wasOpen) document.querySelector('details.recent[data-key="shared"]').open = true;
   $("n-asks").textContent = sharedAsks.filter(x => !x.answered).length || "";
-  const asksEl = $("asks");
-  if (!asksEl.contains(document.activeElement)) asksEl.innerHTML = renderAsks(sharedAsks, mine.size ? "Nothing outside the plans above." : "Nothing waiting on you.");
+  drawAsks();
   $("decisions").innerHTML = renderDecisions(s.decisions);
 }
 
+// What a new state says of the answers this page sent.
+function settle(asks) {
+  for (const a of asks) {
+    seen[a.id] = a;
+    const n = notes[a.id];
+    if (!n || !a.answer || a.answer.at < n.at) continue;
+    delete notes[a.id];
+    if (!n.saved && (a.answer.option ?? undefined) === picked[a.id] && (a.answer.words || "") === words(a.id)) forget(a.id);  // it had arrived
+  }
+}
+
 async function refresh() {
+  const mine = ++asked;
   try {
     const r = await fetch("/api/state");
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
-    snap = await r.json();
+    const s = await r.json();
+    if (mine < got) return;
+    got = mine;
+    snap = s;
     $("err").textContent = "";
-    render();
+    settle(snap.asks);
+    keepingPlace(render);
   } catch (e) {
     $("err").textContent = `Cannot read state: ${e.message}`;
   }
@@ -480,30 +600,67 @@ async function refresh() {
 
 // Every answer box, in a plan's section or the shared one, posts the same way: the server stamps the
 // answer with the ask's plan, and that plan's control picks it up.
+const cardOf = e => e.target.closest && e.target.closest(".ask");
+const say = text => { $("said").textContent = text; };  // for a screen reader: a redrawn card is not read out
+const forget = id => { delete drafts[id]; delete picked[id]; };
+
 document.addEventListener("input", e => {
-  const card = e.target.closest && e.target.closest(".ask");
-  if (card && e.target.tagName === "TEXTAREA") drafts[card.dataset.id] = e.target.value;
+  const card = cardOf(e);
+  if (!card || e.target.tagName !== "TEXTAREA") return;
+  drafts[card.dataset.id] = e.target.value;
+  const top = e.target.getBoundingClientRect().top;
+  followCard(card);
+  scrollBy(0, e.target.getBoundingClientRect().top - top);  // the button that appears above does not push the box away
+});
+document.addEventListener("change", e => {
+  const card = cardOf(e);
+  if (!card || e.target.type !== "radio") return;
+  const id = card.dataset.id;
+  picked[id] = e.target.value;
+  followCard(card);
+  const option = e.target.closest(".opt");
+  option.style.scrollMarginBottom = `${card.querySelector(".send").offsetHeight}px`;
+  option.scrollIntoView({block: "nearest"});  // not under the button
+  say(`Chosen: ${label(seen[id], picked[id])}. Not sent yet.`);
 });
 document.addEventListener("click", async e => {
-  const card = e.target.closest && e.target.closest(".ask");
-  if (!card) return;
-  const ta = card.querySelector("textarea");
-  const opt = e.target.closest("[data-opt]");
-  if (opt) {  // pressed again, it is taken back
-    picked[card.dataset.id] = picked[card.dataset.id] === opt.dataset.opt ? undefined : opt.dataset.opt;
-    for (const b of card.querySelectorAll("[data-opt]")) b.setAttribute("aria-pressed", String(b.dataset.opt === picked[card.dataset.id]));
-    return;
-  }
-  if (e.target.dataset.send === undefined) return;
-  const msg = card.querySelector(".msg");
-  const option = picked[card.dataset.id];
-  if (!ta.value.trim() && option === undefined) { msg.textContent = card.querySelector("[data-opt]") ? "Choose or write an answer first." : "Write an answer first."; return; }
-  msg.textContent = "Sending…";
-  const r = await fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"},
-                                        body: JSON.stringify({id: card.dataset.id, option, answer: ta.value})});
-  if (r.ok) { delete drafts[card.dataset.id]; delete picked[card.dataset.id]; msg.textContent = "Saved for control."; document.activeElement?.blur(); setTimeout(refresh, 300); }
-  else { msg.textContent = `Not saved: ${(await r.json()).error || r.status}`; }
+  const card = cardOf(e), part = card && e.target.dataset.part;
+  if (!part) return;
+  const id = card.dataset.id;
+  if (part === "clear") {
+    const was = picked[id];
+    delete picked[id];
+    keepingPlace(drawAsks, `opt:${was}`);
+    say("The choice is cleared. Nothing was sent.");
+  } else if (part === "close") {
+    forget(id);
+    delete notes[id];
+    keepingPlace(drawAsks);
+  } else if (part === "send" && !sending[id] && unsent(id)) await send(id);
 });
+
+async function send(id) {
+  const option = picked[id], typed = drafts[id] || "";
+  sending[id] = true;
+  delete notes[id];
+  keepingPlace(drawAsks);
+  try {
+    const r = await fetch("/api/answer", {method: "POST", headers: {"Content-Type": "application/json"},
+                                          body: JSON.stringify({id, option, answer: typed})});
+    const said = await r.json();
+    if (r.ok) {
+      notes[id] = {saved: true, text: `for ${toControl(seen[id])}: ${said.answer}`, at: said.at};
+      if (picked[id] === option) delete picked[id];  // what was changed meanwhile is the next answer
+      if ((drafts[id] || "") === typed) delete drafts[id];
+    } else notes[id] = {text: `because: ${said.error || r.status}`, at: Infinity};
+  } catch (e) {  // it may have arrived all the same: then a later state shows it
+    notes[id] = {text: `as far as this page knows: its server did not answer (${e.message}).`, at: snap.now};
+  }
+  delete sending[id];
+  keepingPlace(drawAsks);
+  say(`${notes[id].saved ? "Saved" : "Not saved"} ${notes[id].text}`);
+  await refresh();
+}
 document.addEventListener("click", e => {
   if (!(e.target.classList && e.target.classList.contains("more"))) return;
   const d = e.target.closest(".dec"); const src = d.querySelector(".src").outerHTML;
