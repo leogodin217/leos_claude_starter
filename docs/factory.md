@@ -440,7 +440,7 @@ such file is not stopped: there the brief has to ask.
 
 `factory ui` serves the page and `/api/state`, the snapshot `factory status --json` prints. Every request reads the
 files again, the plan notes included (`Config.fresh`), so a plan's new Items or a newly controlled plan show without a
-restart. Within one request, and within one command, each note is read once (`Config.notes`); the page writes nothing but the owner's answers.
+restart. Within one request, and within one command, each note is read once (`Config.notes`; `record` reads the note it changes again, just before); the page writes nothing but the owner's answers.
 
 - **A section per controlled plan**, at the top: the short name, title and progress (items done), control's liveness,
   whether it listens for answers (and if not why), and the plan's live watchers, or the workers nobody watches; the plan note's Status
@@ -466,9 +466,9 @@ hold a command, so a page does not show it):
 | Key | Value |
 |---|---|
 | `beat.at` | the last sign of life, epoch seconds |
-| `beat.turn_started` | when the turn under way began: since when a session works, also between two commands. Null outside a turn, and when no hook saw the start. Read it only while the session works: a turn that was interrupted or failed has no end Claude Code tells, so it can stand beside `idle` |
-| `beat.tool_started` | since when it is in its present command, null when it is in none |
-| `watching` | true when its turn is over and nothing of it runs but its `factory watch`: control that waits for its sessions. `liveness` is then `background`, for as long as it takes |
+| `beat.turn_started` | when the turn under way began: since when a session works, also between two commands. Null outside a turn, and when no hook saw the start. Read it only while the session works. No hook tells that a turn was interrupted (Esc) or failed: such a session keeps it, and after Esc counts as working until it is `stale` or `long tool`; the next prompt starts a new turn |
+| `beat.tool_started` | since when it is in its present command. Read it only while `liveness` is `in tool` or `long tool`: no hook tells that a command failed or was interrupted, so it can stand longer |
+| `watching` | true when its turn is over and nothing of it runs but its `factory watch`: control that waits for its sessions. `liveness` is then `background` for as long as it takes, unless the screen says `blocked` |
 
 ## Installing the hooks
 

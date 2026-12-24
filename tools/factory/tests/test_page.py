@@ -172,6 +172,7 @@ class PageTests(VaultKit):
         self.assertEqual(next(s for s in snap["sessions"] if s["name"] == "tst-p")["plan"], None)
         self.assertIn("shared question?", [q["question"] for q in snap["asks"] if q["plan"] is None])
         self.assertEqual(sorted(p["slug"] for p in snap["plans"]), ["o", "plain", "the-plan"])
+        self.assertNotIn("status_text", snap["plans"][0], "a controlled plan's stands in its section")
         self.assertEqual([(r["series"], round(r["wall_change_pct"])) for r in snap["timings"]["drift"]],
                          [("make test", 100)])
 

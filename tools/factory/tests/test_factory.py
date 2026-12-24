@@ -179,16 +179,21 @@ class BeatTests(Tmp):
             self.assertEqual(after("PreToolUse", 90), ("unknown", "in-tool"), "the hooks came in the middle of a turn")
             self.assertEqual(after("PostToolUse", 95), ("unknown", "working"))
             self.assertEqual(after("Stop", 100), (None, "idle"))
-            self.assertEqual(after("UserPromptSubmit", 200), (200, "working"))
+            self.assertEqual(after("UserPromptSubmit", 200, prompt_id="p1"), (200, "working"))
             self.assertEqual(after("PreToolUse", 210), (200, "in-tool"))
             self.assertEqual(after("PostToolUse", 220), (200, "working"), "between two commands")
             self.assertEqual(after("SessionStart", 230, source="compact"), (200, "working"), "the same turn goes on")
-            self.assertEqual(after("UserPromptSubmit", 240), (200, "working"), "a prompt into the turn under way")
+            self.assertEqual(after("UserPromptSubmit", 240, prompt_id="p1"), (200, "working"),
+                             "a prompt into the turn under way")
             self.assertEqual(after("Stop", 300), (None, "idle"))
             self.assertEqual(after("PreToolUse", 310), (310, "in-tool"), "a hook refused the end: it works on")
             self.assertEqual(after("Notification", 380, notification_type="idle_prompt"), (310, "idle"),
-                             "interrupted or failed: Claude Code tells no end")
-            self.assertEqual(after("UserPromptSubmit", 400), (400, "working"), "and the next turn is a new one")
+                             "a turn that failed, a minute later: Claude Code told no end")
+            self.assertEqual(after("UserPromptSubmit", 400, prompt_id="p2"), (400, "working"), "the next turn is a new one")
+            after("PreToolUse", 410)
+            self.assertEqual(after("UserPromptSubmit", 19000, prompt_id="p3"), (19000, "working"),
+                             "interrupted with Esc, which no hook tells, and taken up hours later")
+            self.assertEqual(after("UserPromptSubmit", 19100), (19100, "working"), "a Claude Code that gives no id")
             self.assertEqual(after("SessionEnd", 500, reason="exit"), (None, "ended"))
             self.assertEqual(after("SessionStart", 600, source="resume"), (None, "idle"))
             after("UserPromptSubmit", 610)
@@ -253,6 +258,11 @@ class BeatTests(Tmp):
                                  "its turn ended as it should: the words are its own")
         fixed = "∷ Please run /login · API Error: 401\n\n❯ /login\n  ⎿  Login successful\n\n"
         self.assertEqual(self.classify({**base, "state": "idle", "turn_started": 990}, 1090, screen=fixed + self.BOX), "idle")
+        asks = "∷ Please run /login · API Error: 401\n\n" + self.BOX
+        self.assertEqual(self.classify({**base, "state": "needs-input", "turn_started": 990}, 1001, screen=asks), "needs input")
+        self.cfg.screen_patterns = ["usage limit", "Please run /login"]
+        self.assertEqual(state.liveness(self.cfg, {**base, "state": "working"}, True, "❯ what is the usage limit?\n" + asks, 1001),
+                         ("blocked", "screen shows 'Please run /login'"), "whichever of the words are said")
 
     def test_a_session_that_only_reads_or_writes_the_words_is_not_blocked(self):
         base = {"pid": os.getpid(), "pid_started": None, "at": 1000, "turn_started": 990}
@@ -261,7 +271,8 @@ class BeatTests(Tmp):
                        "● Bash(cat screen.txt)\n  ⎿  Please run /login\n\n" + spinner,
                        "● Bash(cat screen.txt)\n  ⎿  a\n     ∷ Please run /login · API Error: 401\n\n" + spinner,
                        "● Please run /login is what it looks for.\n\n" + spinner,
-                       "● The pattern was\n  Please run /login, anywhere.\n\n"):
+                       "● The pattern was\n  Please run /login, anywhere.\n\n",
+                       "● Please run /login is what\n  ⎿  Interrupted · What should Claude do instead?\n\n"):
             with self.subTest(screen):
                 working = {**base, "state": "working"}
                 self.assertEqual(self.classify(working, 1001, screen=screen + self.BOX), "working")
@@ -355,12 +366,18 @@ class BackgroundTests(Tmp):
         state.write_json(self.cfg.watchers_dir / "w.json",
                          {"pid": watcher, "pid_started": state.start_time(watcher), "plan": "fin"})
         self.assertEqual(session(), ("background", True, "its watcher for 300 min"))
+        self.assertEqual(state.sessions(self.cfg)[0].background, ("sleep 61", began[max(began)]), "a page may still look")
         self.assertEqual(session(state="working")[:2], ("working", False), "in a turn, between two commands")
         self.assertEqual(session(state="working", at=time.time() - 3600)[0], "stale", "its silence is not hidden")
         left_running("sleep 62", hours=0.1)
         self.assertEqual(session(), ("background", False, "sleep 62 for 6 min"), "the younger one is what it waits for")
         left_running("sleep 63", hours=2)
         self.assertEqual(session(), ("long tool", False, "background sleep 63 for 120 min (+1 more)"))
+        beside = left_running("sleep 64 & sleep 65", hours=3)  # $! is the second one, and it is the watcher here
+        state.write_json(self.cfg.watchers_dir / "x.json",
+                         {"pid": beside, "pid_started": state.start_time(beside), "plan": "fin"})
+        self.assertEqual(session(), ("long tool", False, "background sleep 64 for 180 min (+2 more)"),
+                         "in one Bash call with a watcher")
 
     def test_real_child_shell_is_seen(self):
         # this process stands in for Claude: a child bash whose cmdline names a shell snapshot

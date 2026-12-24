@@ -286,23 +286,23 @@ def _started_epoch(pid: int) -> float | None:
 def background_shells(pid: int | None, children: dict[int, list[int]],
                       watchers: frozenset[int] = frozenset()) -> tuple[list[tuple[str, float]], list[tuple[str, float]]]:
     """Bash calls of this Claude process still running: (command, started epoch), oldest first; apart from them those that
-    run one of `watchers` (the pids of live `factory watch` processes), which wait for as long as it takes.
+    run nothing but one of `watchers` (the pids of live `factory watch` processes), which wait for as long as it takes.
 
     Claude Code runs each Bash call, background ones included, as a child
     `bash -c source ~/.claude/shell-snapshots/...`; the command itself is that shell's child.
     """
+    def only_watches(p: int) -> bool:
+        below = children.get(p, [])
+        return p in watchers or bool(below) and all(map(only_watches, below))
+
     out, watching = [], []
     for c in children.get(pid or -1, []):
         cmd = _cmdline(c)
         if "shell-snapshots" not in cmd:
             continue  # MCP servers and other helpers
-        grand = children.get(c, [])
+        grand = sorted(children.get(c, []), key=only_watches)  # a command beside a watcher is the one to show
         shown = _cmdline(grand[0]) if grand else "shell"
-        below, look = set(), [c]
-        while look:
-            below.update(look)
-            look = [g for p in look for g in children.get(p, []) if g not in below]
-        (watching if below & watchers else out).append((shown[:160], _started_epoch(c) or time.time()))
+        (watching if only_watches(c) else out).append((shown[:160], _started_epoch(c) or time.time()))
     return sorted(out, key=lambda x: x[1]), sorted(watching, key=lambda x: x[1])
 
 
@@ -485,8 +485,9 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
     """A control's beat takes events of the session that holds the plan only (`control_beat`); `takes_over`: this event
     makes the session that one.
 
-    `turn_started`: when the turn under way began; None once its end was told; missing while no hook saw its start. A turn
-    that is interrupted or fails (no login, a limit) has no end that is told: there it stays, beside state idle later."""
+    `turn_started`: when the turn under way began; None once its end was told; missing while no hook saw its start. The end
+    of a turn that is interrupted or fails (no login, a limit) is never told: there it stays until the next prompt.
+    `prompt_id`: the prompt that turn began with. One typed into a turn under way carries the same id."""
     path = cfg.beats_dir / f"{ident.name}.json"
     beat = read_json(path) or {}
     name = event.get("hook_event_name", "")
@@ -520,8 +521,9 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
     if name in ("Stop", "SessionEnd") or name == "SessionStart" and not compacted:
         beat["turn_started"] = None
     elif name == "UserPromptSubmit":
-        if not beat.get("turn_started") or beat.get("state") not in ("working", "in-tool", "needs-input"):
-            beat["turn_started"] = now  # else the prompt came into a turn under way, and that one goes on
+        prompt = event.get("prompt_id")
+        if not beat.get("turn_started") or not prompt or beat.get("prompt_id") != prompt:
+            beat.update(turn_started=now, prompt_id=prompt)
     elif name in ("PreToolUse", "PostToolUse") and beat.get("turn_started", now) is None:
         beat["turn_started"] = now  # it works again and no prompt was told: a hook kept it from ending its turn
 
@@ -724,6 +726,8 @@ def _ends_with_message(screen: str, words: str) -> bool:
     box = [i for i, line in enumerate(lines) if line.startswith("─" * 10)][-2:]  # around the input box
     talk = lines[:box[0]] if len(box) == 2 else lines
     last = max((i for i, line in enumerate(talk) if line[:1].strip()), default=0)  # what belongs to it is indented
+    if any(re.match(r"\s+⎿\s+Interrupted\b", line) for line in talk[last:]):
+        return False  # by Esc, in the middle of what stands above
     own = re.compile(r"(?:[^\w\s❯]|  ⎿)\s+(?:.* · )?" + re.escape(words))
     return any(own.match(line) for line in talk[last:])
 
@@ -737,14 +741,14 @@ def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: fl
     The words of `screen_patterns` count when Claude Code itself says them at the end of a turn that never ended properly,
     and otherwise only when the session gives no sign of life: it may just be reading or writing them."""
     live, detail = _liveness(cfg, beat, in_tmux, screen, now, shells, status, status_mtime, watching_since)
-    shown = next((p for p in cfg.screen_patterns if p and p in screen), None)
-    if shown is None:
-        return live, detail
-    if live in ("stale", "no heartbeat"):
-        return "blocked", f"screen shows {shown!r}; {detail}"
+    shown = [p for p in cfg.screen_patterns if p and p in screen]
+    if shown and live in ("stale", "no heartbeat"):
+        return "blocked", f"screen shows {shown[0]!r}; {detail}"
     turn_ended = beat is not None and beat.get("turn_started", now) is None
-    if live not in ("ended", "dead", "not running", "needs input") and not turn_ended and _ends_with_message(screen, shown):
-        return "blocked", f"screen shows {shown!r}"
+    if live not in ("ended", "dead", "not running", "needs input") and not turn_ended:
+        for words in shown:
+            if _ends_with_message(screen, words):
+                return "blocked", f"screen shows {words!r}"
     return live, detail
 
 
