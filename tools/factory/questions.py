@@ -12,16 +12,16 @@ from typing import Iterable
 from . import words
 
 NEEDS = {
-    "large": ("question", "why_now", "options", "recommended", "because", "evidence", "waiting_costs", "discuss",
+    "large": ("question", "why_now", "options", "recommended", "because", "evidence", "touches", "waiting_costs", "discuss",
               "sources"),
-    "small": ("question", "recommended", "because", "say", "sources"),
+    "small": ("question", "decides", "recommended", "because", "say", "sources"),
 }
 """What each weight cannot do without."""
 
 TEXTS = ("question", "why_now", "recommended", "because", "say", "waiting_costs", "discuss", "recommended_by", "short",
-         "letter", "invented")
+         "letter", "invented", "touches", "whole_list")
 LISTS = ("evidence", "sources")
-FIELDS = ("weight", "options", "road", *TEXTS, *LISTS)
+FIELDS = ("weight", "options", "road", "decides", *TEXTS, *LISTS)
 OPTION_TEXTS = ("id", "label", "result")
 OPTION_FIELDS = (*OPTION_TEXTS, "fact", "also", "no_work", "road")
 
@@ -73,6 +73,7 @@ def problems(q, own_words: Iterable[str] = ()) -> list[str]:
     for k in LISTS:
         if k in q and not (isinstance(q[k], list) and all(_is_text(x) for x in q[k])):
             bad.append(f"{k}: must be a list of texts")
+    bad += size_faults(q)
     if "road" in q and not _is_road(q["road"], ("to",)):
         bad.append('road: must be {"to": "<a step of the road>"}')
     if "options" in q:
@@ -82,6 +83,22 @@ def problems(q, own_words: Iterable[str] = ()) -> list[str]:
                    " goes in say")
     texts = {k: v for k, v in q.items() if k in FIELDS}
     return bad + words.faults(texts, own_words) + words.clock_faults(texts)
+
+
+def size_faults(q: dict) -> list[str]:
+    """A question that settles many things says where all of them are listed, and is never a small one: one yes to it is
+    not a small yes. `decides`: how many things it settles that the owner could want to answer differently."""
+    n = q.get("decides", 1)
+    if not isinstance(n, int) or isinstance(n, bool) or n < 1:
+        return ["decides: must be a whole number from 1: how many things it settles that could be answered differently"]
+    bad = []
+    if n > 1 and q.get("weight") == "small":
+        bad.append(f"decides: {n} things are not one small yes: make it large, with an option for a part of them or for none")
+    if n > 1 and not q.get("whole_list"):
+        bad.append(f"whole_list: missing: say where all {n} are listed (file:<path>)")
+    if _is_text(q.get("whole_list")) and not re.fullmatch(r"file:\S.*", q["whole_list"]):
+        bad.append(f"whole_list: {q['whole_list']!r} is not file:<path>")
+    return bad
 
 
 def _is_road(value, ends: tuple[str, ...]) -> bool:
@@ -218,18 +235,23 @@ def answered_by(answer: dict) -> str:
 
 
 def short_lines(v: dict) -> list[str]:
-    """What follows the question where many are listed: its options, or the answer it asks to accept."""
+    """What follows the question where many are listed: how much it settles, and its options or the answer it asks to accept."""
     if v["form"] != FULL:
         return []
+    many = [f"settles {v['decides']} things at once: {v['whole_list']}"] if v.get("decides", 1) > 1 else []
     if not v["options"]:
-        return [f"recommended: {v['say']}"]
-    return ["options: " + "; ".join(f"{o['id']} = {o['label']}{' (recommended)' if o['id'] == v['recommended'] else ''}"
+        return [*many, f"recommended: {v['say']}"]
+    return many + ["options: " + "; ".join(f"{o['id']} = {o['label']}{' (recommended)' if o['id'] == v['recommended'] else ''}"
                                     for o in v["options"])]
 
 
 def lines(v: dict) -> list[str]:
     """The whole question under its first line, as `factory asks` prints it."""
     out = [f"why now: {v['why_now']}"] if v.get("why_now") else []
+    if v.get("decides"):
+        out.append(f"settles: {v['decides']}" + (f" things at once: {v['whole_list']}" if v["decides"] > 1 else " thing"))
+    if v.get("touches"):
+        out.append(f"also touches: {v['touches']}")
     for o in v["options"]:
         best = " (recommended)" if o["id"] == v["recommended"] else ""
         out.append(f"{o['id']}: {o['label']}{best}" + (f". {o['result']}" if o["result"] else ""))

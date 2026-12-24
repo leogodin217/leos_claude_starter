@@ -383,6 +383,21 @@ class EntryTests(Landing):
         self.assertEqual(p["changes"][-1]["was"]["state"], "in_progress")
         self.assertNotIn("on_landing", p)
 
+    def test_a_step_it_settles_leaves_the_road_at_the_merge_and_one_that_stays_ahead_tells_no_landing(self):
+        self.entry("withdraw", self.told, "the step tells it")
+        ident = self.entry("add", given={"kind": "step", "what": "Queues empty in order", "state": "now", "session": "tst-a",
+                                         "sources": ["ruling:2026-12-23 07:12"]})[1]["entry"]["id"]
+        self.entry("set", ident, "--source", "landing:tst-a")
+        code, out = self.land()
+        self.assertEqual(code, 1)
+        self.assertIn("check  FAIL  no entry names this landing", out)
+        self.entry("set", ident, "--state", "done", "--source", "landing:tst-a")
+        self.assertEqual([(e["id"], e["state"], e["place"]) for e in self.listed("--open")["entries"]], [(ident, "now", 1)])
+        self.assert_landed(*self.land())
+        self.assertEqual(self.listed("--open")["entries"], [])
+        (e,) = self.listed()["entries"]
+        self.assertEqual((e["state"], e["sources"], "place" in e), ("done", ["ruling:2026-12-23 07:12", "pr:composite#1"], False))
+
     def test_a_change_that_waits_can_be_called_off(self):
         _, out = self.entry("add", given={"kind": "problem", "what": "It is slow.", "cost": "Time.", "again": "Yes.",
                                           "state": "not_started", "sources": ["report:tst-a"]})

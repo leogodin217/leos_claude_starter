@@ -90,7 +90,7 @@ class SkillTests(unittest.TestCase):
         for kind, fields in entries.FIELDS.items():
             example = re.search(rf'\{{"kind": "{kind}"[^}}]*\}}', flat).group()
             self.assertLessEqual(set(re.findall(r'"(\w+)"', example)) - {"kind", kind, "sources"}, set(fields))
-        for state in briefs.PROBLEM_STATES:
+        for state in (*briefs.PROBLEM_STATES, *briefs.STEP_STATES, briefs.STEP_DONE):
             self.assertIn(f"`{state}`", flat)
 
     def test_the_brief_is_the_owners_to_ask_for_and_to_clear(self):
@@ -122,6 +122,16 @@ class SkillTests(unittest.TestCase):
             self.assertIn(rule, flat)
         example = json.loads(re.search(r"```json\n(.*?)```", TEXT, re.S).group(1))
         self.assertEqual(questions.problems(example), [], "the example is a question the kit takes")
+        small = {k: "x" for k in questions.NEEDS["small"]}
+        said = flat.split("`small` has an answer to accept:")[1].split(" - **")[0]
+        for k in small:
+            self.assertRegex(said, rf'[`"]{k}\b', "each field a small one needs is named")
+
+    def test_what_a_brief_needs_of_the_texts_is_stated(self):
+        flat = " ".join(TEXT.split())
+        for rule in ("each a value and not a sentence", 'with its day: "You accepted it on 23 December."', "`left`: what stays wrong after the repair",
+                     "More than one is never small", "**It recommends, it does not decide.**", "say whose in `recommended_by`"):
+            self.assertIn(rule, flat)
 
     def test_it_holds_no_fleet_names(self):
         for name in FLEET:

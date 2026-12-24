@@ -1,5 +1,5 @@
-"""Entries: one short plain-word note when something lands, breaks or is promised, written by control straight after
-reading the report; a brief is written from them later (docs/sprints/center/k3-entries.md).
+"""Entries: one short plain-word note when something lands, breaks or is promised, and one for each step of the road ahead,
+written by control straight after reading the report; a brief is written from them later (docs/sprints/center/k3-entries.md).
 
 `<state_dir>/entries/<id>.json`, one file each. An entry whose source is `landing:<session>` waits for that landing:
 `land` refuses without one, and after the merge puts the pull request's number in its place (`settle`).
@@ -20,13 +20,17 @@ from .config import Config
 SCHEMA = "entry/1"
 FIELDS = {
     "done": ("title", "detail"),
-    "problem": ("what", "cost", "again", "state", "ask"),
+    "problem": ("what", "cost", "again", "state", "left", "ask", "road"),
     "promise": ("said", "rows", "state", "proof", "note", "beyond", "nothing_else", "asked", "weight", "ask", "data"),
+    "step": ("what", "state", "session", "ask"),
 }
 """What the writer of each kind may give, beside COMMON; the first field is the one the id is made from."""
 COMMON = ("kind", "plan", "sources")
-FAULTS = {"done": briefs.done_faults, "problem": briefs.problem_faults, "promise": briefs.promise_faults}
+FAULTS = {"done": briefs.done_faults, "problem": briefs.problem_faults, "promise": briefs.promise_faults,
+          "step": briefs.step_faults}
 LANDING = "landing:"
+START = "start"
+"""In place of a step's id: before the first step of the road."""
 SOURCES = {
     "pr": re.compile(r"pr:[\w-]+#\d+"), "landing": re.compile(r"landing:\S+"),
     "ruling": re.compile(r"ruling:\d{4}-\d\d-\d\d \d\d:\d\d"), "finding": re.compile(r"finding:\S+"),
@@ -141,6 +145,29 @@ def _ask_faults(cfg: Config, e: dict, plan: str) -> list[str]:
     return []
 
 
+def _session_faults(cfg: Config, name) -> list[str]:
+    """Who works on a step is a session the kit can find: a misspelt one would never be seen at work."""
+    if bad := briefs.text_faults({"session": name}, "session"):
+        return bad
+    if records.load(cfg, name) or records.tmux_alive(f"{cfg.tmux_prefix}{name}"):
+        return []
+    return [f"session {name}: the kit knows none of that name: launch it first, then name it"]
+
+
+def _step_faults(cfg: Config, label: str, ident, plan: str) -> list[str]:
+    """`ident` is a step on the road of `plan`."""
+    if any(e["id"] == ident and e["kind"] == "step" and e["plan"] == plan for e in load_all(cfg)):
+        return []
+    return [f"{label} {ident!r}: plan {plan} has no step of that id (factory entry list --kind step --plan {plan})"]
+
+
+def road_faults(cfg: Config, q: dict, plan: str) -> list[str]:
+    """Each step that a question or one of its options names (`road`) and that is not there."""
+    options = q["options"] if isinstance(q.get("options"), list) else []
+    return [f for x in (q, *options) if isinstance(x, dict) and isinstance(x.get("road"), dict)
+            for ident in x["road"].values() for f in _step_faults(cfg, "road", ident, plan)]
+
+
 def _data_faults(cfg: Config, e: dict, stored: dict | None) -> list[str]:
     """A statement (`data`) is made before the work, and its old copies can be kept. `stored`: the entry as it is."""
     was = stored or {}
@@ -232,6 +259,10 @@ def _checked(cfg: Config, e: dict, plan_name: str | None = None, stored: dict | 
         bad.append(f"plan {plan}, but the session it names is of plan {of_landing}")
     if plan and isinstance(e.get("ask"), str) and e["ask"].strip() and not same("plan", "ask", "state"):
         bad += _ask_faults(cfg, e, plan)
+    if plan and "road" in e and not same("plan", "road"):
+        bad += _step_faults(cfg, "road", e["road"], plan)
+    if "session" in e and not same("session"):
+        bad += _session_faults(cfg, e["session"])
     if bad:
         raise EntryError(*bad)
     return {**e, "plan": plan}
@@ -247,11 +278,12 @@ def check(cfg: Config, given: dict, plan_name: str | None = None) -> dict:
     return _checked(cfg, given, plan_name)
 
 
-def add(cfg: Config, given: dict, plan_name: str | None = None) -> dict:
+def add(cfg: Config, given: dict, plan_name: str | None = None, after: str | None = None) -> dict:
     """Check and store a new entry, and keep the old copies its statement names. The same entry again on the same day
-    is the one that is there."""
+    is the one that is there. A step comes last on its plan's road, or straight after the step `after`."""
     with _lock(cfg):  # the check too: a landing that settles meanwhile would leave this entry waiting for ever
         e = check(cfg, given, plan_name)
+        after = _anchor(cfg, e, after)
         if "data" in e:
             _not_late(cfg, e, [], True)
         e = _with_copies(cfg, e)
@@ -260,6 +292,7 @@ def add(cfg: Config, given: dict, plan_name: str | None = None) -> dict:
         base = "-".join([now[:10].replace("-", ""), *re.findall(r"[a-z0-9]+", first.lower())[:6]])
         for old in load_all(cfg):
             if re.fullmatch(rf"{re.escape(base)}(-\d+)?", old["id"]) and _given(old) == e:
+                _place(cfg, old, after)
                 return old
         ident, n = base, 1
         while _path(cfg, ident).exists():
@@ -267,6 +300,7 @@ def add(cfg: Config, given: dict, plan_name: str | None = None) -> dict:
             ident = f"{base}-{n}"
         e = {"schema": SCHEMA, "id": ident, **e, "written": now, "at": now, "changes": []}
         _save(cfg, e)
+        _place(cfg, e, after)
     return e
 
 
@@ -284,17 +318,18 @@ def _after(given: dict, waits: dict) -> dict:
     return {**given, **waits, "sources": list(dict.fromkeys(given["sources"] + waits["sources"]))}
 
 
-def change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> dict:
+def change(cfg: Config, ident: str, patch: dict, sources: list[str], after: str | None = None) -> dict:
     """Change an entry: the fields of `patch` replace its own (None removes), `sources` are added, and the whole is
     checked. A change that names a landing waits for it in `on_landing`, unless the entry itself still waits. A second
     one adds to the first. A change that does not wait has the last word on its fields over one that does, and the
-    entry is checked as it will be after the landing too."""
+    entry is checked as it will be after the landing too. `after` moves a step on the road, at once."""
     if not isinstance(patch, dict):
         raise EntryError("a change is a JSON object of fields")
     if "kind" in patch:
         raise EntryError("an entry's kind does not change: withdraw it and add another")
     with _lock(cfg):
         e = _find(cfg, ident)
+        after = _anchor(cfg, e, after)
         cancel = "on_landing" in patch and patch["on_landing"] is None
         patch = {k: v for k, v in patch.items() if not (cancel and k == "on_landing")}
         given, waits = _given(e), {} if cancel else e.get("on_landing", {})
@@ -320,6 +355,7 @@ def change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> dict:
             whole = _with_copies(cfg, whole)
         diff = {k: whole.get(k) for k in {**given, **whole} if whole.get(k) != given.get(k)}
         if not diff and not cancel:
+            _place(cfg, e, after)
             return e
         if cancel:
             e.pop("on_landing", None)
@@ -337,6 +373,7 @@ def change(cfg: Config, ident: str, patch: dict, sources: list[str]) -> dict:
                                      'change it together with what waits, or call that off first ({"on_landing": null})'
                                      ) from None
         _save(cfg, e)
+        _place(cfg, e, after)
     return e
 
 
@@ -350,6 +387,71 @@ def withdraw(cfg: Config, ident: str, reason: str) -> dict:
         e["withdrawn"] = {"at": _iso(), "reason": reason.strip()}
         _save(cfg, e)
     return e
+
+
+# ---------------------------------------------------------------- the road
+
+
+ROAD = ".road"
+"""In the entries' folder: the order of each plan's steps, `{"<plan>": ["<id>", ...]}`. Written under the lock. Finished
+steps stay in it, so that one may still be named as the one before."""
+
+
+def _order(cfg: Config) -> dict[str, list[str]]:
+    return state.read_json(cfg.entries_dir / ROAD) or {}
+
+
+def _anchor(cfg: Config, e: dict, after: str | None) -> str | None:
+    """The id of the step that `e` shall follow, or START, or None when nothing was said."""
+    if after is None:
+        return None
+    if e["kind"] != "step":
+        raise EntryError(f"--after gives a step its place on the road, and this is a {e['kind']}")
+    if after == START:
+        return START
+    a = _find(cfg, after)
+    if a["kind"] != "step" or a["plan"] != e["plan"] or a["id"] == e.get("id"):
+        raise EntryError(f"--after {after}: {a['id']} is not another step of plan {e['plan']}")
+    return a["id"]
+
+
+def _place(cfg: Config, e: dict, after: str | None) -> None:
+    """Put a stored step where it belongs: a new one last, unless `after` says where."""
+    if e["kind"] != "step":
+        return
+    order = _order(cfg)
+    ids = order.get(e["plan"], [])
+    if after is None and e["id"] in ids:
+        return
+    ids = [i for i in ids if i != e["id"]]
+    ids.insert(0 if after == START else ids.index(after) + 1 if after in ids else len(ids), e["id"])
+    state.write_json(cfg.entries_dir / ROAD, {**order, e["plan"]: ids})
+
+
+def _with_places(cfg: Config, found: list[dict]) -> None:
+    """Give each step that is still ahead its `place` on its plan's road, from 1."""
+    order, count = _order(cfg), {}
+    rank = lambda e: (ids.index(e["id"]) if e["id"] in (ids := order.get(e["plan"], [])) else len(ids), e["written"], e["id"])
+    for e in sorted((e for e in found if e["kind"] == "step" and is_open(e) and not _landings(e["sources"])), key=rank):
+        e["place"] = count[e["plan"]] = count.get(e["plan"], 0) + 1
+
+
+def road(found: list[dict]) -> list[dict]:
+    """The steps still ahead among what `select` found, in order: one plan's after the other's, the plan whose road is the
+    oldest first."""
+    steps = [e for e in found if "place" in e]
+    since = {p: min((e["written"] for e in steps if e["plan"] == p), key=briefs.when) for p in {e["plan"] for e in steps}}
+    return sorted(steps, key=lambda e: (briefs.when(since[e["plan"]]), e["plan"], e["place"]))
+
+
+def at_work(cfg: Config, step: dict, running: list[str]) -> str | None:
+    """Which of the running sessions works on a step: the one it names, or the one that went on with its work (a relaunch
+    keeps the branch)."""
+    name = step.get("session")
+    if name is None or name in running:
+        return name
+    was = records.load(cfg, name)
+    return next((r for r in running if was and (now := records.load(cfg, r)) and (now.repo, now.branch) == (was.repo, was.branch)), None)
 
 
 # ---------------------------------------------------------------- statements and the copies they hold
@@ -415,6 +517,12 @@ def naming(cfg: Config, landing: records.Record) -> list[dict]:
     """The entries that name this landing, themselves or in a change that waits."""
     return [e for e in load_all(cfg)
             if any(_is(cfg, s, landing) for s in e["sources"] + e.get("on_landing", {}).get("sources", []))]
+
+
+def telling(cfg: Config, landing: records.Record) -> list[dict]:
+    """Those of `naming` that say what the landing makes true. A step that stays ahead does not: no brief tells its sources."""
+    after = lambda e: e.get("on_landing", {}).get("state", e.get("state"))
+    return [e for e in naming(cfg, landing) if e["kind"] != "step" or after(e) == briefs.STEP_DONE]
 
 
 def _is(cfg: Config, source: str, landing: records.Record) -> bool:
@@ -493,7 +601,7 @@ def how_to_write(session: str) -> str:
             "factory entry add - <<'END'\n"
             f'{{"kind": "done", "title": "...", "detail": "...", "sources": ["{LANDING}{session}"]}}\n'
             "END\n"
-            "or, when it settles a problem or a promise that has an entry (factory entry list --open):\n"
+            "or, when it settles a problem, a promise or a step that has an entry (factory entry list --open):\n"
             f"factory entry set <id> --state <state> --source {LANDING}{session}\n"
             "with --file - and JSON on stdin for the other fields that are no longer true")
 
@@ -520,8 +628,10 @@ def unstated(cfg: Config, landing: records.Record, changed: dict[str, tuple[str,
 
 def is_open(e: dict) -> bool:
     """Told again in every brief until it is settled (rule 8)."""
-    if e["kind"] == "problem":
+    if e["kind"] == "problem":  # `left` or not: what somebody will still do keeps it from being handled
         return e["state"] != "handled"
+    if e["kind"] == "step":
+        return briefs.is_ahead(e)
     if e["kind"] == "promise":
         beyond = e.get("beyond")
         return e["state"] in briefs.UNDONE or bool(beyond and not beyond.get("word") and not beyond.get("because"))
@@ -536,6 +646,7 @@ def select(cfg: Config, since: datetime | None = None, open_too: bool = False, k
     stored = load_all(cfg)
     if merged:
         _as_landed(cfg, stored, merged)
+    _with_places(cfg, stored)
     found = [{**e, "open": is_open(e), **({"stated": stated(e)} if "data" in e else {})} for e in stored
              if (kind is None or e["kind"] == kind) and (plan is None or e["plan"] == plan)]
     asked = state.registered(cfg)
@@ -553,9 +664,11 @@ def select(cfg: Config, since: datetime | None = None, open_too: bool = False, k
 
 def as_text(e: dict) -> str:
     first = e[FIELDS[e["kind"]][0]]
-    rest = {"done": e.get("detail"), "problem": f"Cost: {e.get('cost')} Again? {e.get('again')}",
-            "promise": e.get("note")}[e["kind"]]
+    rest = {"done": e.get("detail"), "problem": f"Cost: {e.get('cost')} Again? {e.get('again')}"
+            + (f" Still wrong: {e['left']}" if "left" in e else ""), "promise": e.get("note"),
+            "step": f"Worked on by {e['session']}." if "session" in e else None}[e["kind"]]
     head = f"{e['at'][:16].replace('T', ' ')}  {e['kind']}" + (f", {e['state'].replace('_', ' ')}" if "state" in e else "")
+    head += f", step {e['place']} of its road" if "place" in e else ""
     waits = e.get("on_landing")
     return "\n".join([f"{head}  [{e['plan']}]  {e['id']}", f"    {first}" + (f"  {rest}" if rest else ""),
                       f"    {', '.join(e['sources'])}"]

@@ -216,7 +216,13 @@ def gather(cfg: Config) -> dict:
         raise Failed(f"What landed cannot be read: {'; '.join(bad)}")
     found = entries.select(cfg, since=start, open_too=True, until=now, merged=landed)["entries"]
     asked, last = _full(cfg), _last(cfg)
-    told = [_entry(e, asked) for e in reversed(found)]
+    sessions = _sessions(cfg)
+    ahead = entries.road(found)
+    road = [_step(cfg, e, [s["session"] for s in sessions]) for e in ahead]
+    for s in sessions:
+        if mine := [r["what"] for r in road if r.get("session") == s["session"]]:
+            s["steps"] = mine
+    told = [_entry(e, asked) for e in reversed(found) if e not in ahead]
     before = {i for i, at in _told_before(cfg).items() if any(e["id"] == i and briefs.when(e["at"]) < at for e in told)}
     told = [{**e, "told_before": True} if e["id"] in before else e for e in told]
     waiting = [*told, *(last or {}).get("open", {}).get("problems", [])]
@@ -226,18 +232,31 @@ def gather(cfg: Config) -> dict:
         "words": [*words.RECORD_WORDS, *cfg.brief_words],
         "questions": [_question(q) for i, q in asked.items() if q["state"] not in SETTLED or i in named],
         "entries": told,
+        "road": road,
         "landings": [{"source": f"pr:{k}", "title": v["title"], "at": _iso(v["at"]),
                       "entries": [e["id"] for e in told if f"pr:{k}" in e["sources"]]}
                      for k, v in sorted(landed.items(), key=lambda x: x[1]["at"])],
         "last_brief": last,
-        "sessions": [{"session": s.name, "plan": s.plan, **{k: s.status[k] for k in ("task", "phase", "doing") if s.status.get(k)}}
-                     for s in state.sessions(cfg, screens=False)
-                     if state.is_running(s) and not state.is_control(cfg, s.name)],
+        "sessions": [s for s in sessions if len(s) > 2],  # of one that says nothing and is on no step nobody could tell what it does
     }
 
 
+def _sessions(cfg: Config) -> list[dict]:
+    """The agents at work, each with what its own status file says. One that has finished and was not closed is at no work."""
+    return [{"session": s.name, "plan": s.plan, **{k: s.status[k] for k in ("task", "phase", "doing", "waiting on") if s.status.get(k)}}
+            for s in state.sessions(cfg, screens=False)
+            if state.is_running(s) and not state.is_control(cfg, s.name) and s.status.get("phase", "").split()[:1] != ["done"]]
+
+
+def _step(cfg: Config, e: dict, running: list[str]) -> dict:
+    """A step as the brief's road has it. `session`: who works on it now; one that has ended is not told."""
+    who = entries.at_work(cfg, e, running)
+    return {"id": e["id"], "entry": e["id"], "plan": e["plan"], "what": e["what"], "state": e["state"],
+            **({"session": who} if who else {}), **({"ask": e["ask"]} if "ask" in e else {})}
+
+
 def _entry(e: dict, asked: dict[str, dict]) -> dict:
-    out = {k: v for k, v in e.items() if k not in ("schema", "changes", "written", "on_landing", "data", "stated", "ask_was")}
+    out = {k: v for k, v in e.items() if k not in ("schema", "changes", "written", "on_landing", "data", "stated", "ask_was", "road")}
     if "data" in e:
         out["statement"] = statements.text(e["data"])
     return _asking(out, asked)
@@ -274,7 +293,7 @@ def _told_before(cfg: Config) -> dict[str, datetime]:
 
 
 def _last(cfg: Config) -> dict | None:
-    """Of the newest stored brief: its road, and its open matters that no entry or question carries. A brief written by hand
+    """Of the newest stored brief: its open matters that no entry or question carries. A brief written by hand
     may leave out an id or give one twice; then the item gets one here."""
     b = _newest(cfg)
     if b is None:
@@ -284,7 +303,7 @@ def _last(cfg: Config) -> dict | None:
 
     def asking(p: dict) -> dict:  # its question is registered: the decision that asked it is not carried
         return _asking({**p, "ask": of[p["decision"]]}, _full(cfg)) if p.get("decision") in of else p
-    return {"written_at": b["written_at"], "road": _with_ids("step", b["road"]),
+    return {"written_at": b["written_at"],
             "open": {"decisions": _with_ids("decision", [d for d in b["decisions"] if not d.get("ask")]),
                      "problems": _with_ids("problem", [asking(p) for p in b["problems"] if p["state"] != "handled" and not p.get("entry")]),
                      "promises": _with_ids("promise", [p for p in b["promises"] if not p.get("entry")
@@ -302,9 +321,10 @@ def _with_ids(what: str, items: list[dict]) -> list[dict]:
     return out
 
 
-def _filled(said: dict, asked: dict[str, dict]) -> None:
-    """Put each registered question into the decision that names it, word for word: what a button stores must be what the
-    owner reads. The writer adds a name, a letter and facts, and may say otherwise why it matters now."""
+def _filled(said: dict, asked: dict[str, dict], road: list[dict], blocks: dict[str, str]) -> None:
+    """Put in what the kit knows better than the writer. Each registered question goes into the decision that names it, word for
+    word: what a button stores must be what the owner reads. The writer adds a name, a letter and facts, and may say otherwise
+    why it matters now. Then the road, from the steps; and which of them each problem blocks (`blocks`: entry to step)."""
     for n, d in enumerate(_list(said.get("decisions"))):
         q = asked.get(d["ask"]) if isinstance(d, dict) and isinstance(d.get("ask"), str) else None
         if q is None:
@@ -315,6 +335,18 @@ def _filled(said: dict, asked: dict[str, dict]) -> None:
             ours["options"] = [{**added.get(o["id"], {}), **o} for o in ours["options"]]
         own = {k: d[k] for k in ("id", "ask", "short", "letter", "why_now", "because", "evidence", "waiting_costs") if k in d}
         said["decisions"][n] = {**own, **ours, **{k: own[k] for k in ("why_now", "because", "evidence", "waiting_costs") if k in own}}
+    ahead, by_ask = {s["id"] for s in road}, {d["ask"]: d.get("id") for d in _dicts(said.get("decisions")) if isinstance(d.get("ask"), str)}
+    said["road"] = [{**{k: v for k, v in s.items() if k != "ask"}, **({"decision": by_ask[s["ask"]]} if s.get("ask") in by_ask else {})}
+                    for s in road]
+    for d in _dicts(said.get("decisions")):
+        for x in (d, *_dicts(d.get("options"))):  # a step that was reached since: the work begins now, or belongs nowhere
+            spot = {k: i for k, i in x.pop("road").items() if i in ahead} if isinstance(x.get("road"), dict) else {}
+            if "to" in spot:
+                x["road"] = spot
+    for p in _dicts(said.get("problems")):
+        p.pop("road", None)
+        if step := next((blocks[i] for i in briefs.told_entries(p) if isinstance(i, str) and blocks.get(i) in ahead), None):
+            p["road"] = step
 
 
 # ---------------------------------------------------------------- what the writer is held to
@@ -322,9 +354,9 @@ def _filled(said: dict, asked: dict[str, dict]) -> None:
 
 def held(b: dict, given: dict, settled: dict) -> list[str]:
     """What is wrong with a brief of the right shape, against the records it was written from: something left out,
-    changed or made up. `settled`: the matters and steps of the last brief that the writer says a record settles."""
+    changed or made up. `settled`: the matters of the last brief that the writer says a record settles."""
     by_id = {e["id"]: e for e in given["entries"]}
-    last = given["last_brief"] or {"open": {}, "road": []}
+    last = given["last_brief"] or {"open": {}}
     carried = {part: {c["id"]: c for c in items} for part, items in last["open"].items()}
     landed = {x["source"] for x in given["landings"]}
     bad, told = [], []
@@ -342,7 +374,11 @@ def held(b: dict, given: dict, settled: dict) -> list[str]:
             for e in (by_id[i] for i in mine if i in by_id):
                 found += _unlike(x, e)
             if old and not mine:
-                found += _unlike(x, {**old, "kind": briefs.TELLS[part]})
+                found += _unlike(x, {**old, "kind": briefs.TELLS[part][0]})
+            of = [by_id[i] for i in mine if i in by_id] or [old or {}]
+            if part == "problems" and ("left" in x) != any("left" in e for e in of):
+                found.append("left: its record says that nothing stays wrong" if "left" in x else
+                             f"left: its record says what stays wrong: {next(e['left'] for e in of if 'left' in e)!r}")
             bad += [f"{briefs.named(part, x)}: {f}" for f in found]
     bad += [f"entry {i} ({by_id[i]['kind']}) is told nowhere" for i in by_id if i not in told]
     bad += [f"entry {i} is told twice" for i in sorted({i for i in told if told.count(i) > 1})]
@@ -359,18 +395,18 @@ def held(b: dict, given: dict, settled: dict) -> list[str]:
         bad += [f"decision {d.get('id')}: {f}" for f in found]
 
     known = {*by_id, *landed, *asked}
-    for part, items in {**carried, "road": {r["id"]: r for r in last["road"]}}.items():
+    for part, items in carried.items():
         here = [x.get("id") for x in b[part]]
-        name = briefs.NAMES.get(part, "road: the step")
+        name = briefs.NAMES[part]
         bad += [f"{name} {i} of the last brief is still open and is not told: tell it under that id, or name in settled the entry, "
                 "landing or question that settles it" for i in items if i not in here and not (
                     isinstance(settled.get(i), str) and settled[i] in known)]
-    steps = [r["id"] for r in last["road"]]
-    bad += [f"road {r.get('id')}: that step is in no record" for r in b["road"] if r.get("id") not in steps]
     running = [s["session"] for s in given["sessions"]]
     bad += [f"working_now: no session {w.get('session')} runs" for w in b["working_now"] if w.get("session") not in running]
+    at_work = [w.get("session") for w in b["working_now"]]
+    bad += [f"working_now: session {s} is told {'nowhere' if s not in at_work else 'twice'}" for s in running if at_work.count(s) != 1]
 
-    copied = {t for _, t in words.shown([given["questions"], given["entries"]])}
+    copied = {t for _, t in words.shown([given["questions"], given["entries"], given["road"]])}
     said = {k: b.get(k) for k in SAYS}
     numbers = _given_numbers(given)
     return bad + words.clock_faults(said, copied) + [f"{label}: the number {n} is in no record" for label, t in words.shown(said)
@@ -397,10 +433,10 @@ def _unlike(x: dict, e: dict) -> list[str]:
 def _given_numbers(given: dict) -> set[str]:
     """The numbers a brief may use: those in the texts of the records, and the days. Not those of ids, sources and hours: nearly every small
     number is in one of them."""
-    texts = (t for k in ("entries", "questions", "landings", "last_brief", "sessions") for label, t in words.shown(given[k], k)
+    texts = (t for k in ("entries", "questions", "road", "landings", "last_brief", "sessions") for label, t in words.shown(given[k], k)
              if not label.endswith((" at", " written_at")))
     days = {t[:10].replace("-", " ") for t in re.findall(r"\d{4}-\d\d-\d\d", json.dumps(given))}
-    return set().union(*map(_numbers, texts), *map(_numbers, days))
+    return set().union(*map(_numbers, texts), *map(_numbers, days), {str(q["decides"]) for q in given["questions"] if "decides" in q})
 
 
 def _list(x) -> list:
@@ -534,13 +570,14 @@ def _read_reply(text: str) -> tuple[dict, dict, list[str]]:
 def write(cfg: Config, ident: str, deadline: float) -> dict:
     """Gather, let it write, and hold it to the records; the brief, not stored yet."""
     given = gather(cfg)
+    blocks = {e["id"]: e["road"] for e in entries.load_all(cfg) if "road" in e}
     state.write_json(cfg.writer_dir / "records.json", given)
     claude = Claude(cfg, deadline, lambda: _change(cfg, ident, state="writing"))
     try:
         reply = claude.say(json.dumps(given, indent=1, ensure_ascii=False))
         for left in reversed(range(CORRECTIONS + 1)):
             said, settled, bad = _read_reply(reply)
-            _filled(said, {q["ask"]: _full(cfg).get(q["ask"], q) for q in given["questions"]})
+            _filled(said, {q["ask"]: _full(cfg).get(q["ask"], q) for q in given["questions"]}, given["road"], blocks)
             b = {"schema": briefs.SCHEMA, "written_at": _iso(time.time()),
                  "written_by": f"a fresh Claude Code session ({claude.model}), when the owner asked", "covers": given["period"], **said}
             if not bad:
@@ -565,7 +602,7 @@ def _changed(cfg: Config, given: dict) -> bool:
     """A record the writer was given is not one any more, so no correction can make its brief right."""
     there, asked = {e["id"] for e in entries.load_all(cfg)}, _full(cfg)
     closed = lambda q: asked[q]["state"] if q in asked else questions.WITHDRAWN
-    return any(e["id"] not in there for e in given["entries"]) or any(
+    return any(e["id"] not in there for e in given["entries"] + given["road"]) or any(
         q["state"] not in SETTLED and closed(q["ask"]) in (questions.WITHDRAWN, questions.REPLACED) for q in given["questions"])
 
 

@@ -296,9 +296,9 @@ class PageTests(VaultKit):
             "options": [{"id": "paint", "label": "Paint it", "result": "Two days of work."},
                         {"id": "wait", "label": "Wait", "result": "A wet winter."}],
             "recommended": "paint", "because": "Bare wood rots.", "recommended_by": "the neighbour",
-            "evidence": ["Two boards went last year."], "waiting_costs": "Too late after the frost.",
+            "evidence": ["Two boards went last year."], "touches": "The fence.", "decides": 3, "whole_list": "file:~/boards.md", "waiting_costs": "Too late after the frost.",
             "discuss": "control-fin", "sources": ["file:~/shed.md"]}
-    SMALL = {"weight": "small", "question": "Bin the brushes?", "recommended": "yes", "say": "Yes, today.",
+    SMALL = {"weight": "small", "question": "Bin the brushes?", "decides": 1, "recommended": "yes", "say": "Yes, today.",
              "because": "Nobody uses them.", "sources": ["file:~/shed.md"]}
 
     def ask(self, q: dict) -> str:
@@ -314,7 +314,8 @@ class PageTests(VaultKit):
         html = self.render()["plan-fin-asks"]["html"]
         for words in ("Paint the shed?", "Why now: Frost is due.", "Paint it (recommended)<small>Two days of work.</small>",
                       'data-opt="wait"', "Why (recommended by the neighbour): Bare wood rots.",
-                      "Evidence: Two boards went last year.", "If you wait: Too late after the frost.",
+                      "Evidence: Two boards went last year.", "If you wait: Too late after the frost.", "Settles: 3 things at once; the whole list: file:~/boards.md",
+                      "Also touches: The fence.",
                       "Discuss with: control-fin", 'data-opt="yes"', "Yes, today. (recommended)"):
             self.assertIn(words, html)
         self.assertIn('data-opt="1"', html, "the short form's options are buttons too")

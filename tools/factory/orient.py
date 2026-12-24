@@ -172,6 +172,22 @@ def _copies(cfg: Config, short: str) -> list[str]:
             *(f"  {c['bytes'] / 1e6:,.1f} MB  {kit_command('copy remove ' + c['id'])}" for c in found), ""]
 
 
+def _road(cfg: Config, short: str, running: list[str]) -> list[str]:
+    """The plan's steps still ahead, as the owner's brief will have them, and whether somebody works on each."""
+    try:
+        steps = entries.road(entries.select(cfg, open_too=True, kind="step", plan=short)["entries"])
+    except (entries.EntryError, records.SessionError) as exc:
+        return [f"road: {exc}", ""]
+    if not steps:
+        return [f"road: no step ahead is written, so a brief can show none ({kit_command('entry add')}, kind step)", ""]
+    out = [f"road: {len(steps)} steps ahead (put right what is no longer so: {kit_command('entry set <id>')})"]
+    for e in steps:
+        who = entries.at_work(cfg, e, running)
+        by = f" ({who} works on it)" if who else f" ({e['session']} no longer runs)" if "session" in e else ""
+        out.append(f"  {e['place']}. {e['state']:<6} {e['what']}{by}  [{e['id']}]")
+    return [*out, ""]
+
+
 def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     p, short = plan, plan.short_name
@@ -200,6 +216,7 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
     out.append("")
 
     running = records.running_workers(cfg)
+    out += _road(cfg, short, [r.name for r in running])
     watchers = state.live_watchers(cfg, short)
     if watchers:
         for w in watchers:

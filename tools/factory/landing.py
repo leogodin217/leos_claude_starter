@@ -301,7 +301,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
 def entry_check(p: Procedure, cfg: Config, rec: records.Record) -> None:
     """An entry tells what the landing makes true. No override: it costs a sentence."""
     try:
-        named = entries.naming(cfg, rec)
+        named = entries.telling(cfg, rec)
     except entries.EntryError as exc:
         p.check(False, f"entries: {exc}")
         return

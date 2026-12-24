@@ -279,6 +279,7 @@ function renderAsks(asks, empty) {
       ${rec("Why now", a.why_now)}${rec("Recommends", a.recommendation)}${rec("Impact", a.impact)}
       ${choices(a).length ? `<div class="opts">${choices(a).map(o => `<button type="button" data-opt="${esc(o.id)}" aria-pressed="${picked[a.id] === o.id}">${esc(o.label)}${o.id === a.recommended ? " (recommended)" : ""}${o.result ? `<small>${esc(o.result)}</small>` : ""}</button>`).join("")}</div>` : ""}
       ${rec(a.recommended_by ? `Why (recommended by ${a.recommended_by})` : "Why", a.because)}${rec("Evidence", (a.evidence || []).join(" "))}
+      ${rec("Settles", a.decides > 1 ? `${a.decides} things at once; the whole list: ${a.whole_list}` : "")}${rec("Also touches", a.touches)}
       ${rec("If you wait", a.waiting_costs)}${rec("Discuss with", a.discuss)}
       <textarea aria-label="Answer for ${esc(a.session)}" placeholder="Your answer">${esc(drafts[a.id] || "")}</textarea>
       <div class="row"><button class="primary" type="button" data-send>${a.answered ? "Replace answer" : `Send to control${a.plan ? " of " + esc(a.plan) : ""}`}</button><span class="msg"></span></div>

@@ -84,9 +84,31 @@ class TextTests(Briefs):
                      evidence=["There are 28 of them."], recommended_by="the reader")
         self.assertIn(f"*{small['say']}* {small['because']} There are 28 of them. *Or: Leave them.* *Recommended by the reader.*\n",
                       self.brief("show", "-")[1])
+        small.update(touches="The labels.")
+        self.assertIn(" *Or: Leave them.* *It also touches:* The labels. *Recommended by the reader.*\n", self.brief("show", "-")[1])
         small.update(options="none", evidence="28")
         self.assertEqual(self.brief("show", "-")[0], 1)
         self.assertEqual([f.split(": ", 1)[1] for f in self.faults()], ["options is not a list of {id, label, result}", "evidence is not a list of facts"])
+
+    def test_a_decision_about_many_things_says_so_beside_the_question_and_is_no_small_one(self):
+        rye, names = self.b["decisions"]
+        rye.update(decides=26, whole_list="file:~/lists/rye.md")
+        self.assertIn("The mill has none until March. It settles 26 things at once; the whole list: ~/lists/rye.md. *It also touches:*",
+                      self.brief("show", "-")[1])
+        names.update(decides=2, whole_list="file:~/lists/names.md")
+        del rye["whole_list"]
+        self.assertEqual(self.faults(), [
+            "decision rye: whole_list: missing: say where all 26 are listed (file:<path>)",
+            "decision names: decides: 2 things are not one small yes: make it large, with an option for a part of them or for none"])
+
+    def test_the_road_of_each_of_two_plans_has_its_own_numbers(self):
+        one = "1. The oven's part arrives (now)\n2. The new shop opens\n"
+        for r in self.b["road"]:
+            r["plan"] = "shop"
+        self.assertIn(f"## The road to the release\n\n{one}", self.brief("show", "-")[1], "one plan is not named")
+        self.b["road"].append({"id": "list", "what": "The list is printed", "state": "next", "plan": "list"})
+        self.assertIn(f"## The road to the release\n\nPlan shop:\n\n{one}\nPlan list:\n\n1. The list is printed\n",
+                      self.brief("show", "-")[1])
 
     def test_a_file_the_text_cannot_be_made_from_is_refused_by_name(self):
         del self.b["problems"][0]["cost"]
@@ -159,7 +181,13 @@ class CheckTests(Briefs):
             (put("promises", 2, rows=[{"what": "Item B1", "now": "no"}]), "promise rye-list: rows what uses 'B1'"),
             (put("promises", 2, proof="felt"), "promise rye-list: proof 'felt' is not one of compared, fingerprint, "
                                                "reported"),
-            (put("road", 0, state=None), "road part: no state"),
+            (put("road", 0, state=None), "road part: state None is not one of now, next, later, yours"),
+            (put("road", 0, state="done"), "road part: state 'done' is not one of now, next, later, yours"),
+            (put("problems", 1, left=" "), "problem slow: no left"),
+            (put("problems", 1, road="opens"), "problem slow: road 'opens' is no step of the road"),
+            (put("decisions", 0, road={"to": "opens"}), "decision rye: road 'opens' is no step of the road"),
+            (lambda b: b["decisions"][0]["options"][1].update(road={"from": "part", "to": "opens"}),
+             "decision rye: road 'opens' is no step of the road"),
             (put("working_now", 0, session=None), "working_now The cold oven: no session"),
             (put("covers", None, to="2030-01-03T07:31"), "covers must run from an earlier to a later time, and end no "
                                                          "later than written_at"),

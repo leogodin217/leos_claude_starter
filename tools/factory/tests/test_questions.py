@@ -25,10 +25,10 @@ LARGE = {
     "options": [{"id": "paint", "label": "Paint it now", "result": "Two days of work, and the wood is safe."},
                 {"id": "wait", "label": "Leave it until spring", "result": "One side takes a winter of rain."}],
     "recommended": "paint", "because": "Bare wood rots, and the paint is already here.",
-    "evidence": ["Two boards were replaced last year."], "waiting_costs": "After the frost it cannot be done.",
+    "evidence": ["Two boards were replaced last year."], "touches": "The fence, which has the same paint.", "waiting_costs": "After the frost it cannot be done.",
     "discuss": "control-fin", "sources": ["file:~/shed.md"],
 }
-SMALL = {"weight": "small", "question": "Throw away the old brushes?", "recommended": "yes",
+SMALL = {"weight": "small", "question": "Throw away the old brushes?", "decides": 1, "recommended": "yes",
          "say": "Yes, once the new ones are here.", "because": "Nobody uses them.", "sources": ["file:~/shed.md"]}
 ALWAYS = {"id", "form", "state", "in_status", "session", "plan", "created", "replaces", "weight", "question", "options", "recommended",
           "recommendation", "impact", "answered", "answer", "ruling", "closed"}
@@ -45,15 +45,15 @@ class FormatTests(unittest.TestCase):
         self.assertEqual(questions.problems(SMALL), [])
 
     def test_what_a_weight_needs_is_named_when_missing(self):
-        for q, keys in ((LARGE, ("question", "why_now", "options", "recommended", "because", "evidence", "waiting_costs",
+        for q, keys in ((LARGE, ("question", "why_now", "options", "recommended", "because", "evidence", "touches", "waiting_costs",
                                  "discuss", "sources")),
-                        (SMALL, ("question", "recommended", "because", "say", "sources"))):
+                        (SMALL, ("question", "decides", "recommended", "because", "say", "sources"))):
             for k in keys:
                 for empty in (None, "", []):
                     with self.subTest(weight=q["weight"], field=k, empty=empty):
                         bad = questions.problems({**changed(q, **{k: None}), **({} if empty is None else {k: empty})})
                         self.assertEqual(bad, [f"{k}: missing (a {q['weight']} question needs it)"])
-        self.assertEqual(len(questions.problems({"weight": "large"})), 9, "all of them at once")
+        self.assertEqual(len(questions.problems({"weight": "large"})), 10, "all of them at once")
         for weight in (None, "huge", ["large"]):
             self.assertIn("weight: say large", questions.problems(changed(LARGE, weight=weight))[0])
 
@@ -64,6 +64,17 @@ class FormatTests(unittest.TestCase):
                                road={"from": "now", "to": "winter"})
         q["options"][1]["no_work"] = True
         self.assertEqual(questions.problems(q), [])
+
+    def test_one_that_settles_many_things_is_never_small_and_says_where_all_of_them_are(self):
+        many = {"decides": 26, "whole_list": "file:~/shed/PR-12-golden.md"}
+        self.assertEqual(questions.problems(changed(LARGE, **many)), [], "the list is a file, not a text")
+        self.assertEqual(questions.problems(changed(LARGE, decides=26)), ["whole_list: missing: say where all 26 are listed (file:<path>)"])
+        self.assertEqual(questions.problems(changed(SMALL, **many)), [
+            "decides: 26 things are not one small yes: make it large, with an option for a part of them or for none"])
+        for n in (0, True, "26", 1.5):
+            with self.subTest(n=n):
+                self.assertIn("decides: must be a whole number from 1", questions.problems(changed(LARGE, decides=n))[0])
+        self.assertEqual(questions.problems(changed(LARGE, whole_list="the list")), ["whole_list: 'the list' is not file:<path>"])
 
     def test_its_texts_are_in_plain_words(self):
         options = LARGE["options"]

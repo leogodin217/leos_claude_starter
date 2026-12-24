@@ -4,7 +4,7 @@ The bakery's data is ready. One decision needs you.
 
 ## Needs you
 
-**1. Should rye bread stay on the list?** The mill has none until March.
+**1. Should rye bread stay on the list?** The mill has none until March. *It also touches:* The list in the window.
 
 - **Leave it out** (recommended): The list is right today.
 - **Wait**: The list promises bread nobody can buy.
@@ -22,7 +22,7 @@ If you wait: Customers ask for it.
 - **Needs you.** Rye is out of stock. *Cost:* Four orders. *Again?* Yes, until March.
 - **Not started.** The till is slow on Saturdays. *Cost:* A queue. *Again?* Yes. Nobody is working on it.
 - **In progress.** One oven runs cold. *Cost:* Pale rolls. *Again?* Until the part arrives.
-- **Handled.** An order was counted twice. *Cost:* None. *Again?* No.
+- **Handled.** An order was counted twice. *Cost:* None. *Again?* No. *Still wrong:* The printed receipt still says two.
 
 ## What got done
 

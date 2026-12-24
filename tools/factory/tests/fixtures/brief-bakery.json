@@ -34,6 +34,7 @@
    "evidence": [
     "Nobody bought rye in December."
    ],
+   "touches": "The list in the window.",
    "waiting_costs": "Customers ask for it.",
    "discuss": "control-bakery",
    "sources": [
@@ -90,6 +91,7 @@
    "what": "An order was counted twice.",
    "cost": "None.",
    "again": "No.",
+   "left": "The printed receipt still says two.",
    "sources": [
     "pr:composite#4"
    ]

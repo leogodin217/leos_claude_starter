@@ -1,7 +1,7 @@
 """The owner's brief: one JSON file, checked, stored and printed as text (docs/sprints/center/k3-entries.md; the format
 and its rules: vault note *daily brief: one file that the control center reads*).
 
-`done_faults`, `problem_faults` and `promise_faults` judge one entry of a brief; entries.py asks the
+`done_faults`, `problem_faults`, `promise_faults` and `step_faults` judge one entry of a brief; entries.py asks the
 same functions, so an entry that was accepted fits a brief.
 """
 
@@ -29,6 +29,10 @@ PROMISE_STATES = {"kept": "Kept", "more_moved": "Kept, and something else moved"
 UNDONE = ("not_done", "not_decided")
 PROOFS = {"compared": "compared by someone other than the session that did the work",
           "fingerprint": "from the session's own fingerprints", "reported": "from the session's report"}
+
+STEP_STATES = ("now", "next", "later", "yours")
+"""A step of the road in a brief. One that is STEP_DONE has left it."""
+STEP_DONE = "done"
 
 PR = re.compile(r"pr:([\w-]+)#(\d+)")
 
@@ -64,7 +68,11 @@ def done_faults(x: dict) -> list[str]:
 
 
 def problem_faults(x: dict) -> list[str]:
-    return text_faults(x, "what", "cost", "again") + _choice(x, "state", PROBLEM_STATES)
+    return text_faults(x, "what", "cost", "again", *(["left"] if "left" in x else [])) + _choice(x, "state", PROBLEM_STATES)
+
+
+def step_faults(x: dict) -> list[str]:
+    return text_faults(x, "what") + _choice(x, "state", (*STEP_STATES, STEP_DONE))
 
 
 def promise_faults(x: dict) -> list[str]:
@@ -90,7 +98,8 @@ def promise_faults(x: dict) -> list[str]:
 
 
 def _decision_faults(d: dict) -> list[str]:
-    bad = text_faults(d, "id", "question", "recommended", "because") + _choice(d, "weight", ("large", "small"))
+    bad = text_faults(d, "id", "question", "recommended", "because", *(k for k in ("touches", "whole_list") if k in d))
+    bad += _choice(d, "weight", ("large", "small")) + questions.size_faults(d)
     options, evidence = d.get("options"), d.get("evidence")
     if d.get("weight") != "large":
         bad += text_faults(d, "say")
@@ -112,12 +121,12 @@ def _decision_faults(d: dict) -> list[str]:
 
 FAULTS = {
     "decisions": _decision_faults, "problems": problem_faults, "done": done_faults, "promises": promise_faults,
-    "also_landed": lambda x: text_faults(x, "what"), "road": lambda x: text_faults(x, "what", "state"),
+    "also_landed": lambda x: text_faults(x, "what"), "road": lambda x: text_faults(x, "what") + _choice(x, "state", STEP_STATES),
     "working_now": lambda x: text_faults(x, "session", "what"),
 }
 NAMES = {"decisions": "decision", "problems": "problem", "promises": "promise"}
-TELLS = {"problems": "problem", "done": "done", "also_landed": "done", "promises": "promise"}
-"""Which kind of entry each part tells (its `entry`)."""
+TELLS = {"problems": ("problem",), "done": ("done", "step"), "also_landed": ("done", "step"), "promises": ("promise",)}
+"""Which kinds of entry each part tells (its `entry`). A step is told there once it is done; until then the road has it."""
 
 
 # ---------------------------------------------------------------- the whole brief
@@ -188,11 +197,21 @@ def faults(cfg: Config, b) -> list[str]:
         bad.append("two decisions share an id")
     bad += [f"problem {p.get('id')}: needs you, but no decision asks" for p in b["problems"]
             if p.get("state") == "needs_you" and p.get("decision") not in asked]
+    ahead = {r.get("id") for r in b["road"]}
+    bad += [f"{named(part, x)}: road {i!r} is no step of the road" for part in ("decisions", "problems") for x in b[part]
+            for i in on_road(x) if i not in ahead]
     known = {r.name for r in cfg.told_repos()}
     bad += [f"source pr:{x}: no repo of that name in the configuration" for x in sorted(_told(b))
             if x.split("#")[0] not in known and f"pr:{x}" not in copied]
     waiting = set(re.findall(r'"(landing:[^"]*)"', json.dumps(b)))
     return bad + [f"source {x}: it has not landed" for x in sorted(waiting)]
+
+
+def on_road(x: dict) -> list:
+    """The steps that a problem (the one it blocks), or a decision and its options (where the work belongs), name."""
+    options = x["options"] if isinstance(x.get("options"), list) else []
+    spots = [y["road"] for y in (x, *options) if isinstance(y, dict) and "road" in y]
+    return [i for s in spots for i in (s.values() if isinstance(s, dict) else [s])]
 
 
 def named(part: str, x: dict) -> str:
@@ -270,6 +289,10 @@ def _gap(cfg: Config, b: dict) -> list[str]:
             f"(factory entry list --since {end})"]
 
 
+def is_ahead(step: dict) -> bool:
+    return step["state"] != STEP_DONE
+
+
 def told_entries(x: dict) -> list:
     """The ids of the entries this part of a brief tells: its `entry` is one, or a list when it tells several."""
     named = x.get("entry", [])
@@ -281,7 +304,9 @@ def _entry_faults(cfg: Config, part: str, x: dict) -> list[str]:
         return []
     if part == "promises" and not isinstance(x["entry"], str):  # its state and rows are one entry's
         return ["entry is not one entry's id"]
-    return [f"no {TELLS[part]} has the entry {i!r}" for i in told_entries(x) if _entry(cfg, i).get("kind") != TELLS[part]]
+    told = [(i, _entry(cfg, i)) for i in told_entries(x)]
+    return [f"no {TELLS[part][0]} has the entry {i!r}" for i, e in told if e.get("kind") not in TELLS[part]] + [
+        f"the step {i!r} is not done" for i, e in told if e.get("kind") == "step" and is_ahead(e)]
 
 
 def check(cfg: Config, b) -> tuple[list[str], int]:
@@ -310,10 +335,17 @@ def _low(s: str) -> str:
     return s[0].lower() + s[1:]
 
 
+def _size(d: dict) -> str:
+    """How large a decision is, before anybody says yes to it."""
+    many = d.get("decides", 1) > 1
+    return ((f" It settles {d['decides']} things at once; the whole list: {d['whole_list'].removeprefix('file:')}." if many else "")
+            + (f" *It also touches:* {d['touches']}" if d.get("touches") else ""))
+
+
 def _more(d: dict) -> str:
     """What else a small decision has: nobody accepts an answer without seeing how large it is and what the others are."""
     others = [o["label"] for o in d.get("options") or [] if o.get("id") != d["recommended"] and o.get("label")]
-    return ("".join(f" {e}" for e in d.get("evidence") or []) + (f" *Or: {'; '.join(others)}.*" if others else "")
+    return ("".join(f" {e}" for e in d.get("evidence") or []) + (f" *Or: {'; '.join(others)}.*" if others else "") + _size(d)
             + (f" *Recommended by {d['recommended_by']}.*" if d.get("recommended_by") else ""))
 
 
@@ -322,7 +354,7 @@ def text(b: dict) -> str:
     day = when(b["written_at"])
     out = [f"# {day:%A} {day.day} {day:%B}, {day:%H:%M}", "", b["headline"], "", "## Needs you", ""]
     for n, d in enumerate((d for d in b["decisions"] if d["weight"] == "large"), 1):
-        out += [f"**{n}. {d['question']}** {d['why_now']}", ""]
+        out += [f"**{n}. {d['question']}** {d['why_now']}{_size(d)}", ""]
         out += [f"- **{o['label']}**{' (recommended)' if o['id'] == d['recommended'] else ''}: {o['result']}"
                 for o in d["options"]]
         by = f" *Recommended by {d['recommended_by']}.*" if d.get("recommended_by") else ""
@@ -334,6 +366,7 @@ def text(b: dict) -> str:
     out += ["## What went wrong", ""]
     for st, head in PROBLEM_STATES.items():
         out += [f"- **{head}.** {p['what']} *Cost:* {p['cost']} *Again?* {p['again']}"
+                + (f" *Still wrong:* {p['left']}" if "left" in p else "")
                 for p in b["problems"] if p["state"] == st]
     out += ["", "## What got done", ""] + [f"- **{x['title'].rstrip('.')}.** {x['detail']}" for x in b["done"]]
     if b["also_landed"]:
@@ -350,7 +383,11 @@ def text(b: dict) -> str:
             more = f" **{beyond['what']}.** {beyond['detail']} {word}"
         out += [f"- **{PROMISE_STATES[p['state']]}:** {p['said']}{rows}{note}{more} ({PROOFS[p['proof']]})"]
     out += ["", "## The road to the release", ""]
-    out += [f"{n}. {r['what']}{' (now)' if r['state'] == 'now' else ''}" for n, r in enumerate(b["road"], 1)]
+    for plan in (plans := list(dict.fromkeys(r.get("plan") for r in b["road"]))):
+        if len(plans) > 1:
+            out += [*([""] if out[-1] else []), f"Plan {plan}:", ""]
+        out += [f"{n}. {r['what']}{' (now)' if r['state'] == 'now' else ''}"
+                for n, r in enumerate((r for r in b["road"] if r.get("plan") == plan), 1)]
     if b["working_now"]:
         out += ["", "Working now: " + "; ".join(f"{w['session']} ({_low(w['what'])})" for w in b["working_now"]) + "."]
     if b.get("missing"):

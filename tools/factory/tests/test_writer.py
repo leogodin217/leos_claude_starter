@@ -48,13 +48,13 @@ for n, line in enumerate(sys.stdin):
 ROOF = {"weight": "large", "question": "Mend the roof before winter?", "why_now": "It leaks over the bench.",
         "options": [{"id": "mend", "label": "Mend it now", "result": "Two days, and the tools stay dry."},
                     {"id": "wait", "label": "Leave it", "result": "The bench stays wet."}],
-        "recommended": "mend", "because": "The wood is here.", "evidence": ["A bucket fills in 3 nights."],
+        "recommended": "mend", "because": "The wood is here.", "evidence": ["A bucket fills in 3 nights."], "touches": "Nothing else.",
         "waiting_costs": "The first snow is near.", "discuss": "control-fin", "sources": ["file:~/shed/roof.md"]}
 
 
 class Shed(Kit):
     """The owner read a brief up to 07:00 on 2 January 2026. Since then two pieces of work landed, a door jammed, a
-    promise about paint was kept, and one question came up."""
+    promise about paint was kept, and one question came up. Two steps are ahead."""
 
     def setUp(self):
         super().setUp()
@@ -80,7 +80,7 @@ class Shed(Kit):
                      "problems": [{"id": "mice", "state": "in_progress", "what": "Mice.", "cost": "Seed.", "again": "Yes.",
                                    "sources": ["file:x"]}],
                      "also_landed": [{"what": "A shelf", "sources": ["pr:composite#3"]}],
-                     "road": [{"id": "shelves", "what": "Shelves", "state": "now"}, {"id": "paint", "what": "Paint", "state": "next"}]}
+                     "road": [{"id": "old", "what": "A step of a day ago", "state": "now"}]}
         self.store(self.last, read=True)
         self.old = self.add("06:30", kind="done", title="A shelf is up", detail="On the back wall.", sources=["pr:composite#3"])
         self.shelves = self.add("08:00", kind="done", title="Shelves are up", detail="On the left wall.",
@@ -94,6 +94,8 @@ class Shed(Kit):
             code, out = self.factory("ask", "--plan", "fin", "--session", "control-fin", "--file", "-")
         self.assertEqual(code, 0, out)
         self.roof = out.strip()
+        self.varnish = self.add("06:35", kind="step", what="The 9 shelves get varnish", state="now", sources=["report:shed-a"])
+        self.opens = self.add("06:35", kind="step", what="The shed is yours again", state="yours", sources=["report:shed-a"])
 
     def clock(self, at: str):
         return mock.patch("time.time", return_value=datetime.fromisoformat(f"2026-01-02T{at}").timestamp())
@@ -125,8 +127,7 @@ class Shed(Kit):
             "promises": [{"id": "paint", "entry": self.paint, "state": "kept", "said": "The bench gets paint.", "proof": "reported",
                           "rows": [{"what": "The bench", "before": "bare", "now": "1,200 g of green"}],
                           "sources": ["report:shed-a"]}],
-            "road": [{"id": "paint", "what": "Paint", "state": "now"}], "working_now": [],
-            "missing": ["What the sorted hooks are for."], "settled": {"shelves": self.shelves}}
+            "working_now": [], "missing": ["What the sorted hooks are for."], "settled": {}}
 
     # ------------------------------------------------------------ the stand-in
 
@@ -199,7 +200,7 @@ class JobTests(Shed):
         name = self.until("ready", "failed")["brief"]
         self.assertEqual(self.brief("read", name)[0], 0)
         _, left = self.entry("list", "--unread")
-        self.assertEqual([e["id"] for e in left["entries"]], [late["id"], self.door])
+        self.assertEqual([e["id"] for e in left["entries"] if e["kind"] != "step"], [late["id"], self.door])
 
     def test_claude_code_gets_no_tools_no_settings_and_no_secret_and_runs_in_an_empty_folder(self):
         self.plan(replies=[self.reply()])
@@ -356,7 +357,10 @@ class RecordsTests(Shed):
         q = given["questions"][0]
         self.assertEqual((q["ask"], q["state"], q["options"], "form" in q), (self.roof, "open", ROOF["options"], False))
         self.assertEqual([p["id"] for p in given["last_brief"]["open"]["problems"]], ["mice"])
-        self.assertEqual([r["id"] for r in given["last_brief"]["road"]], ["shelves", "paint"])
+        self.assertNotIn("road", given["last_brief"])
+        self.assertEqual(given["road"], [
+            {"id": self.varnish, "entry": self.varnish, "plan": "fin", "what": "The 9 shelves get varnish", "state": "now"},
+            {"id": self.opens, "entry": self.opens, "plan": "fin", "what": "The shed is yours again", "state": "yours"}])
         self.assertEqual(given["sessions"], [])
 
     def test_it_sees_a_landing_this_machine_had_not_fetched(self):
@@ -424,11 +428,35 @@ class RecordsTests(Shed):
         self.assertEqual(entries._find(self.cfg, lamp)["sources"], ["landing:tst-lamp"])  # the entry itself waits for `land`
 
     def test_the_sessions_that_run_are_given_and_control_is_not(self):
-        (self.control / "status" / "tst-a.md").write_text("session: tst-a\ntask: the shelves\ndoing: sanding\n")
-        self.add_tmux("claude-tst-a", self.root)
-        self.add_tmux("claude-control-fin", self.root)
-        self.assertEqual(writer.gather(self.cfg)["sessions"],
-                         [{"session": "tst-a", "plan": "fin", "task": "the shelves", "doing": "sanding"}])
+        (self.control / "status" / "tst-a.md").write_text("session: tst-a\ntask: the shelves\ndoing: sanding\nwaiting on: glue\n")
+        (self.control / "status" / "tst-done.md").write_text("session: tst-done\ntask: the door\nphase: done (accepted)\n")
+        for name in ("tst-a", "tst-done", "tst-silent", "control-fin"):
+            self.add_tmux(f"claude-{name}", self.root)
+        said = {"session": "tst-a", "plan": "fin", "task": "the shelves", "doing": "sanding", "waiting on": "glue"}
+        self.assertEqual(writer.gather(self.cfg)["sessions"], [said])
+
+    def test_a_step_names_who_works_on_it_and_that_session_the_step(self):
+        self.add_tmux("claude-tst-silent", self.root)
+        entries.change(self.cfg, self.varnish, {"session": "tst-silent"}, [])
+        given = writer.gather(self.cfg)
+        self.assertEqual([r.get("session") for r in given["road"]], ["tst-silent", None])
+        self.assertEqual(given["sessions"], [{"session": "tst-silent", "plan": None, "steps": ["The 9 shelves get varnish"]}])
+        (self.root / "tmux.json").unlink()
+        given = writer.gather(self.cfg)
+        self.assertEqual(([r.get("session") for r in given["road"]], given["sessions"]), ([None, None], []))
+
+    def test_a_step_that_is_done_is_told_as_finished_work(self):
+        entries.change(self.cfg, self.varnish, {"state": "done"}, ["pr:composite#4"])
+        given = writer.gather(self.cfg)
+        self.assertEqual([r["id"] for r in given["road"]], [self.opens])
+        self.assertIn(self.varnish, [e["id"] for e in given["entries"]])
+        self.assertEqual(given["landings"][0]["entries"], [self.shelves, self.varnish])
+        reply = self.reply()
+        self.plan(replies=[reply])
+        self.assertIn(f"entry {self.varnish} (step) is told nowhere", self.run_here()["why"])
+        reply["done"][0]["entry"] = [self.shelves, self.varnish]
+        self.plan(replies=[reply])
+        self.assertEqual(self.run_here()["why"], None)
 
 
     def test_what_the_last_brief_told_and_has_not_changed_is_marked(self):
@@ -449,11 +477,10 @@ class RecordsTests(Shed):
 
     def test_a_last_brief_written_by_hand_may_lack_ids_or_give_one_twice(self):
         mice = self.last["problems"][0]
-        self.store({**self.last, "written_at": "2026-01-02T07:20", "road": [{"what": "Shelves", "state": "now"}],
+        self.store({**self.last, "written_at": "2026-01-02T07:20",
                     "problems": [mice, {**mice, "what": "Rats."}, {k: v for k, v in mice.items() if k != "id"}]})
         last = writer.gather(self.cfg)["last_brief"]
         self.assertEqual([p["id"] for p in last["open"]["problems"]], ["mice", "earlier-problem-2", "earlier-problem-3"])
-        self.assertEqual([r["id"] for r in last["road"]], ["earlier-step-1"])
 
     def test_a_matter_of_the_last_brief_that_waited_for_a_ruled_question_can_be_told(self):
         self.factory("answer", self.roof, "--option", "mend")
@@ -473,7 +500,7 @@ class HeldTests(Shed):
 
     def faults(self, change=lambda b: None) -> list[str]:
         b = {"schema": "brief/1", "written_at": briefs.when("2026-12-01T00:00").isoformat(), "written_by": "x", "covers": self.given["period"],
-             **copy.deepcopy(self.reply())}
+             **copy.deepcopy(self.reply()), "road": self.given["road"]}
         settled = b.pop("settled")
         b["_settled"] = settled
         change(b)
@@ -498,13 +525,12 @@ class HeldTests(Shed):
             "done shelves: entry nope is not among the records given": lambda b: b["done"][0].update(entry=[self.shelves, "nope"]),
             "decision paint: names no question of the records": lambda b: b["decisions"].append({"id": "paint", "ask": None}),
             "decision roof: letter: does not offer option wait": lambda b: b["decisions"][0].update(letter="{mend|Mend it}."),
-            "road roof: that step is in no record": lambda b: b["road"].append({"id": "roof", "what": "Roof", "state": "later"}),
+            "problem door: left: its record says that nothing stays wrong": lambda b: b["problems"][0].update(left="A gap."),
             "working_now: no session tst-z runs": lambda b: b["working_now"].append({"session": "tst-z", "what": "Sleeps"}),
             "entry .*shelves.* is told twice": lambda b: b["also_landed"].append({"what": "Shelves", "entry": self.shelves, "sources": ["pr:composite#4"]}),
             "question .* is asked by two decisions": lambda b: b["decisions"].append({**b["decisions"][0], "id": "again"}),
             "two of done have the id shelves": lambda b: b["done"].append({"id": "shelves", "title": "Hooks", "detail": "Sorted.", "sources": ["pr:forge#7"]}),
             "problem mice: state is 'handled', but its record mice has 'in_progress'": lambda b: b["problems"][1].update(state="handled"),
-            "road: the step paint of the last brief is still open": lambda b: b["road"].clear(),
             "headline: the number 41 is in no record": lambda b: b.update(headline="All 41 shelves are up."),
             "headline says 'last night'": lambda b: b.update(headline="It rained last night."),
         }
@@ -549,7 +575,7 @@ class HeldTests(Shed):
         said = {"decisions": [{"id": "roof", "ask": self.roof, "weight": "small", "question": "Roof?", "short": "The roof", "because": "It rained.",
                                "recommended": "wait", "options": [{"id": "mend", "result": "Free.", "fact": "[Mended]."}, {"id": "x"}, "y"]},
                               {"id": "odd", "ask": ["x"]}, "odder"]}
-        writer._filled(said, writer._full(self.cfg))
+        writer._filled(said, writer._full(self.cfg), [], {})
         d = said["decisions"][0]
         self.assertEqual({k: d[k] for k in ROOF if k not in ("options", "because")},
                          {k: v for k, v in ROOF.items() if k not in ("options", "because")})
@@ -557,7 +583,44 @@ class HeldTests(Shed):
         self.assertEqual((d["short"], d["because"], d["id"]), ("The roof", "It rained.", "roof"))
 
     def test_an_hour_of_a_record_is_no_number_of_it(self):
-        self.assertEqual(self.faults(lambda b: b.update(headline="All 9 shelves are up.")), ["headline: the number 9 is in no record"])
+        self.assertEqual(self.faults(lambda b: b.update(headline="All 8 shelves are up.")), ["headline: the number 8 is in no record"])
+        self.assertEqual(self.faults(lambda b: b.update(headline="All 9 shelves are up.")), [], "a step of the road says it")
+
+    def test_every_session_at_work_is_told_once(self):
+        (self.control / "status" / "tst-a.md").write_text("session: tst-a\ntask: the shelves\n")
+        self.add_tmux("claude-tst-a", self.root)
+        self.given = writer.gather(self.cfg)
+        now = {"session": "tst-a", "what": "The shelves"}
+        for told, fault in (([now], []), ([], ["working_now: session tst-a is told nowhere"]),
+                            ([now, now], ["working_now: session tst-a is told twice"])):
+            self.assertEqual(self.faults(lambda b: b.update(working_now=told)), fault)
+
+    def test_what_stays_wrong_is_told_also_when_several_problems_are_one(self):
+        entries.change(self.cfg, self.door, {"left": "The frame is still bent."}, [])
+        hinge = self.add("09:55", kind="problem", what="A hinge squeaks.", cost="None.", again="No.", state="in_progress", sources=["report:x"])
+        self.given = writer.gather(self.cfg)
+        both = lambda **more: lambda b: b["problems"][0].update(entry=[self.door, hinge], **more)
+        self.assertEqual(self.faults(both(left="The frame is bent.")), [])
+        self.assertEqual(self.faults(both()), ["problem door: left: its record says what stays wrong: 'The frame is still bent.'"])
+
+    def test_how_many_things_a_question_settles_is_a_number_of_the_records(self):
+        self.given["questions"][0]["decides"] = 26
+        self.assertEqual(self.faults(lambda b: b.update(headline="One decision settles 26 things.")), [])
+
+    def test_the_kit_puts_the_road_in_whatever_the_writer_says(self):
+        said = {"road": [{"id": "x", "what": "Made up", "state": "now"}], "decisions": [{"id": "roof", "ask": self.roof}],
+                "problems": [{"id": "door", "entry": ["other", self.door], "road": "old"}, {"id": "mice", "road": "old"}]}
+        road = [{"id": "a", "entry": "a", "plan": "fin", "what": "Dry", "state": "now", "ask": self.roof},
+                {"id": "b", "entry": "b", "plan": "fin", "what": "Open", "state": "yours", "ask": "gone"}]
+        q = {**writer._full(self.cfg)[self.roof], "road": {"to": "b"}}
+        q["options"] = [{**q["options"][0], "road": {"from": "past", "to": "a"}}, {**q["options"][1], "road": {"from": "a", "to": "past"}}]
+        writer._filled(said, {self.roof: q}, road, {self.door: "a", "other": "past"})
+        self.assertEqual(said["road"], [{"id": "a", "entry": "a", "plan": "fin", "what": "Dry", "state": "now", "decision": "roof"},
+                                        {"id": "b", "entry": "b", "plan": "fin", "what": "Open", "state": "yours"}])
+        self.assertEqual([p.get("road") for p in said["problems"]], ["a", None])
+        d = said["decisions"][0]
+        self.assertEqual((d["road"], [o.get("road") for o in d["options"]]), ({"to": "b"}, [{"to": "a"}, None]),
+                         "a step that was reached since is no place on it")
 
 
 class NeverStuckTests(Shed):
@@ -568,6 +631,11 @@ class NeverStuckTests(Shed):
         job = self.run_here()
         self.assertEqual(job["why"], None)
         return briefs.load(self.cfg, job["brief"])
+
+    def test_a_step_with_a_word_that_joined_the_configuration_since(self):
+        self.cfg_path.write_text(self.cfg_path.read_text() + '\n[brief]\nwords = ["varnish"]\n')
+        self.cfg = config.load(self.cfg_path)
+        self.assertEqual([r["id"] for r in self.ready(self.reply())["road"]], [self.varnish, self.opens])
 
     def test_an_entry_written_after_the_period_its_work_landed_in(self):
         late = self.add("09:55", kind="done", title="The shelf at the back", detail="Written late.", sources=["pr:composite#3"])
@@ -688,8 +756,10 @@ class ReadTests(Shed):
         return self.store({**self.last, "written_at": f"2026-01-02T{name}", "covers": {"from": f"2026-01-02T{start}", "to": f"2026-01-02T{end}"}})
 
     def left(self) -> list[str]:
+        """What is unread, beside the two steps ahead, which stay whatever is read."""
         _, out = self.entry("list", "--unread")
-        return sorted(e["id"] for e in out["entries"])
+        self.assertEqual([e["id"] for e in entries.road(out["entries"])], [self.varnish, self.opens])
+        return sorted(e["id"] for e in out["entries"] if e["kind"] != "step")
 
     def test_reading_clears_what_the_brief_covered_and_what_is_open_stays(self):
         self.assertEqual(self.left(), sorted([self.shelves, self.paint, self.door]))
@@ -705,7 +775,7 @@ class ReadTests(Shed):
         self.assertIn(self.door, self.left())  # handled since: the next brief tells it once
         self.brief("read", self.b("10:10", "09:00", "10:00"))
         self.assertEqual(self.left(), [])
-        self.assertEqual(len(entries.load_all(self.cfg)), 4)
+        self.assertEqual(len(entries.load_all(self.cfg)), 6)
 
     def test_it_can_be_taken_back(self):
         name = self.b("09:10", "07:00", "09:00")
@@ -727,8 +797,8 @@ class ReadTests(Shed):
         for p in self.cfg.briefs_dir.glob("*.json"):
             p.unlink()
         _, out = self.entry("list", "--unread")
-        self.assertEqual((out["since"], len(out["entries"])), (None, 4))
-        self.assertEqual(len(self.entry("list", "--unread", "--open")[1]["entries"]), 4)
+        self.assertEqual((out["since"], len(out["entries"])), (None, 6))
+        self.assertEqual(len(self.entry("list", "--unread", "--open")[1]["entries"]), 6)
         self.assertEqual(writer._from(self.cfg), briefs.when("2026-01-02T06:30"))
 
     def test_only_the_owner_says_it(self):
@@ -742,10 +812,12 @@ class ReadTests(Shed):
 class EntryNameTests(Shed):
     def test_every_part_may_name_its_entries_and_each_must_be_of_its_kind(self):
         b = {**self.last, "written_at": "2026-01-02T10:00", "covers": {"from": "2026-01-02T07:00", "to": "2026-01-02T09:50"},
-             **{k: v for k, v in self.reply().items() if k != "settled"}}
+             **{k: v for k, v in self.reply().items() if k != "settled"}, "road": []}
         self.assertEqual(briefs.check(self.cfg, b), ([], 2))
         b["done"][0]["entry"] = [self.shelves, self.old]
         self.assertEqual(briefs.check(self.cfg, b)[0], [])
+        b["done"][0]["entry"] = [self.shelves, self.varnish]
+        self.assertEqual(briefs.check(self.cfg, b)[0], [f"done shelves: the step {self.varnish!r} is not done"])
         b["done"][0]["entry"] = [self.shelves, self.door]
         b["problems"][0]["entry"] = "no-such"
         b["promises"][0]["entry"] = [self.paint]

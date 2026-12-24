@@ -110,13 +110,21 @@ you to start one.
   - `{"kind": "done", "title", "detail", "sources"}`: what is now true that was not, and for whom.
   - `{"kind": "problem", "what", "cost", "again", "state", "sources"}`: what went wrong, what it cost, whether it can
     happen again. State: `needs_you` (with `"ask"`, the id of the question), `not_started` (nobody is working on it),
-    `in_progress`, `handled`. Write it when it breaks, not when it is fixed.
+    `in_progress`, `handled`. Write it when it breaks, not when it is fixed. `left`: what stays wrong after the repair,
+    and for whom ("Exports made before 22 December are still an hour off."). It is told once; what somebody will still do
+    keeps the problem open.
   - `{"kind": "promise", "said", "rows", "state", "proof", "sources"}`: what a piece of work says it will do to what
     people see, written when it is promised (`not_done`), changed when it is proven. `rows`: one or two a reader
-    recognises, `{"what", "before", "now"}`; `proof`: `compared` only when someone other than the session looked.
+    recognises, `{"what", "before", "now"}`, each a value and not a sentence ("$129.99", "$1.89"); `proof`: `compared` only
+    when someone other than the session looked. The owner's word on it (`beyond.word`) is a sentence to them, with its
+    day: "You accepted it on 23 December."
+  - `{"kind": "step", "what", "state", "sources"}`: one step of the plan's road to its goal, five or so in all, so the owner
+    sees what is ahead. State: `now` (with `"session"`, who works on it), `next`, `later`, `yours` (the owner's own),
+    `done`. A new one comes last, or `--after <id>`. `factory orient` shows the road: put it right when work starts, lands or
+    changes order. What a session does it says itself, in its status file; a problem that blocks a step names it (`"road"`).
   A landing needs one: `factory land` refuses without. Before the merge there is no number, so the source is
   `landing:<session>`; the kit puts the number in. A repo you land in by hand has nothing to refuse you: write its
-  entry after the merge, with `pr:<repo>#<n>`. When a problem or promise moves, change its entry, do not add a second:
+  entry after the merge, with `pr:<repo>#<n>`. When a problem, promise or step moves, change its entry, do not add a second:
   `factory entry set <id> --state handled --source landing:<session>` (the change waits for the merge), with the
   other fields that are no longer true, such as `again`, as JSON on stdin (`--file -`). At start-up and before you
   accept, look at what is open: `factory entry list --plan P --open`. No PR numbers, codes or "last night" in the text;
@@ -167,12 +175,17 @@ you to start one.
      "options": [{"id": "paint", "label": "Paint it now", "result": "Two days of work, and the wood is safe."},
                  {"id": "wait", "label": "Leave it until spring", "result": "One side takes a winter of rain."}],
      "recommended": "paint", "because": "Bare wood rots, and the paint is already here.",
-     "evidence": ["Two boards were replaced last year."], "waiting_costs": "After the frost it cannot be done.",
-     "discuss": "control-P", "sources": ["file:~/shed/README.md"]}
+     "evidence": ["Two boards were replaced last year."], "touches": "The fence, which has the same paint.",
+     "waiting_costs": "After the frost it cannot be done.", "discuss": "control-P", "sources": ["file:~/shed/README.md"]}
     ```
 
-    `small` has an answer to accept: `question`, `"recommended": "yes"`, `say` (that answer as a sentence), `because`,
-    `sources`. When the recommendation is somebody else's, say whose in `recommended_by`.
+    `small` has an answer to accept: `question`, `"decides": 1`, `"recommended": "yes"`, `say` (that answer as a sentence),
+    `because`, `sources`.
+  - **How large it is.** `decides`: how many things it settles that the owner could want to answer differently. More than one
+    is never small: say where all are listed (`"whole_list": "file:<path>"`), and offer a part of them and none beside all.
+    `touches`: what else changes with it, other projects first; "Nothing else." when you have looked.
+  - **It recommends, it does not decide.** The recommendation is yours; when it is somebody else's, say whose in
+    `recommended_by`. No text says or implies that the owner has agreed.
   - Write for someone who has not followed the work: what is at stake for the people it is for, what each option leads
     to. No pull request numbers, hashes, item codes or the fleet's inner words in the text (a refusal names each);
     those go in `sources`.

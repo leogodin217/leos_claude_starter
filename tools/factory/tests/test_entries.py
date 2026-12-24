@@ -42,7 +42,7 @@ class Entries(Kit):
     def question(self, text: str = "Buy a new till?", plan: str = "fin", *argv: str) -> str:
         """The id of a small question registered by control of `plan`."""
         f = self.root / "q.json"
-        f.write_text(json.dumps({"weight": "small", "question": text, "recommended": "yes", "say": "Yes.",
+        f.write_text(json.dumps({"weight": "small", "question": text, "decides": 1, "recommended": "yes", "say": "Yes.",
                                  "because": "The old one is slow.", "sources": ["report:tst-a"]}))
         code, out = self.factory("ask", "--plan", plan, "--session", f"control-{plan}", "--file", str(f), *argv)
         self.assertEqual(code, 0, out)
@@ -101,7 +101,7 @@ class AddTests(Entries):
                 ({**DONE, "sources": [5, None]}, "source None is not"),
                 ({**PROMISE, "rows": {}, "state": [1], "proof": {}, "beyond": [1]}, "beyond is not {what"),
                 ({**DONE, "sources": 5}, "no sources"),
-                ({"kind": "question"}, "kind 'question' is not one of done, problem, promise (a question is an ask"),
+                ({"kind": "question"}, "kind 'question' is not one of done, problem, promise, step (a question is an ask"),
                 ({**DONE, "detail": " "}, "no detail"),
                 ({**DONE, "detail": "The golden moved."}, "detail uses 'golden'"),
                 ({**DONE, "detail": "Item K3 is in."}, "detail uses 'K3'"),
@@ -233,7 +233,7 @@ class ChangeTests(Entries):
                 code, out = self.entry("set", ident, "--file", "-", *argv, given=given)
                 self.assertEqual(code, 1)
                 self.assertTrue(any(words in p for p in out["problems"]), out)
-        self.assertEqual(self.entry("set", ident)[1]["problems"], ["give --file, --state or --source"])
+        self.assertEqual(self.entry("set", ident)[1]["problems"], ["give --file, --state, --source or --after"])
         self.assertEqual(self.snapshot_files(), before)
 
     def test_finished_work_has_no_state(self):

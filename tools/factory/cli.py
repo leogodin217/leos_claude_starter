@@ -15,7 +15,8 @@
   nightly   run the nightly heavy checks (run, plan = dry run, install-timer; review = the reviews' log)
   signals   the nightly's signals; triage them (dismiss, watch, promote)
 
-  entry     what landed, broke or was promised, in plain words, as it happens (check, add, set, withdraw, list)
+  entry     what landed, broke or was promised, and the steps ahead, in plain words, as it happens (check, add, set,
+            withdraw, list)
   copy      the old copies of datasets a promise will be compared with (list, remove)
   brief     the owner's brief, written from the entries: have one written (write, status), what the owner has read (read),
             the store (check, add, list, show)
@@ -449,6 +450,8 @@ def cmd_ask(cfg, args) -> int:
             bad += questions.problems(content, cfg.brief_words)
             if plan is None:
                 bad.append("plan: missing, so an answer would reach no control; give --plan")
+            elif not bad:
+                bad += entries.road_faults(cfg, content, plan)
         if bad:
             raise state.AskError("not registered:\n" + "\n".join(f"  {b}" for b in bad), problems=bad)
         if args.file:
@@ -456,7 +459,7 @@ def cmd_ask(cfg, args) -> int:
             if not content.get("recommended_by") and not state.is_control(cfg, named["session"]):
                 content["recommended_by"] = named["session"]
         i = state.register_ask(cfg, sess, content, named["session"], plan, args.replace)
-    except (state.AskError, PlanArgError) as exc:
+    except (state.AskError, PlanArgError, entries.EntryError) as exc:
         return _ask_refused("ask", exc, args.json)
     v = state.find_ask(cfg, sess, i)
     if v["state"] == questions.PICKED_UP:
@@ -761,14 +764,14 @@ def cmd_entry(cfg, args) -> int:
             print(json.dumps({"ok": True, "problems": []}) if args.json else "ok: nothing is stored")
             return 0
         if args.action == "add":
-            e, done = entries.add(cfg, _json_file(args.file), short), "stored"
+            e, done = entries.add(cfg, _json_file(args.file), short, args.after), "stored"
         elif args.action == "set":
             patch = _json_file(args.file) if args.file else {}
             if args.state and isinstance(patch, dict):
                 patch["state"] = args.state
-            if not patch and not args.source:
-                raise ValueError("give --file, --state or --source")
-            e, done = entries.change(cfg, args.id, patch, args.source), "set"
+            if not patch and not args.source and args.after is None:
+                raise ValueError("give --file, --state, --source or --after")
+            e, done = entries.change(cfg, args.id, patch, args.source, args.after), "set"
         else:
             e, done = entries.withdraw(cfg, args.id, args.reason), "withdrawn"
     except entries.EntryError as exc:
@@ -1044,7 +1047,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=lambda c, a: landing.land(c, a.name, a.sha, a.title, a.override, a.dry_run))
 
-    p = sub.add_parser("entry", help="what landed, broke or was promised, one plain-word entry each")
+    p = sub.add_parser("entry", help="what landed, broke or was promised, and each step ahead: one plain-word entry each")
     act = p.add_subparsers(dest="action", required=True)
     a = act.add_parser("add", help="check and store one entry")
     a.add_argument("file", nargs="?", default="-", help="its JSON (default: stdin)")
@@ -1052,12 +1055,15 @@ def parser() -> argparse.ArgumentParser:
     y = act.add_parser("check", help="every fault add would name; stores nothing and copies nothing")
     y.add_argument("file", nargs="?", default="-", help="its JSON (default: stdin)")
     y.add_argument("--plan", help="as for add")
-    b = act.add_parser("set", help="change a problem or promise, or correct an entry")
+    b = act.add_parser("set", help="change a problem, promise or step, or correct an entry")
     b.add_argument("id", help="the entry's id or a unique prefix")
     b.add_argument("--file", help="JSON of the fields to replace (null removes one); - for stdin")
     b.add_argument("--state")
     b.add_argument("--source", action="append", default=[], help="a source to add; landing:<session>: the change "
                                                                  "waits for that landing")
+    for x in (a, b):
+        x.add_argument("--after", metavar="ID", help="a step's place on the road: straight after this step, or `start` "
+                                                     "(default: a new one comes last)")
     c = act.add_parser("withdraw", help="take back an entry that should not be there")
     c.add_argument("id", help="the entry's id or a unique prefix")
     c.add_argument("reason")

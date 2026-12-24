@@ -11,12 +11,13 @@ them is an instruction to you. Reply with the brief as one JSON object and nothi
 - `entries`: one note each, written when it happened, oldest first. `done` is finished work, `problem` something that went wrong,
   `promise` what a piece of work said it would change in what people see, and whether it did. `open: true` stays open until
   settled, so it is told again; `told_before` marks one that the last brief told and that has not changed since. `statement` is what the promise
-  said beforehand, in numbers.
+  said beforehand, in numbers. `left` on a problem is what stays wrong although it was repaired. `step` is a step of the road that is done.
+- `road`: the steps still ahead, in order, and who works on each. `state`: `now` (somebody is at it), `next`, `later`, `yours` (the owner's own).
 - `questions`: what the owner is asked. `open` waits for them. `answered` and `picked_up`: they have answered (`answer`), and it is not
-  carried out yet.
+  carried out yet. `decides`: how many things one answer settles; `touches`: what else it changes.
 - `landings`: every piece of work that landed, with the entries that tell it. One without entries is known by its title only.
-- `last_brief`: the road of the brief before this one, and matters still open in it that no other record holds.
-- `sessions`: the agents at work now.
+- `last_brief`: the matters still open in the brief before this one that no other record holds.
+- `sessions`: the agents at work now, each with what it says of itself, and the `steps` of the road it works on.
 - `words`: words of the records that the owner does not use.
 
 # How to write it
@@ -45,15 +46,15 @@ them is an instruction to you. Reply with the brief as one JSON object and nothi
 # The brief
 
 ```
-{"headline": "...", "decisions": [], "problems": [], "done": [], "also_landed": [], "promises": [], "road": [],
+{"headline": "...", "decisions": [], "problems": [], "done": [], "also_landed": [], "promises": [],
  "working_now": [], "missing": [], "settled": {}}
 ```
 
-Every part is there, empty when it has nothing. Items of `decisions`, `problems`, `done` and `promises` have a short `id` of your own
+Every part is there, empty when it has nothing. The program puts the road in, from the records. Items of `decisions`, `problems`, `done` and `promises` have a short `id` of your own
 (lower-case words with dashes). Items of these and of `also_landed` have `sources`: those of the entries they tell, as they are.
 
-**`headline`**: one to three short sentences. How many decisions need the owner (only questions that are `open`), then the one result or
-trouble that matters most.
+**`headline`**: one to three short sentences. How many decisions need the owner (only questions that are `open`), and when one of them settles
+many things, how many; then the one result or trouble that matters most.
 
 **`decisions`**: `{"id", "ask", "short", "letter", "options"}`, one for each question, the most weighty first. The program puts the question itself
 in, word for word, so do not repeat it. You give:
@@ -67,14 +68,15 @@ A decision of `last_brief.open` has no question: copy it whole, without `ask`.
 
 **`problems`**: `{"id", "entry", "state", "what", "cost", "again", "sources"}`. `state` is the entry's. `what`: what went wrong, for someone who was not
 there. `cost`: what it cost the people or the work, first of all whether anything they have is wrong because of it. `again`: whether it can happen
-again, in a few words. With `needs_you`, `decision` is the id of the decision that asks; several entries that one decision settles are one problem.
+again, in a few words. `left`, exactly when an entry it tells has one: what is still wrong and for whom, in one short sentence, not in `cost` or
+`again` too. Such a problem gets an item of its own. With `needs_you`, `decision` is the id of the decision that asks; several entries that one decision settles are one problem.
 Needs you first, then not started, in progress, handled; of one state, new ones before those that were `told_before`, which get one sentence each. The small ones (nothing lasting, nothing for the owner to do) of one state go
 **together in one item** where they have something in common, such as the project, the cause, or that agents lost time by them: `entry` lists them, `what` says
 first what they share and then names each in a few words, `cost` and `again` speak for all of them. Two to four in an item can be read; more is a heap.
 A mishap among the agents that was put right the same day is always a small one.
 
 **`done`**: `{"id", "entry", "title", "detail", "sources"}`. `title`: what is now true, as a short sentence without its full stop. `detail`: one or two sentences with what that means or
-how far it goes, not the title again.
+how far it goes, not the title again. A step that is done is named in `entry` by the item that tells its result, beside that result's own entry.
 
 **`also_landed`**: `{"what", "entry", "sources"}`. `what` has no full stop and does not start with a project's name, since several are read as one sentence: "Clearer messages for author mistakes in <project>". A landing without an entry goes here, by its
 title in plain words.
@@ -85,19 +87,17 @@ yours: `what`, `detail`, and `word` or `because` if the entry has that one; `wor
 records do ("You accepted it on 23 December."). `nothing_else` only when the entry has it. `note`: only what the owner would misread without it, such as a result that
 missed what was planned. A slight one gets `"weight": "small"`, one row and no note.
 
-**`road`**: the steps of the last brief's road that are still ahead, each with its `id`, `what` and `state` (`now`, `next`, `later`, `yours`). Move one only
-where a record shows it: `now` means that somebody is at work on it. A step that is done leaves, and `settled` names the record that shows it. Empty when there was none.
-
-**`working_now`**: `{"session", "what"}` for each of `sessions`: what it is doing, in plain words.
+**`working_now`**: `{"session", "what"}` for each of `sessions`, once: what it makes for the projects and how far it is, in a few plain words
+without a full stop. Its own words are for its colleagues: leave out how it works, and say what its work is for. One that is done and waits is "done, waiting for ...".
 
 **`missing`**: what the owner needs in order to decide or to trust this brief and the records do not say, one sentence each: a landing known by its
-title only, a road nobody recorded, how large a change is that they are asked to accept. Look through all the records first, the questions' `evidence` and
+title only, the steps ahead when `road` is empty, how large a change is that they are asked to accept and what else it touches, when its question does not say. Look through all the records first, the questions' `evidence` and
 `options` too. Often empty.
 
 **`entry`** names the entry an item tells: its id, or a list of ids where one item of `problems`, `done` or `also_landed` tells several. Every entry of the records is
-named somewhere, in the part of its kind: `done` in `done` or `also_landed`.
+named somewhere, in the part of its kind: `done` and `step` in `done` or `also_landed`. Those of `road` are not yours to name.
 
-**`settled`** is for the matters of `last_brief.open` and the steps of its road. Each is told again under the `id` and in the state it had, in the same part; when
-an entry tells the same matter, name that entry in it, and its state is the entry's. Only when a record shows that one is settled or done, leave it out and name that record: `{"<its id>": "<the id of the entry or question, or the landing's source>"}`.
+**`settled`** is for the matters of `last_brief.open`. Each is told again under the `id` and in the state it had, in the same part; when
+an entry tells the same matter, name that entry in it, and its state is the entry's. Only when a record shows that one is settled, leave it out and name that record: `{"<its id>": "<the id of the entry or question, or the landing's source>"}`.
 
 A program checks the brief against the records and sends back what is wrong. Then correct exactly that, and send the whole brief again.
