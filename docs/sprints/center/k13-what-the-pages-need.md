@@ -20,8 +20,12 @@ Before, control wrote the promise, wrote and registered the question, named it o
 **Where the link between the two is kept.** The promise has `ask`. The question has `about`: the entry and the keys of the surprises, as they were when it was asked. So a surprise that
 is found between the question and the answer is not settled by it: the owner has not seen it.
 
-**A yes is an option, not a reading.** Only the option `fine` settles anything. Words alone, or "Not what I meant", are put on the promise as they are; whether words accept something is control's to say, with
-`data settle --ask`, as before.
+**A yes is an option, not a reading.** Only the option `fine` accepts and settles anything. Words alone, or "Not what I meant", are put on the promise as they are, and it stays open (`not_accepted`); whether words accept something is control's to
+say, with `data settle --ask`, as before.
+
+**The word goes only on what the owner was asked about.** An entry keeps its changes. A part of the promise that changed after the promise began to name the question gets no word, and `record` says so.
+
+**No answer is lost in silence.** An earlier question whose answer control has read and not ruled on is not replaced; a ruling on a question that its entry does not name says that the answer is nowhere. One `ask --about` runs at a time.
 
 ## 2. A link to a session: what is dependable
 
@@ -55,12 +59,19 @@ was not written, and was already so in `stopped`. Commands for control, in a ter
 3. **Two options, "Fine" and "Not what I meant",** the words of the owner's page. Lost: a small question to accept (it would go through with "accept both", and a surprise is what the owner did not expect). Control may still make it one.
 4. **`about` on the question, `ask` on the promise.** Lost: the keys on the promise (a question that takes the place of another would leave the old keys there, and a page could not go from a question to its promise).
 5. **The word is put there when control records the ruling.** Lost: at the answer (nobody would have read it, and a promise would be closed while control does not know); working it out at each reading (a brief copies entries, and they must hold what was said).
-6. **"Not what I meant" leaves the surprises open.** Lost: settling them as answered; the gate would open on data the owner has just refused.
+6. **"Not what I meant" leaves the surprises and the promise open.** Lost: settling them as answered (the gate would open on data the owner has just refused); closing the promise with their word on it (first built so; a promise that is not about data has
+   no surprise to hold it, and the refusal would have been told once and forgotten).
 7. **An answer in the conversation is not put there by the ruling.** The kit sees only control's sentence and cannot know whether it is a yes. `data settle` does it, and says whose words they are.
 8. **The owner's words are not held to the plain words of an entry** once they are copied there. Lost: refusing the entry's next change because of how the owner speaks.
-9. **A brief must name the question of a promise that waits, and the kit puts it in for the writer.** Lost: leaving it to the writer (an id is nothing to be creative about).
+9. **The kit puts the question of a promise into the brief; one without it is a warning, a wrong one is refused.** Lost: leaving it to the writer (an id is nothing to be creative about); refusing a brief that lacks it (first built so; a question asked
+   while a brief is being written, or one that no decision can ask, then kept the owner from the whole brief).
 10. **No link when in doubt, and no reason given.** Lost: a field that says why there is none (nobody asked for it).
 11. **Quotation marks in the text.** Lost: a field with the text to type beside the sentence (no page draws it, and the sentence already says where to type it); backticks as the rule, with every page translating.
+
+12. **What a comparison found stands in the question in the comparison's own words,** behind whatever evidence control gives, and is not held to the plain words. Lost: control's evidence alone (a yes would settle what the owner was not shown).
+13. **"Asked about as it is" is read from the entry's changes.** Lost: the asked text on the question (a second copy of it to compare, and pages would find it beside the first).
+
+A fresh reader went through the whole diff once and found 16 points; all are taken, and 6, 9, 12 and 13 come from them.
 
 ## For the comparison (outside the kit)
 

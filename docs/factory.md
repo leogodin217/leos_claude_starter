@@ -277,18 +277,21 @@ END
 ```
 
 - **The file is a question,** as above; what it leaves out the kit fills in from the promise and from the newest comparison: the question itself, `why_now`, `evidence` (the rows
-  before and now, and each surprise), `waiting_costs` (as the two gates are set), `discuss`, `sources`, and two options: `fine` ("Fine") and `back` ("Not what I meant"). What only
+  before and now; the text of each surprise is put behind your own evidence too, as the comparison has it, so that a yes settles nothing it did not show), `waiting_costs` (as the two gates are set), `discuss`, `sources`, and two options: `fine` ("Fine") and `back` ("Not what I meant"). What only
   control can say is not filled in, and is named when it is missing: `recommended`, `because`, `touches`, `try`. Options of your own are taken when one has the id `fine`.
 - **`entry` holds fields of the promise,** as `entry set` takes them; what it leaves out is what `data show --patch` proposes. So one command does what were three: write how it came, ask, and name the question.
 - **It is about** every unsettled surprise told under the promise, or those that `--key` names. For what no promise states, ENTRY is the `problem` that tells it, with its `--key`s; it
   then `needs_you`. More than five need `decides` and `whole_list`. A promise that is not about data is asked about in the same way, from its own words.
 - `--draft` prints the filled question, in the form `--file` takes, and stores nothing; what is still wrong is told on stderr. The same command again is the same question; with another content it takes the
-  place of the earlier one about this entry.
-- **The answer is the owner's word.** `factory record --ask ID` puts it on the promise as a sentence with its day: "You accepted it on 23 December.", or "You said on 23 December: “Not what I meant.”" Only `fine` settles the
-  surprises it was about; after any other answer they stay open until a comparison no longer finds them, or until control says that the words accept them (`data settle ENTRY KEY... --ask ID`). An answer that a
-  session gave is not put there. One given in the conversation is stored nowhere, so the kit does not know what it was: `data settle` puts control's quote of it there, and the sentence says that it is one.
-- A question registered in the ordinary way does the same for a promise that names it (`ask`), but settles no surprise by itself: it does not say which it is about.
-- **Refused:** an entry of another kind; a promise nobody compared since it landed; one of which nothing waits for a word; one that names a question about something else which is not settled. Nothing is stored then.
+  place of the earlier one about this entry, unless that one has an answer without a ruling: record that first.
+- **The answer is the owner's word.** `factory record --ask ID` puts it on the promise as a sentence with its day ("You accepted it on 23 December.", or "You said on 23 December: “Not what I meant”") and says what it did.
+  It goes only on what is still told as it was when the promise began to name the question; what was changed after that the owner has not seen, and has to be asked again.
+- **Only `fine` accepts.** It settles the surprises the question was about. After any other answer they stay open, and so does the promise: the entry has `not_accepted` (the question's id), and every brief tells it again. That ends when its state or
+  what is told of it changes, because it was put right; or when control says that the owner's words accept it: `data settle ENTRY [KEY...] --ask ID`.
+- An answer that a session gave is not put there. One given in the conversation is stored nowhere, so the kit does not know what it was: `data settle ENTRY [KEY...] --ask ID` puts control's quote of it there, and the sentence says that it is one.
+- A `problem` keeps its state when the answer is recorded: control says how it stands now.
+- A question registered in the ordinary way gives its answer to every promise that names it (`ask`), but accepts and settles nothing by itself: it does not say what its options mean, nor which surprises it is about.
+- **Refused:** an entry of another kind; one of which a change waits for its landing; a promise nobody compared since it landed; one of which nothing waits for a word; one that names a question about something else which is not settled (`--replace` that one, if you mean it). Nothing is stored then.
 
 **Half a character** (a lone surrogate: `"\ud83d"` is valid JSON, and no text) is refused, with its place, in every text of a
 question, an answer, a ruling, an entry and a brief, however it comes in: once stored, every command that prints it would crash.
@@ -493,8 +496,8 @@ A decision has the `try` of its question, word for word, or the brief is refused
 | the brief | `invented` | a sentence or a list of them |
 
 **The question of a promise.** `ask` on a promise is the id of a registered question, and `decision` the `id` of the decision of this brief that asks it (the one with the same `ask`). A page sends the owner there, and
-the answer is their word on the promise. A brief is refused when its `decision` is none of the brief's or asks something else, when no decision asks an `ask` that is not settled, and when the entry of a promise that waits for a word names such a question and the
-promise does not. A promise that waits for a word without either is a warning: no page can offer an answer.
+the answer is their word on the promise. A brief is refused when the `decision` is none of the brief's or asks something else, and when no decision asks an `ask` that is not settled. A promise that waits for a word without either is a
+warning: no page can offer an answer.
 
 A promise that is `not_done` or `not_decided` has no `beyond` and no `asked`: nothing has moved yet. (The writer of a brief is not shown them on an older one.) `entry add` and `set` hold a promise and a problem to the same. A brief
 that was stored before is not checked again: `brief list` and `show` give it as it is.
@@ -645,7 +648,7 @@ pruned, a copy whose comparison failed.
 | `data show DATASET --patch ENTRY` | The fields it proposes for that promise, for `entry set ENTRY --file -`. Control words them and decides |
 | `data compare DATASET --new DIR` | Compares now, by hand, main's data: after a failure, or without waiting for the night. DIR counts as made when its oldest file was, so an old copy hides nothing |
 | `data settle ENTRY KEY... --because WHY` | Explains surprises, in plain words |
-| `data settle ENTRY KEY... --ask ID` | The owner accepted them: their words are copied from the answer to that question, with where it came from. It must be ruled on (`record --ask`), and answered by no session. An answer given in the conversation is stored nowhere but in control's ruling; then that is copied, and `from` says that it is control who quotes them. The kit does not judge what the answer says. Needed only where recording the ruling did not do it (§ Questions for the owner, A question about an entry) |
+| `data settle ENTRY [KEY...] --ask ID` | The owner accepted them (no KEY is needed when the promise names the question): their words are copied from the answer to that question, with where it came from. It must be ruled on (`record --ask`), and answered by no session. An answer given in the conversation is stored nowhere but in control's ruling; then that is copied, and `from` says that it is control who quotes them. The kit does not judge what the answer says. Needed only where recording the ruling did not do it (§ Questions for the owner, A question about an entry) |
 | `data check --plan P [--ask ID]` | May this plan close: YES or NO (exit 1) with every reason. `--ask`: the owner lets it close with what is open now |
 | `data check --release TAG PACK... [--ask ID]` | May this release go out (below) |
 | `data released TAG PACK...` | It is out: this is what readers have from now on |
@@ -658,7 +661,7 @@ promise states, on a problem that control writes. The entry keeps it in `settled
 `at`, `by`. A promise keeps `landed`, when its last pull request was merged.
 
 **A promise about data is finished** when it has landed, each of its datasets was compared since (by a kept result on data made after its last landing, or by
-hand: `proof` `compared` and a `file:` source that is not the kit's own result, given after it), it has a state other than undone, waits for no word, and has no open
+hand: `proof` `compared` and a `file:` source that is not the kit's own result, given after it), it has a state other than undone, waits for no word, is not `not_accepted`, and has no open
 surprise. Descriptions and other files that differ beside the rows are told by `data show` and held against no promise; where nobody stated anything they are a surprise.
 
 **The two gates**

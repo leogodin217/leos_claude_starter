@@ -361,17 +361,13 @@ def _ask_faults(d: dict, asked: dict[str, dict]) -> list[str]:
     return bad + ([f"it offers {here}, but question {ask} offers {there}"] if here != there else [])
 
 
-def _word_faults(cfg: Config, p: dict, b: dict, asked: dict[str, dict]) -> list[str]:
-    """What keeps a promise from its question, whose answer is the owner's word on it: the page sends it where `decision`, or the
-    decision with the same `ask`, says."""
+def _word_faults(p: dict, b: dict, asked: dict[str, dict]) -> list[str]:
+    """Where a promise sends the owner to another question than its own: the answer is their word on it, and the page takes the
+    decision that `decision` names, or the one with the same `ask`. One that names none is a warning (`warnings`)."""
     ask, of = p.get("ask"), {d.get("id"): d.get("ask") for d in b["decisions"] if isinstance(d.get("id"), str)}
-    entry = _entry(cfg, p.get("entry"))
-    stands = asked.get(questions.current(asked, entry["ask"])) if "ask" in entry else None
-    if waiting(p) and stands and stands["state"] in questions.UNSETTLED and ask != stands["id"]:
-        return [f"its entry's question {stands['id']} asks for the word it waits for: name it (ask), and the decision that asks it"]
     if ask is None:
         return []
-    if not isinstance(ask, str) or ask not in asked:
+    if ask not in asked:
         return [f"ask {ask!r}: there is no such question (factory asks --all lists them)"]
     if asked[ask]["state"] in questions.UNSETTLED and ask not in of.values():
         return [f"ask {ask}: no decision of this brief asks it"]
@@ -442,7 +438,7 @@ def check(cfg: Config, b) -> tuple[list[str], int]:
     bad = faults(cfg, b)
     asked = state.registered(cfg)
     bad += [f"decision {d.get('id')}: {f}" for d in b["decisions"] for f in _ask_faults(d, asked)]
-    bad += [f"promise {p.get('id')}: {f}" for p in b["promises"] for f in _word_faults(cfg, p, b, asked)]
+    bad += [f"promise {p.get('id')}: {f}" for p in b["promises"] if not promise_faults(p) for f in _word_faults(p, b, asked)]
     # Everything that landed in the period is somewhere in the brief (rule 2).
     landed, unread = landings(cfg, b)
     # The entry it names is what lets go of the old copy (entries.kept_copies).

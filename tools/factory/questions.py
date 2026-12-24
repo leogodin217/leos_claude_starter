@@ -64,9 +64,10 @@ def to_store(q: dict) -> dict:
     return q if t == trying.NOTHING else {**q, "try": trying.whole(t)}
 
 
-def problems(q, own_words: Iterable[str] = ()) -> list[str]:
+def problems(q, own_words: Iterable[str] = (), as_found: Iterable[str] = ()) -> list[str]:
     """Everything that keeps `q` from being a full question, each naming its field; empty when it is one. Its texts
-    are in plain words, as a brief's are; `own_words` are the project's record words."""
+    are in plain words, as a brief's are; `own_words` are the project's record words. `as_found`: texts of a comparison, which
+    nobody can say in other words without hiding what a yes settles."""
     if not isinstance(q, dict):
         return ["the question must be a JSON object"]
     q = given(q)
@@ -99,7 +100,7 @@ def problems(q, own_words: Iterable[str] = ()) -> list[str]:
     if "options" not in q and _is_text(q.get("letter")):
         bad += letter_faults(q["letter"], [])
     texts = {k: v for k, v in q.items() if k in FIELDS}
-    return bad + words.faults(texts, own_words) + words.clock_faults(texts)
+    return bad + words.faults(texts, own_words, as_found) + words.clock_faults(texts, as_found)
 
 
 def size_faults(q: dict) -> list[str]:

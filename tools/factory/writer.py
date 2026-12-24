@@ -257,7 +257,7 @@ def _step(cfg: Config, e: dict, running: list[str]) -> dict:
 
 def _entry(e: dict, asked: dict[str, dict]) -> dict:
     out = {k: v for k, v in e.items() if k not in ("schema", "changes", "written", "on_landing", "data", "stated", "ask_was", "road",
-                                             "landed", "settled")}
+                                             "landed", "settled", "not_accepted")}
     if "data" in e:
         out["statement"] = statements.text(e["data"])
     return _asking(_unmoved(out), asked)

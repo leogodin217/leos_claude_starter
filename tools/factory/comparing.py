@@ -276,6 +276,9 @@ def why_open(r: Records, e: dict) -> tuple[str, str] | None:
     if part := briefs.waiting(e):
         whose = f"the owner's answer to question {i}" if (i := r.question(e)) else f"a word: because, or the owner's (factory ask --about {e['id']})"
         return part, f"{'what did not come as it said' if part == 'missed' else 'what else moved'} waits for {whose}"
+    if i := e.get("not_accepted"):
+        return "not accepted", (f"the owner has not accepted how it came (question {i}): put it right and say how it stands then, or, when their words "
+                                f"accept it, factory data settle {e['id']} --ask {i}")
     if found := r.open_of(e):
         return "surprises", f"{len(found)} surprise(s) not settled"
     return None
@@ -349,13 +352,14 @@ SHOWN = 5
 def for_control(cfg: Config, plan: str) -> list[str]:
     """What orient and wake tell a plan's control: the surprises and what waits for its word, not what only waits for a night. What the
     owner is asked about is one line for each question."""
-    out = []
+    out, states = [], state.registered(cfg)
     for x in overview(cfg, plan):
         told = [f"  [{s['key']}] {s['text'][:150]}" for s in x["unsettled"] if not s["ask"]]
         told = told[:SHOWN] + ([f"  and {len(told) - SHOWN} more"] if len(told) > SHOWN else [])
         asked = [s["ask"] for s in x["unsettled"] if s["ask"]]
-        told += [f"  {asked.count(i)} surprise(s) with the owner: question {i}" for i in dict.fromkeys(asked)]
-        told += [f"  {w['entry']}: {w['why']}" for w in x["waiting"] if w["code"] in ("undecided", *briefs.ASIDE) and not w["ask"]]
+        told += [f"  {asked.count(i)} surprise(s) in question {i}, which waits for {'your ruling' if states[i]['state'] == questions.PICKED_UP else 'the owner'}"
+                 for i in dict.fromkeys(asked)]
+        told += [f"  {w['entry']}: {w['why']}" for w in x["waiting"] if w["code"] in ("undecided", "not accepted", *briefs.ASIDE) and not w["ask"]]
         if (a := x["last_attempt"]) and a["how"] != surprises.COMPARED:
             told.append(f"  not compared by {a['by']}: {a['how']}, {a['why'][:200]}")
         if told:

@@ -5,12 +5,17 @@ from __future__ import annotations
 
 import io
 import json
+import shutil
+import subprocess
+import sys
 import unittest
 from contextlib import redirect_stderr
 from datetime import datetime
 from unittest import mock
 
-from factory import briefs, cli, entries, state, surprises, writer
+from factory import asking, briefs, cli, entries, state, surprises, writer
+from factory.tests._kit import PLAN
+from factory.tests._support import TOOLS
 from factory.tests.test_data import MISS, RENAMED, Data
 from factory.tests.test_questions import LARGE
 
@@ -142,9 +147,13 @@ class AskTests(About):
                            ({"options": [{"id": "yes", "label": "Yes", "result": "x"}, {"id": "no", "label": "No", "result": "y"}]}, "one must have the id fine"),
                            ({"plan": "oth"}, "oth")):
             with self.subTest(why=why):
-                self.assertNotEqual(self.about({**WORDED, **given})[0], 0)
-                self.assertIn(why, self.about({**WORDED, **given})[1])
-        self.assertNotIn("ask", self.the())
+                self.is_refused(why, {**WORDED, **given})
+        for k in ("sources", "data", "kind", "plan", "on_landing"):
+            self.is_refused(f"entry: {k}: not here", {**WORDED, "entry": {k: "promise"}})
+        other = self.root / "other"
+        shutil.copytree(self.control, other)
+        (self.root / "plans" / "other-plan.md").write_text(PLAN.format(control=other, handoffs=self.handoffs).replace("short-name: fin", "short-name: oth"))
+        self.is_refused("is of plan fin", WORDED, "--plan", "oth")
         code, out = self.about(MINE | {"because": ""}, "--json")
         self.assertEqual((code, json.loads(out)["problems"]), (1, ["because: missing (a large question needs it)"]))
 
@@ -170,8 +179,79 @@ class AskTests(About):
         self.renamed()
         other = self.asked()
         self.ok("set", self.id, "--file", "-", given={"ask": other})
-        self.is_refused(f"names question {other} already, and that one is open")
+        self.is_refused(f"names question {other} already, and that one is open and about something else")
         self.assertEqual(self.show(other)["state"], "open")
+        self.assertEqual(self.show(self.asked_about(WORDED, "--replace", other))["replaces"], other, "when somebody says so")
+        self.is_refused("the new one takes the place of that one, not of 0000", WORDED, "--replace", "0000")
+
+    def test_a_change_that_waits_for_its_landing_is_not_asked_about(self):
+        self.renamed()
+        path = self.cfg.entries_dir / f"{self.id}.json"
+        path.write_text(json.dumps({**json.loads(path.read_text()), "on_landing": {"state": "kept", "sources": ["landing:tst-a"]}}))
+        self.is_refused("a change of it waits for its landing")
+
+    def test_an_answer_that_control_has_read_is_not_thrown_away(self):
+        self.renamed()
+        i = self.asked_about()
+        self.answers(i, "back", "Give them their names back.", ruled=False)
+        self.is_refused(f"question {i} has the owner's answer, and no ruling yet", {**WORDED, "touches": "The letters."})
+        self.is_refused(f"question {i} has the owner's answer, and no ruling yet", {**WORDED, "touches": "The letters."}, "--replace", i)
+
+    def test_what_the_comparison_found_is_shown_whatever_control_writes(self):
+        self.compared(RENAMED, {**RENAMED, "table": "till", "text": "A golden till moved"}, promises={SAID: {"state": "more_moved"}})
+        q = self.show(self.asked_about({**WORDED, "question": "Are the names fine?", "evidence": ["Eric is Megan."]}))
+        self.assertEqual(q["evidence"], ["Eric is Megan.", "40 of 40 people have another first name.", "A golden till moved."], "in its own words")
+        self.assertEqual(len(q["about"]["keys"]), 2)
+
+    def test_something_new_after_a_promise_was_settled(self):
+        self.compared()
+        self.ok("set", self.id, "--file", "-", given={"state": "kept", "proof": "compared", "rows": [{"what": "Pasta", "now": "$1.89"}], "nothing_else": True})
+        self.renamed()
+        i = self.asked_about(MINE)
+        self.assertEqual((self.the()["state"], "nothing_else" in self.the(), self.the()["beyond"]["what"]), ("more_moved", False, "40 of 40 people have another first name."))
+        self.answers(i, "fine")
+        self.compared(RENAMED, {**RENAMED, "table": "till", "text": "The till moved"}, promises={SAID: {**MISS, "patch": {
+            "rows": [{"what": "Pasta", "now": "7"}], "beyond": {"what": "The names and the till moved.", "detail": "Both."}}}})
+        j = self.asked_about({**MINE, "entry": {"beyond": {"what": "The till moved", "detail": "It stands by the door."}}})
+        e = self.the()
+        self.assertEqual((e["state"], e["beyond"], "word" in e["missed"]), ("missed", {"what": "The till moved", "detail": "It stands by the door."}, False))
+        self.assertEqual(len(self.show(j)["about"]["keys"]), 2)
+
+    def test_a_part_that_has_its_reason_is_not_opened_again_and_goes_when_it_is_not_found_any_more(self):
+        self.compared(promises={SAID: MISS})
+        missed = {"what": "The pasta costs 7", "detail": "It was to be 2.", "because": "The mill asks more."}
+        self.ok("set", self.id, "--file", "-", given={"state": "missed", "proof": "compared", "rows": [{"what": "Pasta", "now": "7"}], "missed": missed})
+        self.data_cmd("settle", self.id, self.key(), "--because", "The mill asks more.")
+        self.compared(RENAMED, promises={SAID: {**MISS, "patch": {"rows": [{"what": "Pasta", "now": "7"}], "beyond": {"what": "Names.", "detail": "All."}}}})
+        i = self.asked_about()
+        self.assertEqual((self.the()["state"], self.the()["missed"]), ("missed", missed))
+        self.assertNotIn("The pasta costs 7", self.show(i)["question"])
+        self.answers(i, "back")
+        self.renamed()
+        self.asked_about()
+        e = self.the()
+        self.assertEqual((e["state"], e.get("missed"), e["beyond"]["what"]), ("more_moved", None, "Every person has a new first name"), "the comparison does not find it any more")
+
+    def test_words_on_a_part_that_waits_keep_its_rows_and_a_null_takes_one_out(self):
+        self.renamed()
+        self.asked_about()
+        self.asked_about({**WORDED, "entry": {"beyond": {"what": "New names for all", "shows": None}}})
+        self.assertEqual(self.the()["beyond"], {"what": "New names for all", "detail": "Eric is Megan now."})
+
+    def test_what_waiting_costs_where_the_gates_only_warn(self):
+        self.cfg_path.write_text(self.cfg_path.read_text().replace('= "hold"', '= "warn"'))
+        self.renamed()
+        self.assertEqual(self.show(self.asked_about())["waiting_costs"], "Every brief tells it again until you have answered.")
+
+    def test_one_step_at_a_time(self):
+        self.renamed()
+        with asking.lock(self.cfg):
+            p = subprocess.Popen([sys.executable, "-m", "factory", "--config", str(self.cfg_path), "ask", "--about", self.id, "--file", self.file(WORDED)],
+                                 cwd=TOOLS, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            with self.assertRaises(subprocess.TimeoutExpired):
+                p.wait(1.5)
+            self.assertEqual(self.listed(), {})
+        self.assertEqual((p.wait(20), len(self.listed())), (0, 1))
 
     def test_a_question_the_entry_does_not_name_yet_is_named_by_the_same_command(self):
         self.renamed()
@@ -191,7 +271,7 @@ class AnswerTests(About):
 
     def test_a_yes_is_the_owners_word_and_settles_what_was_asked(self):
         out = self.answers(self.i, "fine")
-        self.assertIn(f"{self.id}: the owner's answer is on it, and 1 surprise(s) settled", out)
+        self.assertIn(f"{self.id}: the owner's answer is on it; 1 surprise(s) settled", out)
         e = self.the()
         self.assertEqual(e["beyond"]["word"], f"You accepted it on {TODAY}.")
         self.assertEqual({k: e["settled"][0][k] for k in ("ask", "word", "from")}, {"ask": self.i, "word": "Fine", "from": "the owner's page"})
@@ -205,18 +285,71 @@ class AnswerTests(About):
 
     def test_not_what_i_meant_is_their_word_and_settles_nothing(self):
         out = self.answers(self.i, "back", "Give them their names back tomorrow.")
-        self.assertIn("1 surprise(s) stay open: put it right", out)
-        self.assertEqual(self.the()["beyond"]["word"], f"You said on {TODAY}: “Not what I meant. Give them their names back tomorrow.”")
-        self.assertEqual(len(self.open()["shop"]), 1)
+        self.assertIn("it stays open with 1 surprise(s) until it is put right", out)
+        e = self.the()
+        self.assertEqual(e["beyond"]["word"], f"You said on {TODAY}: “Not what I meant. Give them their names back tomorrow.”")
+        self.assertEqual((len(self.open()["shop"]), e["not_accepted"], entries.is_open(e)), (1, self.i, True))
+        self.assertNotIn("not_accepted", writer._entry(e, {}))
+        (w,) = self.data_cmd("list")[1][0]["waiting"]
+        self.assertEqual(w["code"], "not accepted")
         self.ok("set", self.id, "--file", "-", given={"note": "It is being put right."})
         self.assertIn("word", self.the()["beyond"], "the owner's words stay as they are, whatever words entries may use")
+        self.assertTrue(entries.is_open(self.the()), "a note puts nothing right")
+        self.compared()
+        self.ok("set", self.id, "--state", "kept", "--file", "-", given={"beyond": None})
+        self.assertFalse(entries.is_open(self.the()))
+
+    def test_no_word_is_put_on_what_the_owner_has_not_seen(self):
+        self.ok("set", self.id, "--file", "-", given={"beyond": {"what": "Every order lost its price", "detail": "All 90."}})
+        self.compared(RENAMED, {**RENAMED, "table": "orders", "text": "90 orders lost their price"})
+        out = self.answers(self.i, "fine")
+        self.assertIn("the answer is NOT on it: what waits there was changed after the question was asked", out)
+        self.assertNotIn("word", self.the()["beyond"])
+        self.assertEqual((self.open(), entries.is_open(self.the())), ({"shop": ["90 orders lost their price"]}, True), "what they were shown is settled")
+        self.assertEqual(self.data_cmd("settle", self.id, "--ask", self.i)[0], 1)
+        self.assertNotEqual(self.asked_about(), self.i)
+
+    def test_a_part_added_after_the_question_has_no_word(self):
+        self.ok("set", self.id, "--file", "-", given={"state": "missed", "missed": {"what": "Half the prices are wrong", "detail": "All old ones."}})
+        self.assertIn("NOT on it", self.answers(self.i, "fine"))
+        self.assertEqual(("word" in self.the()["missed"], "word" in self.the()["beyond"]), (False, True))
+
+    def test_only_the_promise_it_is_about_gets_the_word(self):
+        other = self.ok("add", given={"kind": "promise", "said": "The shop opens at eight.", "state": "missed", "proof": "compared", "sources": ["report:x"], "ask": self.i,
+                                      "rows": [{"what": "Opening", "now": "8:30"}], "missed": {"what": "It opens late", "detail": "The bus."}})["id"]
+        self.assertNotIn(other, self.answers(self.i, "fine"))
+        self.assertNotIn("word", self.the(other)["missed"])
+
+    def test_an_answer_whose_entry_does_not_name_it_is_told(self):
+        self.ok("set", self.id, "--file", "-", given={"ask": None})
+        self.assertIn(f"{self.id} does not name question {self.i} (any more), so the answer is not on it", self.answers(self.i, "fine"))
+        self.assertEqual(len(self.open()["shop"]), 1)
+
+    def test_a_question_that_took_the_place_of_the_one_the_entry_was_written_with(self):
+        i = self.asked({**LARGE, "question": "Keep the new names?"}, "--replace", self.i)
+        self.assertEqual(self.the()["ask"], self.i)
+        self.assertIn("the owner's answer is on it", self.answers(i, "wait"))
+        self.assertIn("Leave it until spring", self.the()["beyond"]["word"])
+
+    def test_an_entry_that_cannot_be_written_is_told_and_the_ruling_stands(self):
+        with mock.patch.object(entries, "answered", side_effect=OSError("no space")):
+            self.assertIn("is not on its entry yet; recording the ruling again puts it there: no space", self.answers(self.i, "fine"))
+        self.assertEqual(self.show(self.i)["state"], "ruled")
+        self.assertIn("the owner's answer is on it", self.factory("record", "--plan", "fin", "--ask", self.i, "So be it.")[1])
+        (self.cfg.entries_dir / "broken.json").write_text("{")
+        for dry in ((), ("--dry-run",)):
+            code, out = self.factory("record", "--plan", "fin", "--ask", self.i, "x", *dry)
+            self.assertEqual(code, 0)
+            self.assertIn("broken.json is not an entry", out)
 
     def test_words_alone_are_theirs_and_control_says_whether_they_accept_it(self):
         out = self.answers(self.i, words="Leave them.")
         key = self.key()
-        self.assertIn(f"factory data settle {self.id} <key> --ask {self.i}", out)
+        self.assertIn(f"factory data settle {self.id} <key>... --ask {self.i}", out)
+        self.assertTrue(entries.is_open(self.the()))
         self.assertEqual(self.data_cmd("settle", self.id, key, "--ask", self.i)[0], 0)
-        self.assertEqual((self.open(), self.the()["beyond"]["word"]), ({}, f"You said on {TODAY}: “Leave them.”"))
+        self.assertEqual((self.open(), self.the()["beyond"]["word"], entries.is_open(self.the())), ({}, f"You said on {TODAY}: “Leave them.”", False))
+        self.assertIn("name what is settled", self.factory("data", "settle", self.id, "--because", "It is so.")[1])
 
     def test_an_answer_of_a_session_is_not_the_owners_word(self):
         self.assertIn("tst-a answered it, and that is not the owner's word: it still waits", self.answers(self.i, "fine", by="tst-a"))
@@ -237,21 +370,27 @@ class AnswerTests(About):
         self.assertEqual(self.open(), {"shop": ["The till moved"]})
 
     def test_a_promise_named_by_hand_gets_the_word_too(self):
-        i = self.asked({**LARGE, "question": "Keep the new names?"})
+        i = self.asked({**LARGE, "question": "Keep the new names?", "recommended": "fine",
+                        "options": [{**LARGE["options"][0], "id": "fine", "label": "Keep them"}, LARGE["options"][1]]})
         self.ok("set", self.id, "--file", "-", given={"ask": i})
-        self.answers(i, "wait")
-        self.assertEqual(self.the()["beyond"]["word"], f"You said on {TODAY}: “Leave it until spring”")
-        self.assertEqual(len(self.open()["shop"]), 1, "such a question does not say which surprises it is about")
+        self.answers(i, "fine")
+        self.assertEqual(self.the()["beyond"]["word"], f"You said on {TODAY}: “Keep them”")
+        self.assertEqual(len(self.open()["shop"]), 1, "such a question does not say which surprises it is about, nor what its options mean")
+        self.assertTrue(entries.is_open(self.the()))
+        self.assertEqual(self.data_cmd("settle", self.id, "--ask", i)[0], 0)
+        self.assertNotIn("not_accepted", self.the(), "control says that it accepts it")
 
     def test_control_is_told_what_is_with_the_owner_and_a_page_finds_the_question(self):
         (x,) = self.data_cmd("list")[1]
         self.assertEqual((x["unsettled"][0]["ask"], x["waiting"][0]["ask"], x["waiting"][0]["code"]), (self.i, self.i, "beyond"))
         self.assertIn(f"waits for the owner's answer to question {self.i}", x["waiting"][0]["why"])
         out = self.factory("orient", "--plan", "fin")[1]
-        self.assertIn(f"1 surprise(s) with the owner: question {self.i}", out)
+        self.assertIn(f"1 surprise(s) in question {self.i}, which waits for the owner", out)
         self.assertNotIn(f"[{self.key()}]", out)
         self.assertIn(f"asked: {self.i}", self.factory("data", "list")[1])
-        self.answers(self.i, "back")
+        self.answers(self.i, "back", ruled=False)
+        self.assertIn(f"in question {self.i}, which waits for your ruling", self.factory("orient", "--plan", "fin")[1])
+        self.factory("record", "--plan", "fin", "--ask", self.i, "So be it.")
         self.assertIn(f"[{self.key()}] 40 of 40 people", self.factory("orient", "--plan", "fin")[1], "it is control's again")
 
 
@@ -262,12 +401,16 @@ class ProblemTests(About):
         keys = [self.key(0), self.key(1)]
         problem = self.ok("add", given={"kind": "problem", "what": "People have new names", "cost": "Nobody was told.", "again": "No.", "state": "not_started",
                                         "sources": ["report:x"]})["id"]
+        self.is_refused("entry: no cost", {**MINE, "entry": {"cost": None}}, "--key", keys[0], ident=problem)
+        self.assertIn("it stays open with 1 surprise(s)", self.answers(self.asked_about(MINE, "--key", keys[0], "--key", keys[0][:6], ident=problem), "back"))
         i = self.asked_about(MINE, "--key", keys[0], "--key", keys[1], ident=problem)
         q, e = self.show(i), self.the(problem)
         self.assertEqual((e["state"], e["ask"], q["about"]["keys"]), ("needs_you", i, keys))
         self.assertEqual(q["question"], "People have new names. Is that fine?")
         self.assertEqual(q["evidence"], ["40 of 40 people have another first name.", "shop was changed without a word beforehand."], "no number of a landing")
-        self.assertIn("2 surprise(s) settled", self.answers(i, "fine"))
+        out = self.answers(i, "fine")
+        self.assertIn(f"{problem} waited for this answer: say how it stands now", out)
+        self.assertIn("2 surprise(s) settled", out)
         self.assertNotIn("shop", self.open())
 
 
@@ -288,22 +431,26 @@ class BriefTests(About):
         b = {"schema": "brief/1", "written_by": "t", "headline": "Names.", "written_at": end.isoformat(), "covers": {"from": "2026-01-01T00:00", "to": end.isoformat()},
              **{part: [] for part in briefs.PARTS}, "decisions": [self.decision] if decisions is None else decisions,
              "promises": [{k: v for k, v in {**self.promised, **change}.items() if v is not None}], "also_landed": [{"what": "x", "sources": ["pr:composite#1"]}]}
-        self.warned = briefs.warnings(self.cfg, b)
-        return [f for f in briefs.check(self.cfg, b)[0] if f.startswith("promise")]
+        found = [f for f in briefs.check(self.cfg, b)[0] if f.startswith("promise")]
+        self.warned = [] if found else briefs.warnings(self.cfg, b)
+        return found
 
     def test_the_check(self):
         self.assertEqual((self.faults(), self.warned), ([], []))
         self.assertEqual(self.faults(decision=None), [], "the page finds the decision by the same ask")
-        self.assertEqual(self.faults(ask=None), [f"promise p: its entry's question {self.i} asks for the word it waits for: name it (ask), and the decision that asks it"])
+        self.assertEqual(self.faults(ask=None), [], "the decision alone does as well")
+        self.assertEqual(self.faults(ask="nope", decision=None), ["promise p: ask 'nope': there is no such question (factory asks --all lists them)"])
+        self.assertEqual(self.faults(beyond="nothing else"), ["promise p: beyond is not {what, detail, ...}"], "said, so that its writer can correct it")
         self.assertEqual(self.faults(decision="nobody"), ["promise p: decision 'nobody' is none of this brief's"])
         self.assertEqual(self.faults([], decision=None), [f"promise p: ask {self.i}: no decision of this brief asks it"])
         self.assertEqual(self.faults([self.decision, {**self.decision, "id": "other", "ask": None}], decision="other"), [f"promise p: decision 'other' does not ask {self.i}"])
         self.assertEqual(self.faults(ask=5)[0], "promise p: ask is not text")
         self.answers(self.i, "fine")
         self.assertEqual(self.faults([], ask=None, decision=None, beyond=self.the()["beyond"]), [], "answered, it waits for nothing")
+        self.assertEqual(self.faults([], decision=None, beyond=self.the()["beyond"]), [], "and a question that is settled needs no decision")
 
-    def test_a_word_that_nobody_asks_for_is_a_warning(self):
-        self.ok("set", self.id, "--file", "-", given={"ask": None})
+    def test_a_word_that_nobody_asks_for_is_a_warning_and_keeps_no_brief_back(self):
+        """Not even when the entry has a question: it may have been asked after the records were gathered, or be one that no decision can ask."""
         self.assertEqual((self.faults([], ask=None, decision=None), self.warned), ([], ["cannot be answered from the page, for want of an ask: promise p"]))
         self.faults([], ask=None, decision=None, beyond={**self.promised["beyond"], "needs_word": False})
         self.assertEqual(self.warned, [])

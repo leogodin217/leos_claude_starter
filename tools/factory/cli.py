@@ -40,6 +40,7 @@ Control's procedures (each takes --dry-run; a session's plan comes from its reco
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import re
 import subprocess
@@ -436,6 +437,11 @@ def cmd_ask(cfg, args) -> int:
     if not args.file and not args.about and not args.question:
         print("ask: give --file (JSON; - for stdin), or --question", file=sys.stderr)
         return 2
+    with asking.lock(cfg) if args.about else contextlib.nullcontext():
+        return _ask(cfg, args)
+
+
+def _ask(cfg, args) -> int:
     full, draft = bool(args.file or args.about), None
     try:
         content = _json_input(args.file) if args.file else {} if args.about else {
@@ -449,7 +455,7 @@ def cmd_ask(cfg, args) -> int:
         if not all(x is None or isinstance(x, str) for x in named.values()):
             raise state.AskError("session and plan must be texts")
         if args.about:
-            draft = asking.draft(cfg, args.about, content, args.key, named["session"])
+            draft = asking.draft(cfg, args.about, content, args.key, named["session"], args.replace)
             content, whose = draft.question, draft.entry["plan"]
             named["session"] = named["session"] or f"{state.CONTROL_PREFIX}{whose}"
             if named["plan"] and plan_arg(cfg, named["plan"]).short_name != whose:
@@ -461,7 +467,7 @@ def cmd_ask(cfg, args) -> int:
         plan = _ask_plan(cfg, sess, named["session"], named["plan"])
         bad = words.halves({**content, "session": named["session"]})
         if full:
-            bad += questions.problems(content, cfg.brief_words)
+            bad += questions.problems(content, cfg.brief_words, draft.as_found if draft else ())
             bad += asking.check(cfg, draft) if draft else []
             if plan is None:
                 bad.append("plan: missing, so an answer would reach no control; give --plan")
@@ -481,7 +487,7 @@ def cmd_ask(cfg, args) -> int:
                 content["recommended_by"] = named["session"]
         if draft:
             content["about"] = draft.about
-        i = state.register_ask(cfg, sess, content, named["session"], plan, args.replace or (draft.replace if draft else None))
+        i = state.register_ask(cfg, sess, content, named["session"], plan, draft.replace if draft else args.replace)
         if draft:
             asking.name_it(cfg, draft, i)
     except (state.AskError, PlanArgError, entries.EntryError, comparing.CompareError, surprises.StoreError, copies.CopyError,
@@ -1184,7 +1190,7 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--new", required=True, metavar="DIR", help="the folder of the data as it is now")
     d = act.add_parser("settle", help="say why surprises are right as they are, on the entry they are told under")
     d.add_argument("entry", help="the promise; where none states it, the problem you wrote for it")
-    d.add_argument("key", nargs="+")
+    d.add_argument("key", nargs="*", help="each surprise; none is needed with the --ask that the promise itself names")
     how = d.add_mutually_exclusive_group(required=True)
     how.add_argument("--because", metavar="WHY", help="the reason, in plain words")
     how.add_argument("--ask", metavar="ID", help="the owner accepted it: the question they answered and you ruled on")
