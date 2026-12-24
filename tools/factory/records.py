@@ -202,13 +202,13 @@ def derive(cfg: Config, name: str) -> Record:
         raise SessionError(f"session {name}: tmux session {session} is not control's (no FACTORY_ROLE=worker)")
     plan_name = env.get("FACTORY_PLAN")
     if not plan_name:
-        holders = [p for p in plans.controlled(cfg.plans_dir, cfg.plan_statuses)
+        holders = [p for p in cfg.controlled_plans()
                    if (p.control / "status" / f"{name}.md").is_file()]
         if len(holders) != 1:
             raise SessionError(f"session {name}: no FACTORY_PLAN, and {len(holders)} controlled plans hold status/{name}.md")
         plan_name = holders[0].short_name or holders[0].slug
     try:
-        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
+        plan = cfg.plan(plan_name)
     except plans.PlanError as exc:
         raise SessionError(f"session {name}: {exc}") from None
     worktree = Path(path)
@@ -229,7 +229,7 @@ def resolve(cfg: Config, name: str) -> Resolved:
     if rec is None:
         rec = derive(cfg, name)
     try:
-        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, rec.plan)
+        plan = cfg.plan(rec.plan)
     except plans.PlanError as exc:
         raise SessionError(f"session {name}: {exc}") from None
     repo = cfg.repo(rec.repo)

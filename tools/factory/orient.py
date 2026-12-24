@@ -33,18 +33,6 @@ def _home(p) -> str:
     return "~" + s[len(home):] if s == home or s.startswith(home + "/") else s
 
 
-def section(path: str, title: str) -> str:
-    """The text under `## <title>` up to the next `## ` heading, trimmed."""
-    out, inside = [], False
-    for line in Path(path).read_text().splitlines():
-        if line.startswith("## "):
-            inside = line[3:].strip().lower() == title.lower()
-            continue
-        if inside:
-            out.append(line)
-    return "\n".join(out).strip()
-
-
 def last_report(cfg: Config, name: str, worktree: str | None) -> dict | None:
     """The session's last report: its first line (from the mark on) and when, as epoch seconds (None when the
     transcript's timestamp does not parse) and as written."""
@@ -113,13 +101,9 @@ def plan_view(cfg: Config, plan: plans.Plan, sess: list[state.Session], running:
     counts: dict[str, int] = {}
     for i in plan.items:
         counts[i.status or "-"] = counts.get(i.status or "-", 0) + 1
-    try:
-        status = section(plan.path, "Status")
-    except OSError:
-        status = ""
     return {
         "short_name": short, "slug": plan.slug, "title": plan.title, "path": plan.path,
-        "control_dir": str(plan.control), "status_text": status,
+        "control_dir": str(plan.control), "status_text": plan.status_text,
         "fraction": plan.fraction, "counts": counts, "items": [asdict(i) for i in plan.items],
         "doing": [i.id for i in plan.items if i.status.lower() == "doing"],
         "ready": [i.id for i in plan.items if i.ready],
@@ -132,7 +116,7 @@ def plan_view(cfg: Config, plan: plans.Plan, sess: list[state.Session], running:
         "finished": [{"name": s.name, "phase": s.status.get("phase", ""), "status_mtime": s.status_mtime}
                      for s in finished],
         "asks": [a for a in asks if a["plan"] == short],
-        "questions": plans.open_questions(cfg.vault_path, plan.repos, now),
+        "questions": plans.open_questions(cfg.questions(), plan.repos, now),
         "decisions": [d for d in rulings if d.get("plan") == short and d["source"] != "answer"][:20],
     }
 
@@ -161,7 +145,7 @@ def orient(cfg: Config, plan_name: str | None, mark_seen: bool) -> int:
                                                          "and a control field)"]))
         return 0 if found else 1
     try:
-        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
+        plan = cfg.plan(plan_name)
     except plans.PlanError as exc:
         print(f"orient: {exc}")
         return 2
@@ -184,8 +168,7 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
            f"  kit      {kit_command('<command>')}",
            ""]
 
-    status = section(p.path, "Status")
-    out += ["status", *(f"  {line}" for line in (status or "(the plan note has no ## Status section)").splitlines()), ""]
+    out += ["status", *(f"  {line}" for line in (p.status_text or "(the plan note has no ## Status section)").splitlines()), ""]
 
     if p.items:
         counts: dict[str, int] = {}
@@ -238,7 +221,7 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
     out.append("")
 
     if cfg.vault_path is not None:
-        in_vault = plans.open_questions(cfg.vault_path, p.repos, now)
+        in_vault = plans.open_questions(cfg.questions(), p.repos, now)
         out.append(f"open questions for the owner: {len(in_vault)} in the vault for "
                    f"{', '.join(p.repos) or '(the plan names no repos)'} (answered in one sitting)")
         out += [f"  {_days(q['age_days']):>6}  {q['title'][:110]}  ({q['slug']})" for q in in_vault]

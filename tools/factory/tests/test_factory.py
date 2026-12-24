@@ -479,7 +479,7 @@ class PlanTests(Tmp):
             - 2026-12-12: active → active (S5 sprint 1 landed)
             - 2026-12-11: created
             """))
-        plan = plans.parse(p)
+        plan = plans.parse(p, p.read_text())
         self.assertEqual(plan.repos, ["composite", "forge"])
         self.assertEqual([(s.key, s.done, s.ticked, s.total) for s in plan.sections],
                          [("1", True, 0, 1), ("2", False, 2, 3)])
@@ -487,13 +487,14 @@ class PlanTests(Tmp):
         self.assertAlmostEqual(plan.fraction, 1 / 3)  # items win over sections
         self.assertEqual(plan.log, [{"at": "2026-12-12", "text": "S5 sprint 1 landed"},
                                     {"at": "2026-12-11", "text": "created"}])
-        self.assertEqual([x.slug for x in plans.load(self.root / "plans", ["active"])], ["p"])
-        self.assertEqual(plans.load(self.root / "plans", ["complete"]), [])
+        notes = plans.read_notes(self.root / "plans")
+        self.assertEqual([x.slug for x in plans.of_status(notes, ["active"])], ["p"])
+        self.assertEqual(plans.of_status(notes, ["complete"]), [])
 
     def test_plan_with_nothing_to_measure(self):
         p = self.root / "plans" / "q.md"
         p.write_text("---\nstatus: active\n---\n# Q\n\n## Goal\ntext\n")
-        self.assertIsNone(plans.parse(p).fraction)
+        self.assertIsNone(plans.parse(p, p.read_text()).fraction)
 
 
 class GuardTests(Tmp):

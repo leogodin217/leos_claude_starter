@@ -53,7 +53,7 @@ def record(cfg: Config, plan_name: str | None, text: str | None, items: list[str
         print("record: --ask needs the ruling's text")
         return 2
     try:
-        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
+        plan = cfg.plan(plan_name)
     except plans.PlanError as exc:
         print(f"REFUSED: {exc}; nothing was written")
         return 1

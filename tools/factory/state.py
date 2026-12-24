@@ -163,7 +163,7 @@ def mark_control(cfg: Config, session_id: str | None, prompt: str) -> Identity |
         return None
     words = [w for w in args if not w.startswith("-")]
     try:
-        plan = _plans.resolve(cfg.plans_dir, cfg.plan_statuses, words[0] if words else None)
+        plan = cfg.plan(words[0] if words else None)
     except _plans.PlanError:
         return None
     ident = Identity(CONTROL_PREFIX + (plan.short_name or plan.slug), "control")
@@ -632,7 +632,7 @@ def check(cfg: Config) -> list[str]:
             problems.append(f"decisions file missing: {f}")
     if cfg.plans_dir and not cfg.plans_dir.is_dir():
         problems.append(f"plans folder missing: {cfg.plans_dir}")
-    problems += _plans.control_check(cfg.plans_dir)
+    problems += _plans.control_check(cfg.notes(cfg.plans_dir))
     if cfg.policy and not cfg.policy.is_file():
         problems.append(f"policy file missing: {cfg.policy}")
     if cfg.nightly is not None:

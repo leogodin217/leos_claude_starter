@@ -185,7 +185,8 @@ class Config:
     brief_repos: list[ToldRepo] = field(default_factory=list)  # [[brief.repos]]: told beside `repos`
     vault: str | None = None       # [plans] vault: its name, and its folder from the note registry
     vault_path: Path | None = None
-    _controlled: list | None = field(default=None, init=False, repr=False, compare=False)
+    _notes: dict = field(default_factory=dict, init=False, repr=False, compare=False)
+    _active: list | None = field(default=None, init=False, repr=False, compare=False)
 
     def repo(self, name: str) -> Repo | None:
         return next((r for r in self.repos if r.name == name), None)
@@ -194,17 +195,38 @@ class Config:
         """Every repo whose landings a brief must tell (docs/sprints/center/k3-entries.md, decision 5)."""
         return [ToldRepo(r.name, r.path, r.main) for r in self.repos] + self.brief_repos
 
-    def controlled_plans(self) -> list:
-        """The controlled plans (plans.controlled), read at first use and kept for the process. Not at load:
-        the hooks load the config on every event and never need them."""
-        if self._controlled is None:
+    def notes(self, folder: Path | None) -> list:
+        """The notes of a vault folder with their texts (plans.read_notes), read at first use and kept as long as this
+        config: a command loads one, so it reads each note once. Not at load: the hooks load the config on every event and
+        never need them. A command that changes a note reads that one itself."""
+        if folder not in self._notes:
             from . import plans
-            self._controlled = plans.controlled(self.plans_dir, self.plan_statuses)
-        return self._controlled
+            self._notes[folder] = plans.read_notes(folder)
+        return self._notes[folder]
+
+    def active_plans(self) -> list:
+        """The plans with one of `plan_statuses`, the last updated first."""
+        if self._active is None:
+            from . import plans
+            self._active = plans.of_status(self.notes(self.plans_dir), self.plan_statuses)
+        return self._active
+
+    def controlled_plans(self) -> list:
+        """The active plans with a control folder."""
+        return [p for p in self.active_plans() if p.control is not None]
+
+    def plan(self, name: str | None):
+        """The controlled plan `name` stands for (plans.resolve), or PlanError."""
+        from . import plans
+        return plans.resolve(self.controlled_plans(), name)
+
+    def questions(self) -> list:
+        """The vault's question notes; none without a vault."""
+        return self.notes(self.vault_path / "questions") if self.vault_path else []
 
     def fresh(self) -> "Config":
-        """This config with its controlled plans read again at next use: for a long-running reader (the page, a watcher),
-        so a plan's Items, Status and a newly controlled plan show without a restart."""
+        """This config with every note read again at next use: for a long-running reader (the page, a watcher), so a
+        plan's Items, Status and a newly controlled plan show without a restart."""
         return replace(self)
 
     def status_folders(self) -> list[tuple[Path, str | None]]:

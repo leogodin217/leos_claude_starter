@@ -68,6 +68,7 @@ class Plan:
     control: Path | None = None
     short_name: str = ""
     handoffs: Path | None = None
+    status_text: str = ""  # what stands under "## Status"
 
     @property
     def fraction(self) -> float | None:
@@ -131,14 +132,38 @@ def _items(rows: list[dict[str, str]]) -> list[Item]:
     return items
 
 
-def parse(path: Path) -> Plan:
-    text = path.read_text()
+def section(text: str, title: str) -> str:
+    """The text under `## <title>` up to the next `## ` heading, trimmed."""
+    out, inside = [], False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            inside = line[3:].strip().lower() == title.lower()
+            continue
+        if inside:
+            out.append(line)
+    return "\n".join(out).strip()
+
+
+def read_notes(folder: Path | None) -> list[tuple[Path, str]]:
+    """Every note of a folder with its text, by name; none without the folder. A command takes them from `Config.notes`,
+    which reads them once."""
+    out = []
+    for p in sorted(folder.glob("*.md")) if folder else []:
+        try:
+            out.append((p, p.read_text()))
+        except OSError:
+            continue
+    return out
+
+
+def parse(path: Path, text: str) -> Plan:
     fm, body = _frontmatter(text)
     title = next((l[2:].strip() for l in body.splitlines() if l.startswith("# ")), path.stem)
     repos = fm.get("repos") or ([fm["repo"]] if fm.get("repo") else [])
     plan = Plan(
         slug=path.stem, path=str(path), title=title, status=str(fm.get("status", "")),
         repos=repos if isinstance(repos, list) else [repos], updated=str(fm.get("updated", "")),
+        status_text=section(body, "Status"),
     )
     for key, attr in (("control", "control"), ("handoffs", "handoffs")):
         if isinstance(fm.get(key), str) and fm[key]:
@@ -171,33 +196,20 @@ def parse(path: Path) -> Plan:
     return plan
 
 
-def load(plans_dir: Path | None, statuses: list[str]) -> list[Plan]:
-    if not plans_dir or not plans_dir.is_dir():
-        return []
-    out = []
-    for p in sorted(plans_dir.glob("*.md")):
-        try:
-            plan = parse(p)
-        except OSError:
-            continue
-        if not statuses or plan.status in statuses:
-            out.append(plan)
+def of_status(notes: list[tuple[Path, str]], statuses: list[str]) -> list[Plan]:
+    """The plans among `notes` with one of `statuses` (any, when none is named), the last updated first."""
+    out = [plan for path, text in notes if (plan := parse(path, text)).status in statuses or not statuses]
     return sorted(out, key=lambda p: p.updated, reverse=True)
 
 
-def open_questions(vault: Path | None, repos: list[str], now: float) -> list[dict]:
-    """The vault's open `question` notes filed in any of `repos`, oldest first: the intent questions the owner
+def open_questions(notes: list[tuple[Path, str]], repos: list[str], now: float) -> list[dict]:
+    """The open `question` notes among `notes` filed in any of `repos`, oldest first: the intent questions the owner
     answers in one sitting (policy § Findings, 2026-12-20). Each: slug, title, repo, created (as written) and
-    age_days (None when `created` is not a date). Read only; none without a vault."""
-    if vault is None or not repos:
-        return []
+    age_days (None when `created` is not a date)."""
     today = date.fromtimestamp(now)
     out = []
-    for p in sorted((vault / "questions").glob("*.md")):
-        try:
-            fm, body = _frontmatter(p.read_text())
-        except OSError:
-            continue
+    for p, text in notes:
+        fm, body = _frontmatter(text)
         if fm.get("type") != "question" or fm.get("status") != "open" or fm.get("repo") not in repos:
             continue
         created = fm.get("created") if isinstance(fm.get("created"), str) else ""
@@ -279,35 +291,18 @@ def control_problems(fm: dict, others: list[tuple[str, dict]], partial: bool = F
     return out
 
 
-def frontmatter(path: Path) -> dict:
-    return _frontmatter(path.read_text())[0]
-
-
-def control_check(plans_dir: Path | None) -> list[str]:
+def control_check(notes: list[tuple[Path, str]]) -> list[str]:
     """Every plan note's control-field problems, for `factory check` (any status: a closed plan keeps its
     folder as its archive, and its short name stays taken)."""
-    if not plans_dir or not plans_dir.is_dir():
-        return []
-    notes = []
-    for p in sorted(plans_dir.glob("*.md")):
-        try:
-            notes.append((p.stem, frontmatter(p)))
-        except OSError:
-            continue
-    return [f"plan {slug}: {problem}" for slug, fm in notes
-            for problem in control_problems(fm, [(s, o) for s, o in notes if s != slug])]
+    found = [(path.stem, _frontmatter(text)[0]) for path, text in notes]
+    return [f"plan {slug}: {problem}" for slug, fm in found
+            for problem in control_problems(fm, [(s, o) for s, o in found if s != slug])]
 
 
-def controlled(plans_dir: Path | None, statuses: list[str]) -> list[Plan]:
-    """Plans with an active status and a control folder."""
-    return [p for p in load(plans_dir, statuses) if p.control is not None]
-
-
-def resolve(plans_dir: Path | None, statuses: list[str], name: str | None) -> Plan:
-    """A controlled plan by short name, slug or unique slug prefix; with no name, the only controlled plan.
+def resolve(found: list[Plan], name: str | None) -> Plan:
+    """One of the controlled plans `found` by short name, slug or unique slug prefix; with no name, the only one.
 
     A controlled plan must carry all three fields: a command that reads one cannot guess the others."""
-    found = controlled(plans_dir, statuses)
     if name is None:
         if len(found) != 1:
             names = ", ".join(p.short_name or p.slug for p in found) or "none"

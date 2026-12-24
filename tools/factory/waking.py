@@ -43,7 +43,7 @@ def wake(cfg: Config, plan_name: str | None, dry_run: bool) -> int:
                                                                 "status and a control field)"]))
         return 2
     try:
-        plan = plans.resolve(cfg.plans_dir, cfg.plan_statuses, plan_name)
+        plan = cfg.plan(plan_name)
     except plans.PlanError as exc:
         print(f"wake: {exc}")
         return 2

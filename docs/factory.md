@@ -440,7 +440,7 @@ such file is not stopped: there the brief has to ask.
 
 `factory ui` serves the page and `/api/state`, the snapshot `factory status --json` prints. Every request reads the
 files again, the plan notes included (`Config.fresh`), so a plan's new Items or a newly controlled plan show without a
-restart; the page writes nothing but the owner's answers.
+restart. Within one request, and within one command, each note is read once (`Config.notes`); the page writes nothing but the owner's answers.
 
 - **A section per controlled plan**, at the top: the short name, title and progress (items done), control's liveness,
   whether it listens for answers (and if not why), and the plan's live watchers, or the workers nobody watches; the plan note's Status

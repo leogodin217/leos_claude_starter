@@ -50,6 +50,7 @@ class IdentityTests(Kit):
         (other / "status").mkdir(parents=True)
         (self.root / "plans" / "o.md").write_text(
             PLAN.format(control=other, handoffs=self.handoffs).replace("short-name: fin", "short-name: o"))
+        self.cfg = self.cfg.fresh()  # the next hook is a process of its own
         self.assertIsNone(state.mark_control(self.cfg, "s7", "/control"), "alone, with two controlled plans")
         self.assertEqual(state.mark_control(self.cfg, "s7", "/control o").name, "control-o")
 
