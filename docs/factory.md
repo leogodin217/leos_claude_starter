@@ -14,7 +14,7 @@ Background and evidence: the vault research note *the control session as an acci
 | Plan | Work items with dependencies; the factory's input | `plans.py` reads plan notes: numbered sections with checkboxes, or an `## Items` table |
 | Worker | A session with a role, a brief, a workspace, a status file and a heartbeat | identity from `$FACTORY_SESSION` or the tmux name `claude-<name>` |
 | Status | What the worker says it is doing: `<name>.md` of `key: value` lines | read from `status_dirs` |
-| Heartbeat | What the hooks see, whether or not the model remembers to write; with the pid and start time of the Claude process the latest event came from, so a session resumed in a new process is not shown dead | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
+| Heartbeat | What the hooks see, whether or not the model remembers to write; with the pid and start time of the Claude process the latest event came from, so a session resumed in a new process is not shown dead; and when its turn began | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
 | Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests | `state.liveness` |
 | Ask → decision | A question for the owner, its answer, and the ruling recorded for it (§ Questions for the owner) | `factory ask`, or a worker's `ask:` line; `<state_dir>/asks/`, `answers/`, `rulings/`; `questions.py` says what one holds |
 | Entry | One plain-word note when something lands, breaks or is promised, written by control straight after reading the report | `entries.py`, `factory entry`; `<state_dir>/entries/` |
@@ -456,6 +456,17 @@ answer and where it came from. An answer sent from any box is stamped with its a
 `orient --plan P`, and its listener wakes on it). The server reads `ui.html` at every request but runs the Python
 it started with: after an update of the kit, restart it (stop it by its PID, run `factory ui` again), or a new page
 meets an old snapshot.
+
+### What a session does, for a page
+
+`sessions` in `status --json` has one object per session. Beside `liveness` and `detail` (words for control: `detail` may
+hold a command, so a page does not show it):
+
+| Key | Value |
+|---|---|
+| `beat.at` | the last sign of life, epoch seconds |
+| `beat.turn_started` | when the turn under way began: since when a session works, also between two commands. Null outside a turn, and when no hook saw the start. Read it only while the session works: a turn that was interrupted or failed has no end Claude Code tells, so it can stand beside `idle` |
+| `beat.tool_started` | since when it is in its present command, null when it is in none |
 
 ## Installing the hooks
 

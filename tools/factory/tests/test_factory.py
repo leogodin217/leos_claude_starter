@@ -168,6 +168,38 @@ class BeatTests(Tmp):
         on_disk = json.loads((self.cfg.beats_dir / "w1.json").read_text())
         self.assertEqual(on_disk["at"], 1300)
 
+    def test_the_turns_start_stays_until_its_end_is_told(self):
+        ident = state.Identity("w1", "worker")
+
+        def after(name, now, **kw):
+            b = state.record_beat(self.cfg, ident, self.ev(name, **kw), now=now)
+            return b.get("turn_started", "unknown"), b["state"]
+        with mock.patch.object(state, "claude_pid", return_value=(os.getpid(), None)):
+            self.assertEqual(after("PreToolUse", 90), ("unknown", "in-tool"), "the hooks came in the middle of a turn")
+            self.assertEqual(after("PostToolUse", 95), ("unknown", "working"))
+            self.assertEqual(after("Stop", 100), (None, "idle"))
+            self.assertEqual(after("UserPromptSubmit", 200), (200, "working"))
+            self.assertEqual(after("PreToolUse", 210), (200, "in-tool"))
+            self.assertEqual(after("PostToolUse", 220), (200, "working"), "between two commands")
+            self.assertEqual(after("SessionStart", 230, source="compact"), (200, "working"), "the same turn goes on")
+            self.assertEqual(after("UserPromptSubmit", 240), (200, "working"), "a prompt into the turn under way")
+            self.assertEqual(after("Stop", 300), (None, "idle"))
+            self.assertEqual(after("PreToolUse", 310), (310, "in-tool"), "a hook refused the end: it works on")
+            self.assertEqual(after("Notification", 380, notification_type="idle_prompt"), (310, "idle"),
+                             "interrupted or failed: Claude Code tells no end")
+            self.assertEqual(after("UserPromptSubmit", 400), (400, "working"), "and the next turn is a new one")
+            self.assertEqual(after("SessionEnd", 500, reason="exit"), (None, "ended"))
+            self.assertEqual(after("SessionStart", 600, source="resume"), (None, "idle"))
+            after("UserPromptSubmit", 610)
+            self.assertEqual(after("PostToolUse", 700, session_id="another"), ("unknown", "working"))
+
+    def test_status_json_gives_the_turns_start(self):
+        me = {"pid": os.getpid(), "pid_started": state.start_time(os.getpid()), "at": time.time(), "state": "working"}
+        state.write_json(self.cfg.beats_dir / "w1.json", {**me, "turn_started": 1.0})
+        state.write_json(self.cfg.beats_dir / "w2.json", me)
+        given = {s.name: state.session_dict(s)["beat"]["turn_started"] for s in state.sessions(self.cfg)}
+        self.assertEqual(given, {"w1": 1.0, "w2": None})
+
     def test_a_session_resumed_in_a_new_process_takes_its_pid(self):
         ident = state.Identity("w1", "worker")
         gone = subprocess.Popen([sys.executable, "-c", "pass"])

@@ -477,7 +477,10 @@ def record_beat(cfg: Config, ident: Identity, event: dict, now: float | None = N
 
 def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_over: bool) -> dict:
     """A control's beat takes events of the session that holds the plan only (`control_beat`); `takes_over`: this event
-    makes the session that one."""
+    makes the session that one.
+
+    `turn_started`: when the turn under way began; None once its end was told; missing while no hook saw its start. A turn
+    that is interrupted or fails (no login, a limit) has no end that is told: there it stays, beside state idle later."""
     path = cfg.beats_dir / f"{ident.name}.json"
     beat = read_json(path) or {}
     name = event.get("hook_event_name", "")
@@ -494,6 +497,9 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
     state = EVENT_STATE.get(name, beat.get("state", "working"))
     if name == "Notification" and _is_idle_prompt(event):
         state = "idle"  # "waiting for your input" after a minute idle is not a question
+    compacted = name == "SessionStart" and event.get("source") == "compact" and not new_session
+    if compacted:
+        state = beat.get("state", state)  # the conversation was shortened, mostly in the middle of a turn
 
     if ident.role == "control" and held_by_another(beat, event.get("session_id"), pid, started):
         # a new control of the plan takes over (D1); orient names the older one so the owner can close it
@@ -502,6 +508,16 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
     # its session id, and an old pid would show it dead.
     if pid or new_session:
         beat.update(pid=pid, pid_started=started)
+
+    if new_session:
+        beat.pop("turn_started", None)
+    if name in ("Stop", "SessionEnd") or name == "SessionStart" and not compacted:
+        beat["turn_started"] = None
+    elif name == "UserPromptSubmit":
+        if not beat.get("turn_started") or beat.get("state") not in ("working", "in-tool", "needs-input"):
+            beat["turn_started"] = now  # else the prompt came into a turn under way, and that one goes on
+    elif name in ("PreToolUse", "PostToolUse") and beat.get("turn_started", now) is None:
+        beat["turn_started"] = now  # it works again and no prompt was told: a hook kept it from ending its turn
 
     beat.update(
         session=ident.name,
@@ -1075,5 +1091,5 @@ def inbox(cfg: Config, mark_seen: bool = False, plan: str | None = None) -> list
 def session_dict(s: Session) -> dict:
     d = asdict(s)
     if s.beat:
-        d["beat"] = {k: v for k, v in s.beat.items() if k not in ("pid_started",)}
+        d["beat"] = {"turn_started": None, **{k: v for k, v in s.beat.items() if k not in ("pid_started",)}}
     return d
