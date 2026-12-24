@@ -153,8 +153,8 @@ with no watcher while a session of P runs, and names the commands.
     to. No pull request numbers, hashes, item codes or the fleet's inner words in the text (a refusal names each);
     those go in `sources`.
   - A session's ask that is the owner's to decide: register it in your own words. Its status line is addressed to you.
-  - It changed: `factory ask` again with `--replace <id>`. It is moot: `factory asks withdraw <id> --reason "<why>"`. What
-    is open, answered or waits for your ruling: `factory asks --plan P`.
+  - It changed: `factory ask` again with `--replace <id>`; entries that name the old one follow. It is moot: `factory
+    asks withdraw <id> --reason "<why>"`. What is open, answered or waits for your ruling: `factory asks --plan P`.
   - The owner answers in the conversation: record it with `factory record --plan P --ask <id> "<the owner's words, and
     what follows>"`. Do not write an answer in the owner's name.
 - **Asks.** Answer a session's ask with `factory answer --plan P <id> "<ruling>"`, send the ruling to the session

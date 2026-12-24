@@ -25,8 +25,8 @@ PROMISE_STATES = {"kept": "Kept", "more_moved": "Kept, and something else moved"
                   "answers_changed": "Kept, but the answers changed", "not_done": "Not done yet",
                   "not_decided": "Not decided yet"}
 UNDONE = ("not_done", "not_decided")
-PROOFS = {"compared": "compared by someone other than the session that did the work", "fingerprint": "from the session's own fingerprints",
-          "reported": "from the session's report"}
+PROOFS = {"compared": "compared by someone other than the session that did the work",
+          "fingerprint": "from the session's own fingerprints", "reported": "from the session's report"}
 
 PR = re.compile(r"pr:([\w-]+)#(\d+)")
 

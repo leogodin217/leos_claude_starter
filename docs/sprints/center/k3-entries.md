@@ -77,8 +77,8 @@ refused, 2 usage or configuration. A refusal with `--json`: `{"ok": false, "prob
 | `entry set ID [--file FILE] [--state S] [--source X]...` | Changes a problem or promise, or corrects an entry. A field in FILE replaces the old one (`null` removes it); `--source` adds. The result is checked whole. `ID` may be a unique prefix |
 | `entry withdraw ID REASON` | Takes back an entry that should not be there. The file stays |
 | `entry list [--since T] [--open] [--kind K] [--plan P]` | The entries, newest first |
-| `brief check FILE` | Every fault, or ok and how many landings it tells |
-| `brief add FILE` | Checks, then stores `<state_dir>/briefs/<YYYY-MM-DDTHHMM>.json`, named by `written_at`. A name that is taken is refused, unless the brief is the same: a brief is not edited |
+| `brief check FILE` | Every fault; or ok, how many landings it tells, and its warnings |
+| `brief add FILE` | Checks and warns, then stores `<state_dir>/briefs/<YYYY-MM-DDTHHMM>.json`, named by `written_at`. A name that is taken is refused, unless the brief is the same: a brief is not edited |
 | `brief list` | Newest first |
 | `brief show [NAME\|FILE]` | The text; with `--json` the brief itself. Default: the newest |
 
