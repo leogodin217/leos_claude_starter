@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import plans as _plans
-from . import questions
+from . import questions, turns
 from . import words as plain
 from .config import Config
 
@@ -387,10 +387,17 @@ EVENT_STATE = {
     "UserPromptSubmit": "working",
     "PreToolUse": "in-tool",
     "PostToolUse": "working",
+    "PostToolUseFailure": "working",
     "Stop": "idle",
+    "StopFailure": "idle",
+    "Interrupt": "idle",
     "Notification": "needs-input",
     "SessionEnd": "ended",
 }
+NEWS = ("auth_success", "quota_auto_resume_fired")
+"""Notifications that ask nobody anything."""
+OF_TOOLS = ("PreToolUse", "PostToolUse", "PostToolUseFailure")
+TURN_ENDS = ("Stop", "StopFailure", "Interrupt", "SessionEnd")
 
 
 def _tool_summary(tool: str | None, tool_input: dict | None) -> str | None:
@@ -485,9 +492,9 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
     """A control's beat takes events of the session that holds the plan only (`control_beat`); `takes_over`: this event
     makes the session that one.
 
-    `turn_started`: when the turn under way began; None once its end was told; missing while no hook saw its start. The end
-    of a turn that is interrupted or fails (no login, a limit) is never told: there it stays until the next prompt.
-    `prompt_id`: the prompt that turn began with. One typed into a turn under way carries the same id."""
+    `turn_started`: when the turn under way began; None once its end was told; missing while no hook saw its start.
+    `prompt_id`: the prompt that turn began with. One typed into a turn under way carries the same id.
+    `cut_short`: how the last turn ended when it failed or was interrupted (`turns.cut_short`), until the session works again."""
     path = cfg.beats_dir / f"{ident.name}.json"
     beat = read_json(path) or {}
     name = event.get("hook_event_name", "")
@@ -500,10 +507,24 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
             # the end of the conversation before `/clear`, told after the new one took over
             or name == "SessionEnd" and beat.get("state", "ended") != "ended"):
         return beat
+    prompt = event.get("prompt_id")
+    if name in ("StopFailure", "Interrupt") and (event.get("agent_id") or not new_session and beat.get("turn_started")
+                                                 and prompt and beat.get("prompt_id") not in (None, prompt)):
+        return beat  # of a helper; or told late, and the next turn is under way already
+    cut = None if new_session else beat.get("cut_short")
+    if cut and (event.get("agent_id") or name in OF_TOOLS and prompt and prompt == cut["prompt"]):
+        # a helper of the session goes on, or a command that ran beside: the turn stays cut short
+        if name in OF_TOOLS and beat.get("state") == "needs-input":
+            beat["state"] = "idle"  # what the helper asked was answered
+        beat["at"] = now
+        write_json(path, beat)
+        return beat
     # Events not listed (SubagentStop: internal agents also stop after the turn ends) keep the state.
     state = EVENT_STATE.get(name, beat.get("state", "working"))
     if name == "Notification" and _is_idle_prompt(event):
         state = "idle"  # "waiting for your input" after a minute idle is not a question
+    elif name == "Notification" and event.get("notification_type") in NEWS:
+        state = beat.get("state", state)
     compacted = name == "SessionStart" and event.get("source") == "compact" and not new_session
     if compacted:
         state = beat.get("state", state)  # the conversation was shortened, mostly in the middle of a turn
@@ -518,14 +539,18 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
 
     if new_session:
         beat.pop("turn_started", None)
-    if name in ("Stop", "SessionEnd") or name == "SessionStart" and not compacted:
+    if name in TURN_ENDS or name == "SessionStart" and not compacted:
         beat["turn_started"] = None
     elif name == "UserPromptSubmit":
-        prompt = event.get("prompt_id")
         if not beat.get("turn_started") or not prompt or beat.get("prompt_id") != prompt:
             beat.update(turn_started=now, prompt_id=prompt)
-    elif name in ("PreToolUse", "PostToolUse") and beat.get("turn_started", now) is None:
-        beat["turn_started"] = now  # it works again and no prompt was told: a hook kept it from ending its turn
+    elif name in OF_TOOLS and beat.get("turn_started", now) is None:
+        beat.update(turn_started=now, prompt_id=prompt)  # it works again and no prompt was told: a hook refused its end
+    if name in (*TURN_ENDS, *OF_TOOLS, "UserPromptSubmit") or name == "SessionStart" and not compacted or new_session:
+        beat["cut_short"] = turns.cut_short(event, now)
+    elif cut and (cut["kind"] == turns.LOGIN and event.get("notification_type") == "auth_success"
+                  or cut["kind"] == turns.REFUSED and compacted):  # what it lacked was done
+        beat["cut_short"] = None
 
     beat.update(
         session=ident.name,
@@ -541,13 +566,13 @@ def _record_beat(cfg: Config, ident: Identity, event: dict, now: float, takes_ov
     if name == "PreToolUse":
         beat["tool"] = _tool_summary(event.get("tool_name"), event.get("tool_input"))
         beat["tool_started"] = now
-    elif name in ("PostToolUse", "Stop", "SessionEnd", "UserPromptSubmit"):
+    elif name in ("PostToolUse", "PostToolUseFailure", "UserPromptSubmit", *TURN_ENDS):
         beat["tool"] = None
         beat["tool_started"] = None
     if name == "Notification":
         beat["message"] = event.get("message")
         beat["notification_type"] = event.get("notification_type")
-    elif name in ("UserPromptSubmit", "PreToolUse", "PostToolUse"):
+    elif name in ("UserPromptSubmit", "StopFailure", "Interrupt", *OF_TOOLS):
         beat["message"] = None
     if name == "SessionEnd":
         beat["end_reason"] = event.get("reason")
@@ -609,7 +634,8 @@ def recent_errors(within_hours: float = 24, now: float | None = None) -> list[di
 def check(cfg: Config) -> list[str]:
     """Problems that would make the factory blind or a guard silently absent."""
     from . import config as _config
-    problems = []
+    from . import installed
+    problems = installed.problems()
     try:
         _config.load(cfg.path)
     except _config.ConfigError as exc:
@@ -704,6 +730,7 @@ class Session:
     plan: str | None = None   # its launch record's plan, else its beat's, else the plan whose folder holds its status
     background: tuple[str, float] | None = None  # its oldest Bash call still running after its turn: (command, started)
     watching: bool = False    # its turn is over and nothing of it runs but its `factory watch`
+    stopped: dict | None = None  # its last turn failed or was interrupted, and nothing began since (`turns.view`)
 
 
 _TRUST = re.compile(r"trust (this|the files in this) (folder|repository|directory|project|workspace)", re.I)
@@ -755,7 +782,10 @@ def liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: fl
 def _liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: float,
               shells: list[tuple[str, float]] | None, status: dict | None, status_mtime: float | None,
               watching_since: float | None) -> tuple[str, str]:
-    """A session whose turn has ended can still be busy: a Bash call running in the background (seen as a child shell of
+    """A turn that failed is *paused* when Claude Code goes on by itself, and else *blocked*, whatever else still runs. One
+    that was interrupted leaves the session idle, and its status file then tells of the turn before.
+
+    A session whose turn has ended can still be busy: a Bash call running in the background (seen as a child shell of
     its process), or a background agent (only its status says so). Its `factory watch` (`watching_since`) is no such call:
     it never runs too long, and says nothing about a turn under way."""
     # asked before the first hook runs: what a heartbeat says is then of an earlier session of the name
@@ -773,6 +803,11 @@ def _liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: f
     age = (now - beat.get("at", now)) / 60
     if state == "needs-input":
         return "needs input", beat.get("message") or ""
+    stopped = turns.view(beat, now)
+    if stopped and stopped["how"] == turns.FAILED:
+        said = beat["cut_short"]["said"] if stopped["what"] in (turns.OTHER[0], turns.FAILURES[turns.REFUSED][0]) else ""
+        return "paused" if stopped["goes_on"] else "blocked", turns.in_words(stopped) + (f" ({said})" if said else "")
+    also = f"; {turns.in_words(stopped)}" if stopped else ""
     if state == "in-tool":
         ran = (now - (beat.get("tool_started") or now)) / 60
         if ran > cfg.tool_budget_minutes:
@@ -784,17 +819,17 @@ def _liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: f
         more = f" (+{len(shells) - 1} more)" if len(shells) > 1 else ""
         if ran > cfg.tool_budget_minutes:
             return "long tool", f"background {cmd} for {ran:.0f} min{more}"
-        return "background", f"{cmd} for {ran:.0f} min{more}"
+        return "background", f"{cmd} for {ran:.0f} min{more}{also}"
     waiting = (status or {}).get("waiting on", "")
     fresh = status_mtime is not None and now - status_mtime < cfg.tool_budget_minutes * 60
-    if state in ("idle", "working") and fresh and _BUSY.search(waiting) and "control" not in waiting.lower():
+    if state in ("idle", "working") and not stopped and fresh and _BUSY.search(waiting) and "control" not in waiting.lower():
         return "background", f"per its status: waiting on {waiting}"
     if state == "working" and age > cfg.stale_minutes:
         return "stale", f"no event for {age:.0f} min"
     if state == "idle" and watching_since:
-        return "background", f"its watcher for {(now - watching_since) / 60:.0f} min"
+        return "background", f"its watcher for {(now - watching_since) / 60:.0f} min{also}"
     if state == "idle":
-        return "idle", f"for {age:.0f} min"
+        return "idle", f"for {age:.0f} min{also}"
     return "working", f"last event {age:.0f} min ago"
 
 
@@ -843,6 +878,7 @@ def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> lis
         s.watching = bool(watching) and not shells and s.beat["state"] == "idle"
         s.liveness, s.detail = liveness(cfg, s.beat, s.in_tmux, screen, now, shells, s.status, s.status_mtime,
                                         watching[0][1] if watching else None)
+        s.stopped = turns.view(s.beat, now) if s.liveness not in ("ended", "dead") else None
     return sorted(found.values(), key=lambda s: -(s.status_mtime or (s.beat or {}).get("at") or 0))
 
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Hook for every lifecycle event: write the factory session's heartbeat.
 
-Register it for SessionStart, UserPromptSubmit, PreToolUse, PostToolUse, Stop, SubagentStop,
-Notification and SessionEnd (matcher "*" where one applies). It prints nothing and always
+Register it as the settings block in docs/factory.md says: for SessionStart, UserPromptSubmit, PreToolUse, PostToolUse,
+PostToolUseFailure, Notification, Stop, StopFailure, Interrupt, SubagentStop and SessionEnd. It prints nothing and always
 exits 0, so it adds no context and can never block a session.
 
 It does nothing unless the session is a factory session: `$FACTORY_SESSION` is set, or the

@@ -201,7 +201,7 @@ def cmd_status(cfg, args) -> int:
         st = s["status"]
         flag = "!" if s["liveness"] in state.ATTENTION else " "
         name = s["name"] + (f" [{s['plan']}]" if s["plan"] and not snap["plan"] else "")
-        print(f" {flag} {name:<24} {s['liveness']:<13} {s['detail'][:60]}")
+        print(f" {flag} {name:<24} {s['liveness']:<13} {s['detail'] if s['stopped'] else s['detail'][:60]}")
         if st.get("phase"):
             print(f"     phase: {st['phase'][:100]}   (status {_ago(s['status_mtime'], now)} old)")
         if st.get("waiting on"):

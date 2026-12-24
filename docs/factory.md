@@ -15,7 +15,7 @@ Background and evidence: the vault research note *the control session as an acci
 | Worker | A session with a role, a brief, a workspace, a status file and a heartbeat | identity from `$FACTORY_SESSION` or the tmux name `claude-<name>` |
 | Status | What the worker says it is doing: `<name>.md` of `key: value` lines | read from `status_dirs` |
 | Heartbeat | What the hooks see, whether or not the model remembers to write; with the pid and start time of the Claude process the latest event came from, so a session resumed in a new process is not shown dead; and when its turn began | `hooks/factory_heartbeat.py` → `<state_dir>/beats/<name>.json` |
-| Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests. *Long tool*: a command runs for longer than `tool_budget_minutes`; a live `factory watch` never counts as one. *Blocked*: `screen_patterns` (below) | `state.liveness` |
+| Liveness | working, in tool, background, idle, needs input, stale, long tool, dead, blocked, paused, ended. A session whose turn ended is still *background* while a Bash call it started runs (a child shell of its process), or while its fresh status says it waits on an agent or tests. *Long tool*: a command runs for longer than `tool_budget_minutes`; a live `factory watch` never counts as one. *Blocked*: its last turn failed and somebody has to help, or the screen shows one of `screen_patterns` (below). *Paused*: it hit a usage limit and goes on by itself (§ A turn that was cut short) | `state.liveness` |
 | Ask → decision | A question for the owner, its answer, and the ruling recorded for it (§ Questions for the owner) | `factory ask`, or a worker's `ask:` line; `<state_dir>/asks/`, `answers/`, `rulings/`; `questions.py` says what one holds |
 | Entry | One plain-word note when something lands, breaks or is promised, written by control straight after reading the report | `entries.py`, `factory entry`; `<state_dir>/entries/` |
 | Statement | What work on data says beforehand will change, in a form a script can hold against the result: the `data` field of a promise entry | `statements.py`; `factory entry check` |
@@ -106,7 +106,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | Command | Use |
 |---|---|
 | `status [--plan P]` | Problems first, then running sessions (attention first; `[plan]` after a planned session's name), open asks, plan progress. Finished sessions are counted; `--all` lists them. `--json`. `--plan`: only that plan's sessions, asks, rulings and progress |
-| `check` | Validates the config, every guard pattern and the configured paths, and reports hook failures from the last 24 h. Exit 1 on any problem. Run it after editing the project config |
+| `check` | Validates the config, every guard pattern and the configured paths, says which hooks are missing from `~/.claude/settings.json` or differ (§ Installing the hooks), and reports hook failures from the last 24 h. Exit 1 on any problem. Run it after editing the project config |
 | `watch [--plan P] [--timeout MIN]` | Blocks until a session needs attention or goes idle, or the owner answers and no listener tells control (§ Listening for answers); prints only that. It has no time limit unless `--timeout` gives one. Run it as a background task, while workers run, in place of screen-scraping watchers. `--plan`: that plan's sessions and answers (factory problems always). Control sessions are never watched. While it runs it is registered in `<state_dir>/watchers/<pid>.json` (the watch guard reads it). A Bash call a session runs in the background past `tool_budget_minutes` ("long tool") wakes it once: the command goes into `<state_dir>/long-background.json` (kept 7 days), and the session going back to waiting on it later wakes no watcher; another command wakes once too. When it exits on a change (not on "no change") it writes the plan's woke stamp `<state_dir>/woke/<P>.json` (without `--plan`: every controlled plan's) and its last line is `next: factory wake --plan P` |
 | `listening [--plan P] [--json]` | Whether each controlled plan's control hears of an answer at once: since when, or why not (below) |
 | `inbox [--mark-seen] [--plan P]` | Answers control has not picked up, each with where it came from; `--plan`: only that plan's (an answer is stamped with its ask's plan; older answers without one show only unfiltered) |
@@ -306,17 +306,18 @@ end of the turn, starts the next listener. It costs 20 MB and no measurable proc
 ```json
 [{"plan": "shed", "listening": false, "since": 1798013000.0, "reason": "cleared",
   "text": "control was cleared (/clear) and is an ordinary session now: type `/control shed` there",
-  "unread": 1, "called_at": null}]
+  "unread": 1, "called_at": null, "stopped": null}]
 ```
 
 | Key | Value |
 |---|---|
-| `listening` | true only while a listener lives in the live process of the session that holds the plan |
+| `listening` | true only while a listener lives in the live process of the session that holds the plan, and that session could act on an answer |
 | `since` | epoch seconds: when that became so; null when unknown |
 | `reason` | null while it listens, else one of the below |
 | `text` | the same in a sentence for the owner; it never holds a command |
 | `unread` | how many answers control has not read |
 | `called_at` | when control was last woken for one of those; null when it was not. Minutes old: it was called and has not read |
+| `stopped` | its last turn failed or was interrupted (§ A turn that was cut short); null otherwise. It can be set while control listens: after Esc, or when Claude's service was down for a moment, an answer still starts it, and `text` says so |
 
 | `reason` | Means | What helps |
 |---|---|---|
@@ -326,6 +327,7 @@ end of the turn, starts the next listener. It costs 20 MB and no measurable proc
 | `cleared` | `/clear` | `/control P` there |
 | `gone` | Its process died | resume it, or `/control P` elsewhere |
 | `suspended` | Ctrl-Z | `fg` in its terminal |
+| `failed` | Its last turn failed, and one that an answer starts would fail the same way: not logged in, a limit, no credit. `text` says what helps, and whether it goes on by itself | what `text` says |
 | `stuck` | No listener, and in a turn without a sign of life, or at an open question, for longer than `[liveness]` allows | look at it |
 | `no_listener` | Open and idle, no listener: the hook came after its last event, was stopped, or is not installed | type anything there |
 
@@ -335,8 +337,12 @@ the session that holds the plan, since its end wakes that one; it ends by itself
 when its background task ends in any way; the listener wakes an idle control when it sees a worker and no watcher at two looks a
 minute apart, once per gap (a control resumed in a new process has lost its watcher); and the watch guard, at the end of a turn.
 
-**Not covered:** a control that is woken while Claude itself cannot answer (logged out, an API error) has not read the answer;
-`unread` with an old `called_at` shows it. An answer in the middle of a long tool call arrives when that call ends.
+**A turn that fails or is stopped with Esc leaves no gap** (tried on 2.1.358: a refused login in an ordinary turn, in a woken
+one and after a wake in the middle of a command; Esc in each of them). The listener that the prompt started lives on, and what
+control was called for in a turn that failed is still unread: the watch guard holds its next turn to it. No timer calls
+again meanwhile; `unread`, `called_at` and `failed` show it.
+
+**Not covered:** an answer in the middle of a long tool call arrives when that call ends.
 
 ## Entries and the owner's brief
 
@@ -520,31 +526,86 @@ hold a command, so a page does not show it):
 | Key | Value |
 |---|---|
 | `beat.at` | the last sign of life, epoch seconds |
-| `beat.turn_started` | when the turn under way began: since when a session works, also between two commands. Null outside a turn, and when no hook saw the start. Read it only while the session works. No hook tells that a turn was interrupted (Esc) or failed: such a session keeps it, and after Esc counts as working until it is `stale` or `long tool`; the next prompt starts a new turn |
-| `beat.tool_started` | since when it is in its present command. Read it only while `liveness` is `in tool` or `long tool`: no hook tells that a command failed or was interrupted, so it can stand longer |
-| `watching` | true when its turn is over and nothing of it runs but its `factory watch`: control that waits for its sessions. `liveness` is then `background` for as long as it takes, unless the screen says `blocked` |
+| `beat.turn_started` | when the turn under way began: since when a session works, also between two commands. Null outside a turn, and when no hook saw the start |
+| `beat.tool_started` | since when it is in its present command; null outside one. A command a guard refused never ran, and stands here until the session does its next step |
+| `stopped` | its last turn failed or was interrupted, and nothing began since (below); null otherwise. A plan's sessions (`controlled[].sessions`) carry it too |
+| `watching` | true when its turn is over and nothing of it runs but its `factory watch`: control that waits for its sessions. `liveness` is then `background` for as long as it takes, unless it is `blocked` or `paused` |
+
+### A turn that was cut short
+
+A turn that fails (no login, a usage limit, Claude's service down) or is stopped with Esc ends without a `Stop`. Claude Code
+tells it with `StopFailure` and `Interrupt` (since 2.1.335), and the heartbeat keeps it as `cut_short` until the session works
+again. `stopped` in the JSON says it for a page; its texts are the kit's own, never a command or a line of the session:
+
+| Key | Value |
+|---|---|
+| `how` | `failed` or `interrupted` |
+| `what` | what happened: "Claude Code is not logged in there" |
+| `next` | what helps, or that it goes on by itself: "type /login in its terminal, then tell it to go on" |
+| `goes_on` | true: by itself. False: somebody has to do something. Null: only its terminal shows it |
+| `resets` | epoch seconds: when its usage limit does; null for anything else |
+| `at` | epoch seconds: when the turn ended |
+| `again` | whether the next prompt may well go through now; false: it would fail the same way |
+
+- **Failed** is `blocked`, whatever else of the session still runs, or `paused` while `goes_on`. For anything but a
+  usage limit Claude Code has tried again already, up to ten times, and then waits for somebody.
+- **A usage limit.** Claude Code can wait for the reset and go on, and does not always: by its docs not under Remote Control, not when the
+  reset is more than a day away, and not after somebody cancelled it. It says which in the session, and the kit reads that,
+  and the time, in the session's transcript, which exists outside tmux too. A session that said it goes on and has not, 15
+  minutes after the reset, is `blocked`. When the PC slept through the reset, Claude Code asks for Enter: `needs input`.
+- **Interrupted** is `idle`, or `background` while a command of it still runs. What its status file waits on is not
+  counted: that was stopped.
+- **A helper of the session** (a subagent) that works on does not change it: what ended is the session's own turn.
+- **A command that fails** is no trouble: the session reads the error and works on. The heartbeat only notes that it ended.
 
 ## Installing the hooks
 
 The hooks do nothing in sessions that are not factory sessions, add no context when they allow, and
-fail open, so they are safe to register for every session in `~/.claude/settings.json`:
+fail open, so they are safe to register for every session in `~/.claude/settings.json`. This block is all of them, every
+event with every hook it needs, and the one list: `factory check` reads it here and holds the settings against it.
 
 ```json
 {
   "hooks": {
-    "PreToolUse":       [{"matcher": "*",    "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
-                         {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_guard.py"}]}],
-    "PostToolUse":      [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
-    "Notification":     [{"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
-    "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
-                         {"hooks": [{"type": "command", "command": "exec python3 ~/projects/leos_claude_starter/tools/hooks/factory_listener.py", "asyncRewake": true, "timeout": 2000000}]}],
-    "Stop":             [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
-                         {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_watch_guard.py"}]},
-                         {"hooks": [{"type": "command", "command": "exec python3 ~/projects/leos_claude_starter/tools/hooks/factory_listener.py", "asyncRewake": true, "timeout": 2000000}]}],
-    "SubagentStop":     [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}],
-    "SessionStart":     [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
-                         {"hooks": [{"type": "command", "command": "exec python3 ~/projects/leos_claude_starter/tools/hooks/factory_listener.py", "asyncRewake": true, "timeout": 2000000}]}],
-    "SessionEnd":       [{"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}]
+    "SessionStart": [
+      {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
+      {"hooks": [{"type": "command", "command": "exec python3 ~/projects/leos_claude_starter/tools/hooks/factory_listener.py", "asyncRewake": true, "timeout": 2000000}]},
+      {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_signals.py"}]}
+    ],
+    "UserPromptSubmit": [
+      {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
+      {"hooks": [{"type": "command", "command": "exec python3 ~/projects/leos_claude_starter/tools/hooks/factory_listener.py", "asyncRewake": true, "timeout": 2000000}]}
+    ],
+    "PreToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
+      {"matcher": "Bash", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_guard.py"}]}
+    ],
+    "PostToolUse": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}
+    ],
+    "PostToolUseFailure": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}
+    ],
+    "Notification": [
+      {"matcher": "*", "hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}
+    ],
+    "Stop": [
+      {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]},
+      {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_watch_guard.py"}]},
+      {"hooks": [{"type": "command", "command": "exec python3 ~/projects/leos_claude_starter/tools/hooks/factory_listener.py", "asyncRewake": true, "timeout": 2000000}]}
+    ],
+    "StopFailure": [
+      {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}
+    ],
+    "Interrupt": [
+      {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}
+    ],
+    "SubagentStop": [
+      {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}
+    ],
+    "SessionEnd": [
+      {"hooks": [{"type": "command", "command": "python3 ~/projects/leos_claude_starter/tools/hooks/factory_heartbeat.py"}]}
+    ]
   }
 }
 ```
@@ -552,10 +613,20 @@ fail open, so they are safe to register for every session in `~/.claude/settings
 Running sessions pick up a settings change without a restart; a session shows `no heartbeat` only until
 its next event.
 
+**The check.** `factory check` names each hook of the block that is missing, that differs (matcher, command, `timeout`,
+`asyncRewake`), that is there twice, that runs from another copy of the kit, or that stands on an event where the kit has no
+use for it; `status`, `watch` and the page show the same. It only reads. Hooks that are not the kit's are left out of it, and
+neither the order nor the grouping matters. `FACTORY_SETTINGS` names another file: a candidate before it is put in place, or
+the settings of practice sessions.
+
+**Never the listener on `Interrupt`:** Claude Code ignores `asyncRewake` there, so the hook would hold the session up. It is not
+needed there, nor on `StopFailure` (§ Listening for answers).
+
 **The listener** (`factory_listener.py`, on SessionStart, UserPromptSubmit and Stop, beside the heartbeat, which it needs).
 Both fields matter: without `asyncRewake` it would hold up the session, and without `timeout` Claude Code stops it after ten
 minutes and says nothing. 2,000,000 s is 23 days. Adding it to settings that are in use:
-1. Add the entry to the three events, and change nothing else. Back up `~/.claude/settings.json` first.
+1. Back up `~/.claude/settings.json`. Write the block's `hooks` into a copy, keeping hooks that are not the kit's, and run
+   `FACTORY_SETTINGS=<the copy> factory check`: it must name no hook. Then put the copy in place.
 2. A control that is **running a turn** needs nothing: the turn's end starts its listener.
 3. A control that is **idle** listens only after its next prompt. Type `/control P` there: it starts the listener and gives
    the session the skill as it is now.

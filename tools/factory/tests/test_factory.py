@@ -22,7 +22,7 @@ TOOLS = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(TOOLS))
 
 from factory import config, plans, state  # noqa: E402
-from factory.tests._support import own_environment  # noqa: E402
+from factory.tests._support import own_environment, own_settings  # noqa: E402
 
 GUARD_TOML = r"""
 [[guard.rules]]
@@ -69,7 +69,7 @@ class Tmp(unittest.TestCase):
         p0.start(); self.addCleanup(p0.stop)
         pq = mock.patch.object(state, "QUIET", self.root / "quiet")
         pq.start(); self.addCleanup(pq.stop)
-        own_environment(self, FACTORY_ERRORS=str(self.errors))
+        own_environment(self, FACTORY_ERRORS=str(self.errors), FACTORY_SETTINGS=str(own_settings(self, self.root)))
         # No real tmux in tests.
         p1 = mock.patch.object(state, "_tmux_sessions", return_value=set())
         p2 = mock.patch.object(state, "_screen_tail", return_value="")
@@ -187,12 +187,14 @@ class BeatTests(Tmp):
                              "a prompt into the turn under way")
             self.assertEqual(after("Stop", 300), (None, "idle"))
             self.assertEqual(after("PreToolUse", 310), (310, "in-tool"), "a hook refused the end: it works on")
-            self.assertEqual(after("Notification", 380, notification_type="idle_prompt"), (310, "idle"),
-                             "a turn that failed, a minute later: Claude Code told no end")
+            self.assertEqual(after("StopFailure", 320, error="server_error"), (None, "idle"))
             self.assertEqual(after("UserPromptSubmit", 400, prompt_id="p2"), (400, "working"), "the next turn is a new one")
             after("PreToolUse", 410)
+            self.assertEqual(after("PostToolUseFailure", 415), (400, "working"), "a command that failed: it works on")
+            self.assertEqual(after("Interrupt", 420, source="user"), (None, "idle"))
+            after("UserPromptSubmit", 430, prompt_id="p2b")
             self.assertEqual(after("UserPromptSubmit", 19000, prompt_id="p3"), (19000, "working"),
-                             "interrupted with Esc, which no hook tells, and taken up hours later")
+                             "a turn whose end was never told")
             self.assertEqual(after("UserPromptSubmit", 19100), (19100, "working"), "a Claude Code that gives no id")
             self.assertEqual(after("SessionEnd", 500, reason="exit"), (None, "ended"))
             self.assertEqual(after("SessionStart", 600, source="resume"), (None, "idle"))

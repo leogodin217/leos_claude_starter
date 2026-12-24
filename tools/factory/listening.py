@@ -21,7 +21,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
-from . import records, state
+from . import records, state, turns
 from .config import Config, kit_command
 
 LOOK_S = 1.0
@@ -32,7 +32,7 @@ GAP_LOOK_S = 60.0    # between looks for a missing watcher; two in a row must fi
 SETTLE_S = 10.0      # after a turn's end or a wake the next listener is on its way
 
 LISTENING = "listening"
-REASONS = ("busy", "no_control", "closed", "cleared", "gone", "suspended", "stuck", "no_listener")
+REASONS = ("busy", "no_control", "closed", "cleared", "gone", "suspended", "failed", "stuck", "no_listener")
 
 
 def _file(cfg: Config, plan: str, pid: int, started: str, ending: str) -> Path:
@@ -69,18 +69,21 @@ def _live(cfg: Config, plan: str, pid: int | None, started: str | None) -> dict 
 def view(cfg: Config, plan: str, now: float | None = None) -> dict:
     """Whether the plan's control listens: `listening`, `since` (when that became so, None when unknown), `reason`
     (None, or one of REASONS), `text` (the same in words), `unread` (answers waiting to be read), `called_at` (when
-    control was last woken for one of those)."""
+    control was last woken for one of those), `stopped` (its last turn failed or was interrupted: `turns.view`)."""
     now = time.time() if now is None else now
     beat = state.control_beat(cfg, plan)
     pid, started = (beat.get("pid"), beat.get("pid_started")) if beat else (None, None)
     told = rung(cfg, plan, pid, started)
     unread = [_key(a) for a in state.inbox(cfg, plan=plan)]
     reason, since, text = _why_not(cfg, plan, beat, max(told.values(), default=0.0), now)
+    stopped = turns.view(beat, now) if reason in (LISTENING, "failed", "busy", "no_listener") else None
     if reason == LISTENING:
         text = f"listening since {_hhmm(since)}"
+        if stopped:
+            text += f", but its last turn did not end: {stopped['what']}. It does nothing until someone writes or an answer comes"
     return {"plan": plan, "listening": reason == LISTENING, "since": since,
             "reason": None if reason == LISTENING else reason, "text": text, "unread": len(unread),
-            "called_at": max((told[k] for k in unread if k in told), default=None)}
+            "called_at": max((told[k] for k in unread if k in told), default=None), "stopped": stopped}
 
 
 def in_words(v: dict) -> str:
@@ -111,6 +114,9 @@ def _why_not(cfg: Config, plan: str, beat: dict | None, last_ring: float, now: f
         return "gone", None, f"control's process is gone: resume it, or {again} in a session"
     if state.pid_stopped(pid):
         return "suspended", None, "control's process is suspended (Ctrl-Z): `fg` in its terminal"
+    stopped = turns.view(beat, now)
+    if stopped and not stopped["again"]:  # a listener may live, and what it wakes would fail the same way
+        return "failed", stopped["at"], f"control cannot act on an answer now: {turns.in_words(stopped)}"
     if rec := _live(cfg, plan, pid, started):
         return LISTENING, rec["since"], ""
     live, _ = state.liveness(cfg, beat, False, "", now)  # its detail may hold a command, and this text goes to a page
@@ -122,7 +128,7 @@ def _why_not(cfg: Config, plan: str, beat: dict | None, last_ring: float, now: f
         what = (f"in one step ({tool}) for {minutes(beat['tool_started'])}" if live == "long tool" else
                 f"in a turn, without a sign for {minutes(beat['at'])}")
         return "stuck", beat.get("at"), f"control is {what}, and nothing reaches it until that ends: look at its terminal"
-    if live != "idle" or now - max(beat.get("at", 0.0), last_ring) < SETTLE_S:
+    if live != "idle" and not stopped or now - max(beat.get("at", 0.0), last_ring) < SETTLE_S:
         return "busy", None, "control is at work, and listens again as soon as this step or its turn ends"
     return "no_listener", None, ("control is open but no listener runs in it: type anything there, and it starts "
                                  "(if not, the hook is not installed)")
