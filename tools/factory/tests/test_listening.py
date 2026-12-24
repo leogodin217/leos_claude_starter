@@ -350,6 +350,18 @@ class ListenTests(Answers):
         listening.note_rung(self.cfg, [self.answer()], *self.me, now)
         self.assertEqual(self.view()["reason"], "busy", "just woken: the next listener is on its way")
 
+    def test_the_text_for_a_stuck_control_names_the_step_and_never_its_command(self):
+        now = time.time()
+        for fields, text in (
+                ({"state": "in-tool", "tool": "Bash: curl -H 'token: s3cret'", "tool_started": now - 5000}, "in one step (Bash) for 83 min"),
+                ({"state": "in-tool", "tool": "Agent", "tool_started": now - 5000}, "in one step (Agent) for 83 min"),
+                ({"state": "working"}, "in a turn, without a sign for 83 min")):
+            with self.subTest(text):
+                self.beat(at=now - (100 if "tool" in fields else 5000), **fields)  # a helper of the step gave a sign since
+                self.assertEqual(self.view()["text"], f"control is {text}, and nothing reaches it until that ends: "
+                                                      "look at its terminal")
+                self.assertNotIn("s3cret", self.factory("listening", "--json")[1])
+
     def test_a_start_waits_for_the_lock_of_a_listener_that_is_about_to_end(self):
         self.beat()
         self.answer()

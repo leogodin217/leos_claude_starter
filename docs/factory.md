@@ -312,7 +312,7 @@ end of the turn, starts the next listener. It costs 20 MB and no measurable proc
 | `listening` | true only while a listener lives in the live process of the session that holds the plan |
 | `since` | epoch seconds: when that became so; null when unknown |
 | `reason` | null while it listens, else one of the below |
-| `text` | the same in a sentence |
+| `text` | the same in a sentence for the owner; it never holds a command |
 | `unread` | how many answers control has not read |
 | `called_at` | when control was last woken for one of those; null when it was not. Minutes old: it was called and has not read |
 
