@@ -143,6 +143,7 @@ from `launch` or `relaunch` everything is done, and there is nothing to run agai
 |---|---|
 | `launch [--plan P] <name> <worktree> <brief>` | Starts a worker in tmux (`FACTORY_ROLE=worker`, `FACTORY_PLAN`): the repo's MCP servers off for the worktree, the base brief (relative: to the plan's control folder) plus the identity line; writes the session record. Then it looks, for at most 20 s, whether Claude Code asks to trust the folder: that is the owner's to answer, so it is left standing, launch says "THE OWNER MUST ANSWER" with the command to get there, and exits 3 (the session is launched; nothing to run again). `status`, the page and `watch` show it as "needs input" |
 | `relaunch <name> <sha> [--name N] [--note T]...` | At `HANDOFF READY <sha>`, with `<handoffs>/<branch>/HANDOFF.md` naming the sha (the branch's name, not the sprint's: a base brief names this path): pushes the branch as a backup, stops the session, closes its status file, writes the continuation, launches the next session in the same worktree. Resumable |
+| `handover [--plan P] --note T... [--override R]` | Control's own end: a fresh control session takes the plan over (§ Control hands over) |
 | `check-goldens <name> [--allowed FILE]` | The branch's golden moves since `merge-base(main, HEAD)`, judged against `<control>/allowed/<branch>.toml`. Globs are fnmatch (`*` spans folders); `**/`, and `*/` as a whole folder, also match no folder (`*/sidecar` takes a top-level `sidecar`). Exit 1 on a move not allowed, 2 on a bad allowed file. A repo with `goldens = []` needs no allowed file: it passes with "no goldens declared for <repo>". Names the published datasets that change (`data = true` below) |
 | `land <name> <sha> --title T [--override R]` | At `READY FOR ACCEPT <sha>` (the latest report that says it; later reports are named, not in the way): every check first (on a `ci = "local"` repo, a passing run of each `land_gates` series at the sha in the timing log, an entry that names the landing, which `--override` does not cover, and a statement for each published dataset the branch changes, below); the tip may be the sha plus only the removal of the one `docs/sprints/<x>/` folder the branch added, named in the check and the DECISIONS line; then PR, CI or local gates, merge, the PR's number put in the entries, clean-up, one DECISIONS line. Resumable; exit 3 while CI is pending |
 | `record [--plan P] ["<text>"] [--ask ID]... [--item ID --status todo\|doing\|done]...` | A DECISIONS line and Items status cells, all or nothing. `--ask` marks a question ruled and ends the line with `(ask <id>)`; when an entry names the question, the owner's answer is put on it (§ Questions for the owner, A question about an entry) |
@@ -171,6 +172,7 @@ The control folder's layout (`factory check` names what is missing):
 | `status/<session>.md` | Each session's status | the session; `relaunch` and `land` close it |
 | `briefs/` | `<sprint>.md` base briefs; `<session>.md` continuations | control; `relaunch` |
 | `allowed/<sprint>.toml` | The sprint's allowed golden moves | control |
+| `HANDOVER.md` (once there was one) | What the last control that handed over knew and no file said; `orient` names it with its age | `handover` |
 | `archive/` (optional) | Earlier files kept for history | control |
 
 Each controlled plan's `status/` and `DECISIONS.md` join `paths.status_dirs` and `paths.decisions` (read at first use;
@@ -221,6 +223,33 @@ check (a job whose `if:` left it out, such as an empty Datasets matrix) did not 
 The starter's own land gate is the kit suite, run through the gate with a series name so the timing log records it
 at the commit: `cd tools && GATE_SERIES="factory kit" <gate> python3 -m unittest discover -s factory/tests -t .`
 (about a minute, one slot).
+
+### Control hands over
+
+```toml
+[control]
+handover_tokens = 500000   # from this size of its conversation on, control hands over; without [control], nothing is said
+```
+
+A control session that runs for hours fills its conversation. Where the owner turned Claude Code's automatic shortening
+off, it stops at the model's limit in the middle of its work ("Prompt is too long"), and nobody watches the workers
+(2026-12-28: 978,000 tokens after eleven hours). So a control ends before that, in good order, and a fresh one goes on.
+
+- **How large it is** the kit reads from the session's transcript: the usage beside its last answer (`handover.size`).
+  `factory wake` prints it. At `handover_tokens` `wake` says HAND OVER, and the Stop hook (`factory_watch_guard.py`)
+  blocks the turn's end once with the command, and again each time the conversation grew by 50,000. It may still end a turn, to wait for
+  something that has to finish first.
+- **What control does** is in its skill (§ Handing over): nothing new, finish what only it holds, write down the rest.
+- **`factory handover`** refuses, with nothing done, unless it runs in the session that holds the plan, with a note, with no
+  background command of that session running (its watcher aside), with a STATE.md saved after the last wake and the last
+  DECISIONS line, and an hour or more after the plan's last handover (`--override` with a reason), so that sessions
+  cannot go on starting each other. It does not see helpers inside the session (subagents): the skill tells control to wait for those.
+- **Then** it writes `HANDOVER.md`, starts `[launch] command` in tmux session `<tmux_prefix>control-P`, in the folder control ran in, with
+  Remote Control under the name `control-P` and the prompt `/control P`, and waits until that session holds the plan. It appends one
+  DECISIONS line and writes `<state_dir>/handovers/P.json`.
+- **The name is always the live control's.** One that ran in tmux itself is renamed `retired-<tmux_prefix>control-P` and can be read
+  until the next handover, which stops it. A control in the owner's own terminal is left open there.
+- **When the new session does not take the plan over** within 90 s, it is stopped and the old one stays control.
 
 ## Questions for the owner
 

@@ -60,6 +60,13 @@ if cmd == "set-window-option":
     S[t]["options"][args[-2]] = args[-1]
     save()
     sys.exit(0)
+if cmd == "rename-session":
+    t = target()
+    if t not in S or args[-1] in S:
+        sys.exit(1)
+    S[args[-1]] = S.pop(t)
+    save()
+    sys.exit(0)
 if cmd == "kill-session":
     t = target()
     if t not in S:
@@ -75,7 +82,8 @@ if cmd == "display-message":
         sys.exit(0)
     if t not in S:
         sys.exit(1)
-    print(args[-1].replace("#{session_path}", S[t]["path"]).replace("#{session_created}", str(S[t]["created"])))
+    print(args[-1].replace("#{session_path}", S[t]["path"]).replace("#{session_created}", str(S[t]["created"]))
+          .replace("#{pane_pid}", str(S[t].get("pid", 1))))
     sys.exit(0)
 if cmd == "show-environment":
     t = target()

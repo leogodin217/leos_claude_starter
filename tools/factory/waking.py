@@ -15,7 +15,7 @@ import hashlib
 import time
 from datetime import datetime
 
-from . import orient, plans, records, report, state
+from . import handover, orient, plans, records, report, state
 from .config import Config
 
 BUSY = ("working", "in tool", "background")
@@ -108,6 +108,8 @@ def lines(cfg: Config, plan: plans.Plan, dry_run: bool, now: float | None = None
     if unchanged:
         out += ["", "unchanged since the last wake: " + ", ".join(unchanged)]
 
+    if told := handover.wake_line(cfg, short):
+        out += ["", told]
     if state.live_watchers(cfg, short):
         out += ["", "next watcher: one runs already"]
     elif any(r.plan == short for r in running):
