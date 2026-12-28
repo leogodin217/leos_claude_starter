@@ -32,6 +32,7 @@ Control's procedures (each takes --dry-run; a session's plan comes from its reco
                 watcher; writes the plan's wake stamp
   finding       a vault finding printed whole, Log included (read only)
   launch        start a worker session in tmux: base brief + identity line, the plan recorded
+  handover      control's own end: a fresh control session takes the plan over
   relaunch      at HANDOFF READY <sha>: push as a backup, stop, close, launch the next session
   check-goldens a session's golden moves judged against the sprint's allowed file (read only)
   land          at READY FOR ACCEPT <sha>: checks, push, PR, CI or local gates, merge, clean up
@@ -49,7 +50,7 @@ import time
 from pathlib import Path
 from dataclasses import asdict
 
-from . import (asking, briefs, comparing, config, copies, entries, gates, goldens, landing, launching, links, listening, orient, plans, procedures,
+from . import (asking, briefs, comparing, config, copies, entries, gates, goldens, handover, landing, launching, links, listening, orient, plans, procedures,
                pytest_runs, questions, records, report, signals, state, surprises, timing, trying, waking, words, writer)
 
 
@@ -1123,6 +1124,13 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--note", action="append", default=[], help="a line for the next session's continuation")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=lambda c, a: launching.relaunch(c, a.name, a.sha, a.new_name, a.note, a.dry_run))
+
+    p = sub.add_parser("handover", help="control's own end: a fresh control session in tmux takes the plan over")
+    p.add_argument("--plan", help="short name, slug or unique slug prefix (needed when several plans are controlled)")
+    p.add_argument("--note", action="append", default=[], help="what the next control must know and no file says")
+    p.add_argument("--override", metavar="REASON", help="hand over though the last handover was less than an hour ago")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=lambda c, a: handover.handover(c, a.plan, a.note, a.override, a.dry_run))
 
     p = sub.add_parser("check-goldens", help="a session's golden moves against its sprint's allowed moves")
     p.add_argument("name")

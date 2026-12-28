@@ -33,9 +33,13 @@ answer nothing, record nothing, write no file or entry, push, kill or launch not
    after it starts. It has no time limit and ends when something changes. With no session running, none is needed.
 3. Read what orient names: the plan's STATE.md (operating state and the next action), the RULES file STATE.md names
    (what the plan's sessions follow), the last 40 lines of DECISIONS.md, the owner's policy file, and the plan note's
-   Status and Items.
+   Status and Items. When it names a HANDOVER.md written minutes ago, you are the successor it was written
+   for: read it whole, and move what stays true into STATE.md, for your own handover replaces the file. An older one
+   is history.
 4. Tell the owner in plain words where things stand: what runs, what waits on whom, what is next, anything that needs
    them.
+   When you took over by a handover, send that as a push notification too, if you have the tool for it, in one line: the
+   plan has a new control session, and what it does next.
 5. Carry on with STATE.md's next action.
 
 ## What wakes you
@@ -71,6 +75,25 @@ does nothing for P until the owner types `/control P` again. After `/compact` yo
 The Stop hook enforces this: it blocks a turn that ends with a wake unread (once per wake), or with no watcher while a
 session of P runs (once per gap), and names the commands. If a watcher is missing while you are idle, the listener wakes
 you to start one.
+
+## Handing over
+
+A conversation has a limit, and a control that reaches it stops in the middle of its work with nobody watching. So the
+kit measures yours. `factory wake` shows its size, and from the size the project sets on, `factory wake` and the Stop
+hook say to hand over. That is part of the work: do not ask the owner for leave, and do not wait for them.
+
+1. **Take on nothing new.** Launch no session, start no review, open no new item. That is your successor's.
+2. **Bring to an end what only you hold**, and what stops when you do: a landing under way, a second reader or another helper you wait
+   for, a report you have read and not yet ruled on. A session's report you have not read may wait: your successor's first
+   wake shows it. When something of yours has long to run, end the turn, and hand over once it is done.
+3. **Write down what is only in your head**: rulings (`factory record`), entries, questions (`factory ask`), the plan
+   note's Status and Items. STATE.md last, so that its next action is the one your successor starts with.
+4. `factory handover --plan P --note "<text>"`, in the foreground, `--note` once for each thing the next control must know
+   and no file says: what you suspect, what you tried and gave up, what you promised a session. It refuses while a command
+   of yours runs or STATE.md is older than your last wake or ruling. It starts the next control in tmux and waits until
+   that one holds the plan.
+5. "HANDED OVER": tell the owner in one line where control is now, and do nothing more for P. Your watcher ends by itself;
+   when it wakes you, end the turn. "YOU ARE STILL THE CONTROL": go on as control, tell the owner, and try once more later.
 
 ## Standing rules
 

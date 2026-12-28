@@ -198,6 +198,7 @@ class Config:
     nightly: Nightly | None = None
     comparison: Comparison | None = None
     launch: Launch | None = None
+    handover_tokens: int | None = None  # [control]: from this size of its conversation on, control hands over
     repos: list[Repo] = field(default_factory=list)
     brief_words: list[str] = field(default_factory=list)       # [brief] words: record words a brief may not use
     brief_repos: list[ToldRepo] = field(default_factory=list)  # [[brief.repos]]: told beside `repos`
@@ -437,6 +438,7 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
     nightly = _nightly(raw.get("nightly"), base, path, raw.get("launch"))
     return Config(
         launch=_launch(raw.get("launch"), path),
+        handover_tokens=_handover_tokens(raw.get("control"), path),
         comparison=_comparison(raw.get("comparison"), nightly, path),
         repos=repos,
         brief_words=brief_words,
@@ -469,6 +471,15 @@ def _launch(raw: dict | None, path: Path) -> Launch | None:
     if not isinstance(command, list) or not command or not all(isinstance(c, str) and c for c in command):
         raise ConfigError(f"{path}: launch.command must be a non-empty list of strings (the claude command line)")
     return Launch(command=command)
+
+
+def _handover_tokens(raw: dict | None, path: Path) -> int | None:
+    if raw is None:
+        return None
+    n = raw.get("handover_tokens") if isinstance(raw, dict) and set(raw) == {"handover_tokens"} else None
+    if type(n) is not int or n <= 0:
+        raise ConfigError(f"{path}: [control] has exactly handover_tokens, a whole number above 0")
+    return n
 
 
 def _comparison(raw: dict | None, nightly: Nightly | None, path: Path) -> Comparison | None:

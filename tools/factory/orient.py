@@ -201,6 +201,14 @@ def _road(cfg: Config, short: str, running: list[str]) -> list[str]:
     return [*out, ""]
 
 
+def _handover(plan: plans.Plan, now: float) -> str:
+    """The note of the control before this one, when it left one."""
+    path = plan.control / "HANDOVER.md"
+    if not path.is_file():
+        return ""
+    return f"; {_home(path)} (what the control before you left, {_ago(now - path.stat().st_mtime)} ago)"
+
+
 def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = None) -> list[str]:
     now = time.time() if now is None else now
     p, short = plan, plan.short_name
@@ -209,7 +217,8 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
            f"  control  {_home(p.control)}",
            f"  read     {_home(p.control / 'STATE.md')} (operating state, the RULES file its sessions follow, the "
            f"next action); the last 40 lines of {_home(p.control / 'DECISIONS.md')}"
-           + (f"; {_home(cfg.policy)}" if cfg.policy else "") + "; the plan note (Status and Items)",
+           + (f"; {_home(cfg.policy)}" if cfg.policy else "") + "; the plan note (Status and Items)"
+           + _handover(p, now),
            f"  kit      {kit_command('<command>')}",
            ""]
 
