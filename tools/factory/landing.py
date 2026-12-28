@@ -18,7 +18,7 @@ import time
 from pathlib import Path
 
 from . import entries, goldens, procedures, records, report
-from .config import Config
+from .config import Config, Machine
 from .launching import close_step, old_session_check, push_step, remote_at, report_check, stop_step, tip_checks, worker_check
 from .steps import Failed, Procedure, Step, Waiting, sh
 
@@ -54,10 +54,12 @@ def read_checks(checks: list[dict], summary: str) -> tuple[str, str]:
                     + (f", {len(skipped)} skipped ({', '.join(name(c) for c in skipped)})" if skipped else ""))
 
 
-def passing_run(log: Path | None, series: str, sha: str) -> dict | None:
-    """The latest timing-log run of `series` at exactly `sha` that exited 0 and was not killed.
+def passing_run(log: Path | None, series: str, sha: str, machines: list[Machine] = ()) -> dict | None:
+    """The latest timing-log run of `series` at exactly `sha` that exited 0 and was not killed, on this machine or on one of
+    `machines` whose passes count (`lands`).
 
     Reads the log as it is: a dry run writes nothing, so orphans are not folded here."""
+    lands = {None, *(m.name for m in machines if m.lands)}
     best = None
     try:
         text = log.read_text() if log else ""
@@ -69,6 +71,7 @@ def passing_run(log: Path | None, series: str, sha: str) -> dict | None:
         except ValueError:
             continue
         if (r.get("kind") == "run" and r.get("series") == series and r.get("commit") == sha and r.get("exit") == 0
+                and r.get("host") in lands
                 and not r.get("killed") and not r.get("crash")):
             if best is None or (r.get("end") or 0) > (best.get("end") or 0):
                 best = r
@@ -78,7 +81,7 @@ def passing_run(log: Path | None, series: str, sha: str) -> dict | None:
 def describe_run(series: str, r: dict) -> str:
     mins = f"{(r.get('wall_s') or 0) / 60:.0f} min"
     when = time.strftime("%Y-%m-%d %H:%M", time.localtime(r["end"])) if r.get("end") else "?"
-    return f"{series} at {r['commit'][:9]}: {mins}, {when}"
+    return f"{series} at {r['commit'][:9]}: {mins}, {when}" + (f", on {r['host']}" if r.get("host") else "")
 
 
 def _pr_number(text: str) -> int:
@@ -132,7 +135,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
         gates = []
         if repo.ci == "local":
             for series in repo.land_gates:
-                run = passing_run(cfg.timing_log, series, p.key)
+                run = passing_run(cfg.timing_log, series, p.key, cfg.machines)
                 if run:
                     gates.append(describe_run(series, run))
                     p.check(True, f"local gate {describe_run(series, run)} (timing log)")

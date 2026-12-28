@@ -550,12 +550,14 @@ def series_mode(r: dict) -> str | None:
 
 def series(lines: list[dict], kind: str | None = None, repo: str | None = None) -> dict[tuple, list[dict]]:
     """(kind, repo, series, mode) -> its lines, oldest first; mode as `series_mode`. pytest lines have no series
-    (`pytest_runs` reports them)."""
+    (`pytest_runs` reports them). A run on another machine (`host`, remote.py) is a series of its own: times of two machines are
+    never compared."""
     out: dict[tuple, list[dict]] = {}
     for r in sorted(lines, key=lambda r: r.get("start") or r.get("end") or 0):
         if r.get("kind") == "pytest" or kind and r.get("kind") != kind or repo and r.get("repo") != repo:
             continue
-        out.setdefault((r.get("kind"), r.get("repo"), r.get("series"), series_mode(r)), []).append(r)
+        name = f"{r.get('series')} @{r['host']}" if r.get("host") else r.get("series")
+        out.setdefault((r.get("kind"), r.get("repo"), name, series_mode(r)), []).append(r)
     return out
 
 

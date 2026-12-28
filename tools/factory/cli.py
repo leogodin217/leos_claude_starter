@@ -13,6 +13,7 @@
   snapshot  the whole state as JSON (what the page reads)
   quiet     the owner needs the machine: on, off, status (the gate reads it; running suites finish)
   timings   each timing-log series (repo + command + mode, or GATE_SERIES) against its rolling median; --pytest, --slowest REPO
+  remote    a heavy command at this commit on another machine: run, wait, stop, status
   nightly   run the nightly heavy checks (run, plan = dry run, install-timer; review = the reviews' log)
   signals   the nightly's signals; triage them (dismiss, watch, promote)
 
@@ -51,7 +52,7 @@ from pathlib import Path
 from dataclasses import asdict
 
 from . import (asking, briefs, comparing, config, copies, entries, gates, goldens, handover, landing, launching, links, listening, orient, plans, procedures,
-               pytest_runs, questions, records, report, signals, state, surprises, timing, trying, waking, words, writer)
+               pytest_runs, questions, records, remote, report, signals, state, surprises, timing, trying, waking, words, writer)
 
 
 class PlanArgError(Exception):
@@ -1124,6 +1125,25 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--note", action="append", default=[], help="a line for the next session's continuation")
     p.add_argument("--dry-run", action="store_true")
     p.set_defaults(fn=lambda c, a: launching.relaunch(c, a.name, a.sha, a.new_name, a.note, a.dry_run))
+
+    p = sub.add_parser("remote", help="heavy commands on another machine ([[machines]])")
+    acts = p.add_subparsers(dest="action", required=True)
+    a = acts.add_parser("run", help="run a command at this worktree's commit there; its output and exit code come here")
+    a.add_argument("--on", metavar="MACHINE", help="which one (needed when several are configured)")
+    a.add_argument("--exclusive", dest="gate", action="append_const", const="--exclusive", default=[],
+                   help="nothing else beside it there")
+    a.add_argument("--parallel", dest="gate", action="append_const", const="--parallel", help="count it as a parallel suite")
+    a.add_argument("cmd", nargs="*", metavar="-- COMMAND")
+    a.set_defaults(fn=lambda c, x: remote.run(c, x.on, x.gate, x.cmd))
+    a = acts.add_parser("wait", help="pick a run up again: its output from the start, its exit code")
+    a.add_argument("id")
+    a.set_defaults(fn=lambda c, x: remote.wait(c, x.id))
+    a = acts.add_parser("stop", help="stop a run there")
+    a.add_argument("id")
+    a.set_defaults(fn=lambda c, x: remote.stop(c, x.id))
+    a = acts.add_parser("status", help="whether each machine answers, and what runs there (exit 1 when one does not answer)")
+    a.add_argument("--json", action="store_true")
+    a.set_defaults(fn=lambda c, x: remote.status(c, x.json))
 
     p = sub.add_parser("handover", help="control's own end: a fresh control session in tmux takes the plan over")
     p.add_argument("--plan", help="short name, slug or unique slug prefix (needed when several plans are controlled)")
