@@ -123,6 +123,7 @@ Run from `tools/` (or with it on `PYTHONPATH`): `python3 -m factory <command>`.
 | `data list\|show\|compare\|settle\|check\|released` | Old data against new: what is not settled, and the two gates (§ Old data against new) |
 | `ui [--port 8765]` | The status page on localhost (below): a section per controlled plan, then the fleet's shared parts |
 | `quiet [on\|off\|status]` | The owner needs the machine: while on, new gate runs use 6 workers and one parallel suite runs at a time; suites already going finish. `status` shows the state too |
+| `remote run [--on M] [--exclusive\|--parallel] -- <command>`, `remote wait\|stop ID`, `remote status [--json]` | A heavy command at this worktree's commit on another machine (§ A second machine) |
 | `timings [--window N] [--repo R] [--kind run\|export] [--json]` | Each timing-log series (below) against the median of its earlier successful runs; `DRIFT` past `nightly.drift_pct`. pytest sessions are not series |
 | `timings --pytest [--repo R] [--json]` | Per repo and branch: wall time in pytest sessions (gated ones included), in gate runs, and in either; each with overlaps counted once, and the span from first start to last end |
 | `timings --slowest REPO [--window N] [--json]` | The 20 slowest tests over REPO's last N pytest sessions that ended (default 20; a killed one has no durations): each test's median, max and last duration over the sessions whose 20 slowest name it |
@@ -1024,6 +1025,45 @@ ends, it takes its place again at the next look.
 
 The slot locks and the parallel and quiet locks are the ones a gate without the line uses, taken the same
 way, so while such a copy still runs, the two exclude each other; a run of the older copy only does not queue.
+
+## A second machine
+
+`factory remote run -- make test` runs a heavy command on another machine, in place of `gate make test` here. Claude, its login and
+every session stay on this one: the other only runs commands.
+
+```toml
+[[machines]]
+name = "runner"                     # `host` in the timing log
+ssh = "runner"                      # what ssh calls it: a key without a passphrase, for runs nobody watches
+lands = false                       # whether a pass there counts as a land gate (default false)
+[machines.sync]                     # per repo: what makes a fresh checkout ready. Quiet, or its output is the run's
+composite = "uv sync -q --frozen"
+```
+
+It needs an account with git, rsync, uv and Python 3.11 or later (`python3`, and `/usr/bin/python3` for the gate). The first run installs the rest
+below its `~/.factory`: this kit, by its content, a gate of its own, and a bare repo per project. So the two machines' queues
+are apart: nothing there waits for a run here.
+
+- **What runs is the commit.** It refuses while a file here is not committed. The commit goes over ssh into the bare repo, and the
+  command runs in a fresh checkout of it, in the same subfolder, through the gate there. The checkout is removed afterwards.
+- **What comes back:** the output as it is written, the command's exit code, and its line in this machine's timing log, with `host`,
+  this worktree, branch and session. Times of two machines are two series (`make test @runner`) and are never compared.
+  `$GATE_SERIES` goes along. Files that the command writes do not come back.
+- **Exit codes that are not the command's,** each said in words on stderr:
+
+| Code | Means | Do |
+|---|---|---|
+| 75 | Not started: the machine does not answer, or could not get ready | run it here |
+| 74 | Started, and no contact for 10 minutes. It may still run | `factory remote wait <id>` |
+| 76 | Lost: the machine went down in the middle | run it again. It neither passed nor failed |
+| 2 | Refused: not committed, no `sync` for the repo, no such machine | as it says |
+
+- **A broken connection** does not stop a run: it goes on there, and the command here picks its output up where it broke off.
+  Stopping the command here (Ctrl-C, SIGTERM) stops the run there; one whose caller was killed outright goes on: `remote stop <id>`.
+- **Landing** counts a pass there only with `lands = true`, and names the machine in the DECISIONS line.
+- `remote status` says whether each machine answers and what runs there. Runs are kept there for 7 days
+  (`~/.factory/runs/<id>`: its log and result), and each has a record here (`<state_dir>/remote/<id>.json`).
+- A command that names files outside the repo, or calls a gate by its path, finds none of that there.
 
 ## A crash is not a failure
 

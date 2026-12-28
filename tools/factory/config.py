@@ -179,6 +179,15 @@ class Launch:
 
 
 @dataclass
+class Machine:
+    """Another machine heavy commands may run on (remote.py)."""
+    name: str
+    ssh: str                # what ssh calls it
+    sync: dict[str, str]    # per repo: what makes a fresh checkout ready to run
+    lands: bool = False     # whether a passing run there counts as a land gate
+
+
+@dataclass
 class Config:
     name: str
     path: Path
@@ -200,6 +209,7 @@ class Config:
     launch: Launch | None = None
     handover_tokens: int | None = None  # [control]: from this size of its conversation on, control hands over
     repos: list[Repo] = field(default_factory=list)
+    machines: list[Machine] = field(default_factory=list)
     brief_words: list[str] = field(default_factory=list)       # [brief] words: record words a brief may not use
     brief_repos: list[ToldRepo] = field(default_factory=list)  # [[brief.repos]]: told beside `repos`
     vault: str | None = None       # [plans] vault: its name, and its folder from the note registry
@@ -441,6 +451,7 @@ def load(explicit: str | os.PathLike | None = None) -> Config:
         handover_tokens=_handover_tokens(raw.get("control"), path),
         comparison=_comparison(raw.get("comparison"), nightly, path),
         repos=repos,
+        machines=_machines(raw.get("machines", []), path),
         brief_words=brief_words,
         brief_repos=brief_repos,
         timing_log=_path(raw.get("timing", {}).get("log"), base) or state_dir / "timing.jsonl",
@@ -471,6 +482,22 @@ def _launch(raw: dict | None, path: Path) -> Launch | None:
     if not isinstance(command, list) or not command or not all(isinstance(c, str) and c for c in command):
         raise ConfigError(f"{path}: launch.command must be a non-empty list of strings (the claude command line)")
     return Launch(command=command)
+
+
+def _machines(raw: list, path: Path) -> list[Machine]:
+    out = []
+    for r in raw:
+        sync = r.get("sync") if isinstance(r, dict) else None
+        if not (isinstance(r, dict) and {"name", "ssh", "sync"} <= set(r) <= {"name", "ssh", "sync", "lands"}
+                and all(isinstance(r[k], str) and r[k] and not r[k].startswith("-") for k in ("name", "ssh"))
+                and isinstance(sync, dict) and all(isinstance(v, str) and v for v in sync.values())
+                and isinstance(r.get("lands", False), bool)):
+            raise ConfigError(f"{path}: each [[machines]] has name, ssh, a [machines.sync] table of repo = command, and may have "
+                              "lands = true or false")
+        out.append(Machine(**r))
+    if len({m.name for m in out}) != len(out):
+        raise ConfigError(f"{path}: two [[machines]] have one name")
+    return out
 
 
 def _handover_tokens(raw: dict | None, path: Path) -> int | None:

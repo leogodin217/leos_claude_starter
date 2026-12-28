@@ -1,0 +1,9 @@
+#!/bin/bash
+# A fake ssh for the kit's tests: the other machine is $FAKE_REMOTE, its home folder here. While $FAKE_REMOTE/down exists it does not
+# answer; while $FAKE_REMOTE/cut exists the next `follow` ends after a few bytes, as when a connection breaks.
+while [[ $1 == -* ]]; do [[ $1 == -o ]] && shift; shift; done
+shift  # the host
+if [[ -e $FAKE_REMOTE/down ]]; then echo "ssh: connect to host other port 22: No route to host" >&2; exit 255; fi
+cd "$FAKE_REMOTE" || exit 255
+if [[ -e cut && "$*" == *" follow "* ]]; then rm cut; HOME=$FAKE_REMOTE timeout 1.5 bash -c "$*"; exit 255; fi
+exec env -u FACTORY_CONFIG -u FACTORY_SESSION -u GATE_SERIES HOME="$FAKE_REMOTE" bash -c "$*"
