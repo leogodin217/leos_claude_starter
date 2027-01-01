@@ -77,21 +77,40 @@ def key(rep: Report | None) -> str | None:
     return hashlib.sha1(f"{rep.transcript}\n{rep.at}\n{rep.text}".encode()).hexdigest()[:16]
 
 
-_KEYS: dict[Path, tuple[tuple[int, int], str | None]] = {}
+_HEARD: dict[Path, tuple[int, str | None]] = {}
 
 
 def last_key(beat: dict | None) -> str | None:
-    """`key` of the last report in the transcript the heartbeat names. A transcript that did not grow is not read again:
-    a watcher asks every few seconds."""
+    """`key` of the last report that ended a turn, in the transcript the heartbeat names. Claude Code writes beside each
+    message why it stopped; what a session says between two commands is not its report yet. Asked every few seconds by a
+    watcher, so only what the transcript grew by is read."""
     path = Path((beat or {}).get("transcript") or "/nonexistent")
     try:
-        st = path.stat()
-        now = (st.st_mtime_ns, st.st_size)
-        if path not in _KEYS or _KEYS[path][0] != now:
-            _KEYS[path] = (now, key(last_report(path)))
+        size = path.stat().st_size
+        at, found = _HEARD.get(path, (0, None))
+        if size < at:
+            at, found = 0, None
+        with open(path, "rb") as f:
+            f.seek(at)
+            grown = f.read(size - at)
     except OSError:
         return None
-    return _KEYS[path][1]
+    whole = grown[:grown.rfind(b"\n") + 1]  # the last line may be half written
+    for line in whole.splitlines():
+        if MARK.encode() not in line:
+            continue
+        try:
+            x = json.loads(line)
+        except ValueError:
+            continue
+        message = x.get("message") if isinstance(x, dict) and x.get("type") == "assistant" else None
+        if not isinstance(message, dict) or message.get("stop_reason") != "end_turn":
+            continue
+        for part in message.get("content") or []:
+            if isinstance(part, dict) and part.get("type") == "text" and MARK in part.get("text", ""):
+                found = key(Report(path, x.get("timestamp", ""), part["text"]))
+    _HEARD[path] = (at + len(whole), found)
+    return found
 
 
 def first_line(rep: Report) -> str:

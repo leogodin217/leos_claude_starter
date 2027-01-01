@@ -95,6 +95,16 @@ class LaunchTests(Kit):
         self.assertIn("a worker ends only the sessions it started; tst-a was started by control", out)
         self.assertIn("claude-tst-a", self.tmux_state())
         self.assertEqual(self.factory("end", "tst-a")[0], 0, "control ends any")
+        with self.as_worker("tst-other"):
+            self.factory("launch", "--plan", "fin", "tst-b", str(self.wt), "briefs/sprint1.md")
+        with self.as_worker("tst-lead"):
+            code, out = self.factory("end", "tst-b")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tst-b was started by tst-other", out)
+
+    def test_a_worker_whose_plan_is_not_known_starts_nothing(self):
+        with mock.patch.dict(os.environ, {"FACTORY_ROLE": "worker", "FACTORY_SESSION": "tst-lead"}):
+            self.assert_refused("a worker starts sessions of its own plan only", "--plan", "fin", "tst-a", str(self.wt), "briefs/sprint1.md")
 
     def test_a_repo_without_a_system_prompt_runs_on_claudes_default(self):
         self.cfg_path.write_text(self.cfg_path.read_text().replace(
@@ -307,14 +317,20 @@ class RelaunchTests(Kit):
         last = (self.control / "DECISIONS.md").read_text().splitlines()[-1]
         self.assertIn(f"tst-a HANDOFF READY at {self.sha[:9]} (pushed as a backup); tst-b launched in {self.wt}", last)
 
-    def test_the_next_session_keeps_lead_model_and_effort(self):
+    def test_the_next_session_keeps_model_and_effort(self):
         records.save(self.cfg, records.Record("tst-a", "fin", "composite", str(self.wt), "sprint1", str(self.control / "briefs" / "sprint1.md"),
-                                              None, "claude-tst-a", 1.0, "launch", lead="tst-lead", model="opus", effort="medium"))
+                                              None, "claude-tst-a", 1.0, "launch", model="opus", effort="medium"))
         code, out = self.relaunch()
         self.assertEqual(code, 0, out)
         rec = records.load(self.cfg, "tst-b")
-        self.assertEqual((rec.lead, rec.model, rec.effort), ("tst-lead", "opus", "medium"))
+        self.assertEqual((rec.model, rec.effort), ("opus", "medium"))
         self.assertIn("medium", self.tmux_state()["claude-tst-b"]["cmd"])
+
+    def test_sessions_it_started_are_ended_first(self):
+        records.save(self.cfg, records.Record("tst-step", "fin", "composite", str(self.wt), "s", "/b", None, "claude-tst-step",
+                                              1.0, "launch", lead="tst-a"))
+        self.add_tmux("claude-tst-step", self.wt)
+        self.assert_refused("tst-a still has sessions of its own: tst-step")
 
     def test_a_later_timer_note_does_not_hide_the_handoff_report(self):
         note = ("Control session: that notice was only the backup timer I set while the last spike ran; nothing has "

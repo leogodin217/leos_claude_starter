@@ -237,8 +237,9 @@ def launch(cfg: Config, plan_name: str | None, name: str, worktree: str, brief: 
     b = resolve_brief(plan, brief)
     exe = launch_checks(p, cfg, repo, name, b)
     lead = caller_worker(cfg, plan)
-    if lead:
-        p.check(True, f"started by worker {lead}, which looks after it")
+    if os.environ.get("FACTORY_ROLE") == "worker":
+        p.check(lead is not None, f"started by worker {lead}, which looks after it" if lead else
+                f"a worker starts sessions of its own plan only, and this one is not known as a session of {plan.short_name}")
     if p.refused:
         return p.refuse()
     return started_or_waits(cfg, name, p.run(launch_steps(cfg, plan, repo, name, wt, branch, b, None, exe, p.data,
@@ -440,6 +441,13 @@ def end(cfg: Config, name: str, dry_run: bool) -> int:
     return p.run([stop_step(f"{cfg.tmux_prefix}{name}"), close_step(cfg, res)])
 
 
+def led_check(p: Procedure, cfg: Config, name: str) -> None:
+    """Sessions it started would be left without anybody who reads them."""
+    if left := records.led_by(cfg, name):
+        p.check(False, f"{name} still has sessions of its own: {', '.join(left)}. It ends them first, or control does: "
+                "factory end <name>")
+
+
 def handoff_check(p: Procedure, handoff: Path, started: float, sha: str) -> None:
     if not handoff.is_file():
         p.check(False, f"{handoff} does not exist: relaunch reads <handoffs>/<branch>/HANDOFF.md, the branch's "
@@ -476,6 +484,7 @@ def relaunch(cfg: Config, name: str, sha: str, new_name: str | None, notes: list
             p.check(False, f"no next name follows {name}: give --name")
             return p.refuse()
         old_session_check(p, session)
+        led_check(p, cfg, name)
         launch_checks(p, cfg, repo, p.data["next"], brief)
         if p.refused:
             return p.refuse()
@@ -498,7 +507,7 @@ def relaunch(cfg: Config, name: str, sha: str, new_name: str | None, notes: list
         stop_step(session),
         close_step(cfg, res),
         Step("continuation", f"write {nxt}'s continuation", f"(in the kit) write {cont}", write_continuation),
-        *launch_steps(cfg, plan, repo, nxt, wt, rec.branch, brief, cont, exe, p.data, rec.lead, rec.model, rec.effort),
+        *launch_steps(cfg, plan, repo, nxt, wt, rec.branch, brief, cont, exe, p.data, None, rec.model, rec.effort),
         Step("decision", "append the DECISIONS line", f"(in the kit) append to {plan.control / 'DECISIONS.md'}: "
              f"\"{line}\"", lambda: procedures.append_decision(plan, line),
              lambda: "already in DECISIONS.md" if procedures.decision_recorded(plan, f"{name} HANDOFF READY at {key[:9]}")

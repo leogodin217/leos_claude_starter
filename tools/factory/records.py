@@ -154,6 +154,11 @@ def running_workers(cfg: Config) -> list[Running]:
     return out
 
 
+def led_by(cfg: Config, lead: str) -> list[str]:
+    """The running sessions that the worker `lead` started."""
+    return [name for name, _, _ in _workers(cfg) if (state.read_json(record_path(cfg, name)) or {}).get("lead") == lead]
+
+
 def repo_of(cfg: Config, worktree: Path) -> Repo | None:
     """The configured repo whose main checkout's .git is the worktree's common git dir."""
     common = git_out(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")

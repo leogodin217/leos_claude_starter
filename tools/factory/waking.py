@@ -65,10 +65,11 @@ def lines(cfg: Config, plan: plans.Plan, dry_run: bool, now: float | None = None
     changed, unchanged = [], []
     for s in mine:
         v = orient.session_view(cfg, s, running)
+        heard = report.last_key(s.beat)  # first: what comes in between rings again rather than never
         rep = report.find(cfg, s.name, v["worktree"] or "/nonexistent")
         now_seen = {"liveness": _kind(s.liveness), "report": report.key(rep)}
-        seen[s.name] = now_seen
-        old = before.get(s.name)
+        seen[s.name] = {**now_seen, "heard": heard}
+        old = {k: v for k, v in before[s.name].items() if k != "heard"} if s.name in before else None
         if old == now_seen:
             unchanged.append(s.name)
         else:
@@ -99,7 +100,7 @@ def lines(cfg: Config, plan: plans.Plan, dry_run: bool, now: float | None = None
                        f"`factory report {s.name}` prints it again")
         else:
             out += [f"   report, whole ({rep.at}, {rep.transcript}):", "", rep.text.rstrip(), ""]
-    gone = sorted(set(before) - set(seen))
+    gone = sorted(set(before) - set(seen) - {s.name for s in led})
     if gone:
         out += ["", "no longer listed (closed or gone since the last wake): " + ", ".join(gone)]
     if unchanged:

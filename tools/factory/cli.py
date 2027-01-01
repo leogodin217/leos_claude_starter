@@ -283,11 +283,11 @@ def cmd_watch(cfg, args) -> int:
     short = plan.short_name if plan else None
     deadline = None if args.timeout is None else time.time() + args.timeout * 60
 
-    def view(cfg, first=False):
+    def view(cfg):
         sess = state.sessions(cfg, screens=True)
         led = state.led(sess)
         return {s.name: Seen(s.liveness, s.detail, _long_background(s), s.name in led,
-                             report.last_key(s.beat) if first or _turn_over(s) else None) for s in sess
+                             report.last_key(s.beat) if state.is_running(s) else None, s.plan) for s in sess
                 if (s.in_tmux or s.beat) and (s.beat or {}).get("role") != "control"
                 and (short is None or s.plan == short)}
 
@@ -325,24 +325,25 @@ class Seen(NamedTuple):
     detail: str | None = None
     long_key: str | None = None
     led: bool = False
-    report: str | None = None  # report.last_key, once its turn is over: a report is the last text of a turn
+    report: str | None = None  # report.last_key
+    plan: str | None = None
 
 
-def _turn_over(s) -> bool:
-    """Also while something it started still runs, for however long."""
-    return s.liveness in ("idle", "background") or (s.liveness == "long tool" and s.background is not None)
+def _heard(cfg, now_view: dict, before: dict) -> dict[str, str | None]:
+    """The report of each session that control has: what the plan's last wake printed (read at every look, since a wake
+    may run beside the watcher), and while there was no wake, what stood there when the watcher began."""
+    wakes = {p: state.read_json(cfg.wakes_dir / f"{p}.json") for p in {s.plan for s in now_view.values()} if p}
+    return {name: (wakes[s.plan].get("sessions", {}).get(name) or {}).get("heard") if wakes.get(s.plan)
+            else before.get(name, Seen()).report for name, s in now_view.items()}
 
 
 def _watch(cfg, args, short, deadline, view) -> int:
-    before = view(cfg, first=True)
+    before = first = view(cfg)
     claude = state.claude_pid()
     held = bool(short) and state.wakes_control(cfg, short, *claude)
     seen_answers = {a["id"] for a in state.inbox(cfg, plan=short)}
     problems_before = set(state.check(cfg))
     woken = state.read_json(cfg.long_background_file) or {}
-    # A report counts as read when the last wake printed it, so one that came between that wake and this start is new.
-    read = ((state.read_json(cfg.wakes_dir / f"{short}.json") or {}).get("sessions") or {}) if short else {}
-    known = {name: read[name].get("report") if name in read else s.report for name, s in before.items()}
     while True:  # one look after the first pause, however short the timeout
         time.sleep(args.interval)
         if claude[0] and not state.pid_alive(*claude):
@@ -352,8 +353,8 @@ def _watch(cfg, args, short, deadline, view) -> int:
             return 0
         cfg = cfg.fresh()
         now_view = view(cfg)
-        changes, long_keys = [], []
-        for name, (live, detail, key, led, rep) in now_view.items():
+        changes, long_keys, heard = [], [], _heard(cfg, now_view, first)
+        for name, (live, detail, key, led, rep, _) in now_view.items():
             old = before.get(name, Seen()).live
             if led and live not in state.OWNERS:
                 continue
@@ -362,7 +363,7 @@ def _watch(cfg, args, short, deadline, view) -> int:
                 changes.append(f"{name}: {old or 'new'} -> {live} ({detail})")
                 if key:
                     long_keys.append(key)
-            elif rep and rep != known.get(name):
+            elif rep and rep != heard[name]:
                 changes.append(f"{name}: a new report ({live}: {detail})")
         for name in before.keys() - now_view.keys():
             if not before[name].led:

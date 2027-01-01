@@ -201,7 +201,11 @@ canonical doc:
    wikilinks.
 5. Update `docs/CAPABILITIES.md` - Update/add any capabilities that are out of date
 
-## Phase 7 — Summary
+## Phase 7 — Commit and hand in
+
+Commit, run the repo's last gate on that commit, and report. In a plan the report begins with
+`Control session: READY FOR ACCEPT <full sha>` and control lands it. Outside a plan, ask the user
+before you push.
 
 Report: docs delivered-verified; per-unit destinations; new docs created;
 retired forward constraints pruned; notes resolved; pending files and the sprint folder deleted; voice

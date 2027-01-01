@@ -250,29 +250,73 @@ class WatcherWokeTests(Kit):
         with mock.patch.object(state, "sessions", side_effect=lambda *a, **k: seq.pop(0) if len(seq) > 1 else seq[0]):
             return self.watch("--plan", "fin")[1]
 
-    def test_a_new_report_wakes_while_something_of_the_session_still_runs(self):
-        t = self.write_report(self.root / "w", "Control session: PROBLEM the first")
-        waits = self.worker("tst-a", "background", t)
-        self.assertEqual(self.watch_sessions([waits]).strip(), "no change in 0.002 min", "an old report is no news")
-        state.write_json(self.cfg.wakes_dir / "fin.json", {"at": 1, "sessions": {"tst-a": {"report": report.last_key(waits.beat)}}})
-        self.write_report(self.root / "w", "Control session: DECISION the second", at="2026-12-19T11:00:00Z")
-        for live, background in (("background", None), ("long tool", ("rsession wait tst-b", 1000.0))):
-            with self.subTest(live):  # it came after the last wake and before this watcher
-                now = self.worker("tst-a", live, t, background=background)
-                self.assertIn(f"tst-a: a new report ({live}: d)", self.watch_sessions([now]))
+    def report_at(self, hour: int, text="Control session: PROBLEM", **kw):
+        return self.write_report(self.root / "w", f"{text} {hour}", at=f"2026-12-19T{hour}:00:00Z", **kw)
 
-    def test_a_report_rings_at_the_end_of_its_turn_and_an_old_one_never(self):
-        t = self.write_report(self.root / "w", "Control session: PROBLEM the first")
-        busy, over = self.worker("tst-a", "working", t), self.worker("tst-a", "background", t)
-        self.assertEqual(self.watch_sessions([busy], [over]).strip(), "no change in 0.002 min")
+    def watch_one(self, s, change=None):
+        with mock.patch.object(state, "sessions", side_effect=lambda *a, **k: [s]):
+            return self.watch("--plan", "fin", change=change)[1].strip()
 
-        def second():
-            self.write_report(self.root / "w", "Control session: PROBLEM the second", at="2026-12-19T11:00:00Z")
-        with mock.patch.object(state, "sessions", side_effect=lambda *a, **k: [busy]):
-            self.assertEqual(self.watch("--plan", "fin", change=second)[1].strip(), "no change in 0.002 min", "not whole yet")
-        with mock.patch.object(state, "sessions", side_effect=lambda *a, **k: [over]):
-            self.assertIn("a new report", self.watch("--plan", "fin", change=lambda: self.write_report(
-                self.root / "w", "Control session: PROBLEM the third", at="2026-12-19T12:00:00Z"))[1])
+    def wake_of(self, *sessions):
+        with mock.patch.object(state, "sessions", side_effect=lambda *a, **k: list(sessions)):
+            return self.factory("wake", "--plan", "fin")[1]
+
+    QUIET = "no change in 0.002 min"
+
+    def test_a_new_report_wakes_whatever_else_the_session_does(self):
+        for live, background in (("background", None), ("long tool", ("rsession wait tst-b", 1000.0)), ("working", None)):
+            with self.subTest(live):  # working: an agent of its own goes on after its turn
+                s = self.worker("tst-a", live, self.report_at(10), background=background)
+                self.assertEqual(self.watch_one(s), self.QUIET, "before any wake, what stood there is no news")
+                self.assertIn(f"tst-a: a new report ({live}: d)", self.watch_one(s, lambda: self.report_at(11)))
+
+    def test_a_report_between_a_wake_and_the_next_watcher_is_not_missed(self):
+        s = self.worker("tst-a", "background", self.report_at(10))
+        self.wake_of(s)
+        self.assertEqual(self.watch_one(s), self.QUIET, "the wake printed it")
+        self.report_at(11)
+        self.assertIn("a new report", self.watch_one(s))
+        self.wake_of(s)
+        self.assertEqual(self.watch_one(s), self.QUIET, "it rings once")
+
+    def test_a_session_launched_after_the_wake_is_heard(self):
+        self.wake_of()
+        self.assertIn("tst-c: a new report", self.watch_one(self.worker("tst-c", "background", self.report_at(10))))
+
+    def test_a_wake_beside_a_running_watcher_counts(self):
+        s = self.worker("tst-a", "background", self.report_at(10))
+        self.wake_of(s)
+
+        def both():
+            self.report_at(11)
+            self.wake_of(s)
+        self.assertEqual(self.watch_one(s, both), self.QUIET)
+
+    def test_what_is_said_between_two_commands_is_no_report_yet(self):
+        s = self.worker("tst-a", "background", self.report_at(10))
+        self.wake_of(s)
+        self.report_at(11, stop="tool_use")
+        self.assertEqual(self.watch_one(s), self.QUIET)
+        self.wake_of(s)
+        self.assertEqual(self.watch_one(s), self.QUIET, "nor does the older one ring again")
+        self.assertIn("a new report", self.watch_one(s, lambda: self.report_at(12)))
+
+    def test_a_half_written_line_is_read_when_it_is_whole(self):
+        t = self.report_at(10)
+        first = report.last_key({"transcript": str(t)})
+        self.report_at(11)
+        whole = t.read_bytes()
+        t.write_bytes(whole[:-20])
+        self.assertEqual(report.last_key({"transcript": str(t)}), first)
+        t.write_bytes(whole)
+        self.assertNotEqual(report.last_key({"transcript": str(t)}), first)
+
+    def test_a_led_session_that_was_shown_once_is_not_called_gone(self):
+        lead = self.worker("tst-lead", "working")
+        self.wake_of(lead, self.worker("tst-b", "needs input", lead="tst-lead"))
+        out = self.wake_of(lead, self.worker("tst-b", "working", lead="tst-lead"))
+        self.assertIn("left to the session that started them: tst-b", out)
+        self.assertNotIn("no longer listed", out)
 
     def test_a_led_session_is_left_to_its_lead_unless_the_owner_must_act(self):
         lead, gone = self.worker("tst-lead", "working"), self.worker("tst-lead", "dead")

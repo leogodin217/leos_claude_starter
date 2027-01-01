@@ -67,6 +67,7 @@ does nothing for P until the owner types `/control P` again. After `/compact` yo
 3. Act: carry out the owner's answers, answer the sessions' asks, rule, accept. Each answer shows where it came from:
    the owner's page, the status page, or the command line and which session ran it. An answer a session gave is that
    session's word, not the owner's.
+   A session that reported and now stands idle with work left waits for you: answer, or send it "Read. Go on."
 4. Record each ruling (`factory record`). One that settles a question for the owner names it: `--ask <id>`. `wake` keeps
    listing a registered question whose answer you picked up until its ruling is recorded.
 5. Start the new watcher it names before the turn ends while any session of P runs.
@@ -110,12 +111,16 @@ limits, end and Items, and says yes. Record it: that yes covers landing the plan
 | The line's note | The way |
 |---|---|
 | A feature page the owner has approved | `/arch-design`, `/arch-review`, `/create-sprint`, `/implement-sprint` (it starts the builders, the reviewers and the review of the whole by itself), landing, `/fold-pending` |
-| A feature without an approved page | `/feature` first. It talks with the owner, so the owner starts it |
+| A feature without an approved page | `/feature` first. It talks with the owner, so the owner starts it. The note's status `scheduled` says that the owner has said yes: look for it at each wake |
 | A finding that is a bug | `/implement-sprint <finding>`: one builder, one reviewer. Then landing |
 | A finding about the structure | As a feature. The finding, with the owner's yes, is its page |
 | A dataset | The owner's page on datasets, which the policy file names |
 
-- One branch and one worktree for an item; its stages follow each other there, and only one session at a time writes in it.
+- You make the worktree for each item, cut from the main branch and made ready, and its `allowed/<branch>.toml` where the repo
+  keeps goldens: only the line `repo = "<repo>"` until the plan of the steps says what will move. The stages follow each other there, and only one
+  session at a time writes in it. Landing removes it, so a fold gets a worktree of its own and lands like other work.
+- A design that the plan of the steps finds wrong goes to a fresh `/arch-design` for that point, then a fresh reader. During
+  the build the coordinator sees to that.
 - A brief names the skill, the paths, the folder and what is true of this work only. The policy file and the skill say the
   rest: copy no rule into it.
 - After the review of a design, tell the owner on half a page how it works, what was decided and what the review found. Go

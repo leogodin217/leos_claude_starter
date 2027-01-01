@@ -19,7 +19,7 @@ from pathlib import Path
 
 from . import entries, goldens, procedures, records, report
 from .config import Config, Machine
-from .launching import close_step, old_session_check, push_step, remote_at, report_check, stop_step, tip_checks, worker_check
+from .launching import close_step, led_check, old_session_check, push_step, remote_at, report_check, stop_step, tip_checks, worker_check
 from .steps import Failed, Procedure, Step, Waiting, sh
 
 CI_POLL_S = 30.0
@@ -118,6 +118,7 @@ def land(cfg: Config, name: str, sha: str, title: str, override: str | None, dry
                 f"worktree {wt}" + (" (record derived from tmux; saved before the first step)" if res.derived else ""))
         p.key = tip_checks(p, wt, sha, main=repo.main) or sha
         rep = report_check(p, cfg, name, wt, "READY FOR ACCEPT", p.key)
+        led_check(p, cfg, name)
         overridden = []
         g = goldens.check(res)
         if g.code == 0:

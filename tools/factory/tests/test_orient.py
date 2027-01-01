@@ -31,7 +31,7 @@ class OrientTests(Kit):
         self.assertEqual(self.changing_calls(), [])
         for words in ("plan fin: A plan",
                       f"control  {self.control}",
-                      f"{self.control}/STATE.md (operating state, the RULES file its sessions follow, the next action); "
+                      f"{self.control}/STATE.md (operating state, the next action); "
                       f"the last 40 lines of {self.control}/DECISIONS.md",
                       "python3 -m factory <command>",
                       "status\n  Building.",
