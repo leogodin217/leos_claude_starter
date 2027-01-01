@@ -35,6 +35,7 @@ Control's procedures (each takes --dry-run; a session's plan comes from its reco
   launch        start a worker session in tmux: base brief + identity line, the plan recorded
   handover      control's own end: a fresh control session takes the plan over
   relaunch      at HANDOFF READY <sha>: push as a backup, stop, close, launch the next session
+  end           stop a worker session whose work is over, close its status file and its record
   check-goldens a session's golden moves judged against the sprint's allowed file (read only)
   land          at READY FOR ACCEPT <sha>: checks, push, PR, CI or local gates, merge, clean up
 """
@@ -50,6 +51,7 @@ import sys
 import time
 from pathlib import Path
 from dataclasses import asdict
+from typing import NamedTuple
 
 from . import (asking, briefs, comparing, config, copies, entries, gates, goldens, handover, landing, launching, links, listening, orient, plans, procedures,
                pytest_runs, questions, records, remote, report, signals, state, surprises, timing, trying, waking, words, writer)
@@ -273,8 +275,9 @@ def cmd_check(cfg, args) -> int:
 
 
 def cmd_watch(cfg, args) -> int:
-    """Return when a session newly needs attention, goes idle, or the owner answers and no listener tells control;
-    with --plan, only that plan's sessions and answers (factory problems always). Without --timeout it waits for as
+    """Return when a session newly needs attention, goes idle, ends a turn with a new report (also while something of its
+    own still runs), or the owner answers and no listener tells control. A session that another worker leads is left to
+    that one, unless it waits for the owner. With --plan, only that plan's sessions and answers (factory problems always). Without --timeout it waits for as
     long as it takes. Control sessions are never watched: their own turn ending would wake them."""
     plan = plan_arg(cfg, args.plan)
     short = plan.short_name if plan else None
@@ -282,7 +285,9 @@ def cmd_watch(cfg, args) -> int:
 
     def view(cfg):
         sess = state.sessions(cfg, screens=True)
-        return {s.name: (s.liveness, s.detail, _long_background(s)) for s in sess
+        led = state.led(sess)
+        return {s.name: Seen(s.liveness, s.detail, _long_background(s), s.name in led,
+                             report.last_key(s.beat) if state.is_running(s) else None) for s in sess
                 if (s.in_tmux or s.beat) and (s.beat or {}).get("role") != "control"
                 and (short is None or s.plan == short)}
 
@@ -314,8 +319,26 @@ def _long_background(s) -> str | None:
 LONG_BACKGROUND_KEEP_S = 7 * 86400
 
 
+class Seen(NamedTuple):
+    """One look of the watcher at a session."""
+    live: str | None = None
+    detail: str | None = None
+    long_key: str | None = None
+    led: bool = False
+    report: str | None = None  # report.last_key
+
+
+def _heard(cfg, short: str | None, names, before: dict) -> dict[str, str | None]:
+    """The report of each session that control has: what the plan's last wake printed (read at every look, since a wake
+    may run beside the watcher). Before any wake, and for a watcher of every plan, whose end names no wake that would
+    settle another control's report: what stood there when the watcher began."""
+    last = state.read_json(cfg.wakes_dir / f"{short}.json") if short else None
+    return {name: (last.get("sessions", {}).get(name) or {}).get("heard") if last else before.get(name, Seen()).report
+            for name in names}
+
+
 def _watch(cfg, args, short, deadline, view) -> int:
-    before = view(cfg)
+    before = first = view(cfg)
     claude = state.claude_pid()
     held = bool(short) and state.wakes_control(cfg, short, *claude)
     seen_answers = {a["id"] for a in state.inbox(cfg, plan=short)}
@@ -330,17 +353,21 @@ def _watch(cfg, args, short, deadline, view) -> int:
             return 0
         cfg = cfg.fresh()
         now_view = view(cfg)
-        changes, long_keys = [], []
-        for name, (live, detail, key) in now_view.items():
-            old = before.get(name, (None, None, None))[0]
-            if key in woken:
-                continue  # woke once for this background command already
-            if live != old and (live in state.ATTENTION or live in ("idle", "ended")):
+        changes, long_keys, heard = [], [], _heard(cfg, short, now_view, first)
+        for name, (live, detail, key, led, rep) in now_view.items():
+            old = before.get(name, Seen()).live
+            if led and live not in state.OWNERS:
+                continue
+            told = key in woken  # it woke once for this background command already
+            if not told and live != old and (live in state.ATTENTION or live in ("idle", "ended")):
                 changes.append(f"{name}: {old or 'new'} -> {live} ({detail})")
                 if key:
                     long_keys.append(key)
+            elif rep and rep != heard[name]:
+                changes.append(f"{name}: a new report ({live}: {detail})")
         for name in before.keys() - now_view.keys():
-            changes.append(f"{name}: gone")
+            if not before[name].led:
+                changes.append(f"{name}: gone")
         new_problems = [pr for pr in state.check(cfg) if pr not in problems_before]
         changes += [f"problem: {pr}" for pr in new_problems]
         problems_before.update(new_problems)
@@ -1115,8 +1142,15 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("worktree")
     p.add_argument("brief", help="the sprint's base brief; a relative path is relative to the plan's control folder")
     p.add_argument("--plan", help="short name, slug or unique slug prefix (needed when several plans are controlled)")
+    p.add_argument("--model", help="instead of the one in [launch] command")
+    p.add_argument("--effort", choices=launching.EFFORTS, help="instead of the one in [launch] command")
     p.add_argument("--dry-run", action="store_true")
-    p.set_defaults(fn=lambda c, a: launching.launch(c, a.plan, a.name, a.worktree, a.brief, a.dry_run))
+    p.set_defaults(fn=lambda c, a: launching.launch(c, a.plan, a.name, a.worktree, a.brief, a.dry_run, a.model, a.effort))
+
+    p = sub.add_parser("end", help="stop a worker session whose work is over, close its status file and its record")
+    p.add_argument("name")
+    p.add_argument("--dry-run", action="store_true")
+    p.set_defaults(fn=lambda c, a: launching.end(c, a.name, a.dry_run))
 
     p = sub.add_parser("relaunch", help="at HANDOFF READY <sha>: the next session continues in the same worktree")
     p.add_argument("name")

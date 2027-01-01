@@ -17,7 +17,7 @@ They do **not** survive a reboot (tmux dies). After a reboot, a session can be m
 ## Commands
 
 ```bash
-~/.claude/skills/remote-session/rsession spawn <name> <dir> [prompt...]
+~/.claude/skills/remote-session/rsession spawn [--model M] [--effort E] <name> <dir> [prompt...]
 ~/.claude/skills/remote-session/rsession peek  <name> [scrollback-lines]
 ~/.claude/skills/remote-session/rsession send  <name> <text...>
 ~/.claude/skills/remote-session/rsession state <name>
@@ -26,7 +26,7 @@ They do **not** survive a reboot (tmux dies). After a reboot, a session can be m
 ~/.claude/skills/remote-session/rsession kill  <name>
 ```
 
-`spawn` launches claude in `<dir>` (with `--dangerously-skip-permissions`, plus `<dir>/.claude/*-system-prompt.md` as `--system-prompt-file` if one exists — the per-repo convention), waits for the TUI, sends `/remote-control <name>`, and prints the captured claude.ai URL. If `[prompt...]` is given it is sent after registration, so the session starts working immediately.
+`spawn` launches claude in `<dir>` (with `--dangerously-skip-permissions`), waits for the TUI, sends `/remote-control <name>`, and prints the captured claude.ai URL. If `[prompt...]` is given it is sent after registration, so the session starts working immediately.
 
 `state` classifies the session from the bottom of its screen:
 
@@ -46,7 +46,7 @@ They do **not** survive a reboot (tmux dies). After a reboot, a session can be m
 2. **Relay the URL to the user** — that link is theirs; it outlives you.
 3. **Watch with `wait`** if asked: run `rsession wait <name>` as a background Bash command (`run_in_background`) — you get one notification when the session needs input, then `peek` to read what it said. Re-run after each `send`. The user may equally drive the session directly from claude.ai — don't assume you're the only input.
 4. **Relay/forward** with `send` when the user answers through you.
-5. **Kill** only when the user confirms the session's work is done.
+5. **Kill** only when the user confirms the session's work is done. A coordinator ends the sessions it started itself (`/implement-sprint`).
 
 ## Rules
 
@@ -54,4 +54,3 @@ They do **not** survive a reboot (tmux dies). After a reboot, a session can be m
 - **Verify before you claim.** Before telling a spawned session that some external state exists (a merge landed, a file changed), check it yourself first.
 - Pick unique names; `spawn` refuses an existing `claude-<name>`. Name the session after its task, not the machine.
 - Spawned sessions run with permissions bypassed — they act autonomously. Don't spawn one with a destructive task the user hasn't explicitly asked for.
-- For fabulexa sprint work specifically, prefer the repo's `remote-sprint` skill (`tools/remote-claude`) — it resolves worktree targets and encodes the sprint merge workflow.

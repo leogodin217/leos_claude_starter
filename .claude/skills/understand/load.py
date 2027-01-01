@@ -48,7 +48,7 @@ SHAPE_FIELDS = {
 
 # Declared by every repo, because a shared skill body reads them unconditionally.
 # `packages` is required only under `layout: monorepo` — see check_shape.
-REQUIRED_SHAPE = ("subsystem-docs", "layout", "typecheck-hook", "output-judge-agent")
+REQUIRED_SHAPE = ("subsystem-docs", "layout")
 
 LAYOUTS = ("monorepo", "single-package")
 

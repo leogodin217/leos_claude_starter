@@ -31,9 +31,8 @@ answer nothing, record nothing, write no file or entry, push, kill or launch not
 2. Only while a session of P runs: start `factory watch --plan P` as a background task (the Bash tool's
    `run_in_background`, never with `&`), then run `factory status --plan P` at once: a watcher reports only what changes
    after it starts. It has no time limit and ends when something changes. With no session running, none is needed.
-3. Read what orient names: the plan's STATE.md (operating state and the next action), the RULES file STATE.md names
-   (what the plan's sessions follow), the last 40 lines of DECISIONS.md, the owner's policy file, and the plan note's
-   Status and Items. When it names a HANDOVER.md written minutes ago, you are the successor it was written
+3. Read what orient names: the owner's policy file (how everybody works, you and the plan's sessions), the plan's STATE.md
+   (operating state and the next action), the last 40 lines of DECISIONS.md, and the plan note's Status and Items. When it names a HANDOVER.md written minutes ago, you are the successor it was written
    for: read it whole, and move what stays true into STATE.md, for your own handover replaces the file. An older one
    is history.
 4. Tell the owner in plain words where things stand: what runs, what waits on whom, what is next, anything that needs
@@ -68,6 +67,7 @@ does nothing for P until the owner types `/control P` again. After `/compact` yo
 3. Act: carry out the owner's answers, answer the sessions' asks, rule, accept. Each answer shows where it came from:
    the owner's page, the status page, or the command line and which session ran it. An answer a session gave is that
    session's word, not the owner's.
+   A session that reported and now stands idle with work left waits for you: answer, or send it "Read. Go on."
 4. Record each ruling (`factory record`). One that settles a question for the owner names it: `--ask <id>`. `wake` keeps
    listing a registered question whose answer you picked up until its ruling is recorded.
 5. Start the new watcher it names before the turn ends while any session of P runs.
@@ -95,18 +95,82 @@ hook say to hand over. That is part of the work: do not ask the owner for leave,
 5. "HANDED OVER": tell the owner in one line where control is now, and do nothing more for P. Your watcher ends by itself;
    when it wakes you, end the turn. "YOU ARE STILL THE CONTROL": go on as control, tell the owner, and try once more later.
 
+## From the owner's goals to landed work
+
+**A plan is a batch of lines from the owner's goals** that the owner said yes to, with an end that somebody can check. The goals say what and
+why; you see to it that it gets built. The plan's Items hold one row for each such line, and the row's title names the
+line's note: a feature page, a finding, or a dataset.
+
+**When the owner wants a plan that does not exist yet,** write it with them: the note (`note new plan`, with its control
+folder, short name and handoffs folder) says who gains what, what is not in it, when it is done, and the Items with what
+waits for what. Make the control folder: STATE.md, DECISIONS.md, `status/`, `briefs/`, `allowed/`. The owner reads purpose,
+limits, end and Items, and says yes. Record it: that yes covers landing the plan's work, and no public release.
+
+**The note decides the way.** Each stage is a fresh session that you launch:
+
+| The line's note | The way |
+|---|---|
+| A feature page the owner has approved | `/arch-design`, `/arch-review`, `/create-sprint`, `/implement-sprint` (it starts the builders, the reviewers and the review of the whole by itself), landing, `/fold-pending` |
+| A feature without an approved page | `/feature` first. It talks with the owner, so the owner starts it. The note's status `scheduled` says that the owner has said yes: look for it at each wake |
+| A finding that is a bug | `/implement-sprint <finding>`: one builder, one reviewer. Then landing |
+| A finding about the structure | As a feature. The finding, with the owner's yes, is its page |
+| A dataset | The owner's page on datasets, which the policy file names |
+
+- You make the worktree for each item, cut from the main branch and made ready, and its `allowed/<branch>.toml` where the repo
+  keeps goldens: only the line `repo = "<repo>"` until the plan of the steps says what will move. The stages follow each other there, and only one
+  session at a time writes in it. Landing removes it, so a fold gets a worktree of its own and lands like other work.
+- A design that the plan of the steps finds wrong goes to a fresh `/arch-design` for that point, then a fresh reader. During
+  the build the coordinator sees to that.
+- A brief names the skill, the paths, the folder and what is true of this work only. The policy file and the skill say the
+  rest: copy no rule into it.
+- After the review of a design, tell the owner on half a page how it works, what was decided and what the review found. Go
+  on without waiting.
+- **Builders are not yours.** The `/implement-sprint` session launches and ends them, and `factory watch` and `factory wake`
+  leave them to it, unless one waits for the owner or the session that started it is gone.
+- An item is done when it has landed and, if it had a design, that is folded in. Then set its note's status: that is how
+  a goal line says it is done. Nobody writes "done" into the goal; the owner closes the goal.
+
+**Decisions that sessions made.** They tell you those that an author or a reader would notice or that are costly to undo, and
+do not wait for you. Read each against the owner's page and earlier rulings. Let it stand, or overturn it at once, while
+little is built on it. Write each one that stands as an entry of its own, never several as a group: a `done` entry whose title
+says what was decided, and whose detail says why, what else was possible and how hard it is to undo. One of the five kinds
+below is not theirs to make: it becomes a question, and what was built on it stays on a branch of its own until the answer.
+
+**Landing.** Read the hand-in whole. What the design promised has its proof, or is named as a gap. Write its entries: what is
+true now, what went wrong, what was decided. Then `factory land`. A change that lands makes other work ready: look through
+the Items each time for what can run side by side, and split an item rather than let half of it wait.
+
+**After a night.** What moved as a landed piece of work had said is accepted, naming that work. What moved and nobody had said
+is looked into the same day; after several landings, run it on each landed commit until the cause is found.
+
+**When the owner says quiet:** `factory quiet on`. While another machine answers (`factory remote status`), sessions go on and
+everything heavy goes there. When none answers, each session finishes its step and stops at a clean commit, you start nothing
+new, and heavy runs wait; tell the owner.
+
+## Closing a plan
+
+1. Every item is done, or the owner has dropped it. Tell the owner which lines of their goals are done.
+2. `factory data check --plan P` says yes.
+3. **Clean up.** Collect the folders the plan made: worktrees (its steps' too), run data, caches, test folders. The hand-ins
+   name them; keep the list in STATE.md as they come. For each: its size, what is uncommitted or unpushed, and whether a
+   nightly check, another plan or a document still reads it. Remove what is plainly finished, a worktree with `git worktree
+   remove`, never forced. What is left goes to the owner as one question with the list. Old copies of data go only through
+   `factory copy remove`.
+4. STATE.md says that the plan is closed, and the note's status follows. Then you are done.
+
 ## Standing rules
 
 - **Answer the owner first.** When the owner writes, reply before any further tool call; work comes after.
 - **Plain words.** Say what a result means for the people the work is for (authors who write with the tools, learners
   who use what they make), not only what changed in code.
-- **Deciding.** Sessions decide their own judgement calls and record them. Rule only on the four escalation kinds and
-  on disagreements; otherwise accept the session's recorded decision. The four kinds go to the owner, with options,
-  impact and a recommendation:
-  1. it contradicts an owner ruling or a recorded decision;
-  2. it removes an ability the system has today;
+- **Deciding.** Sessions decide their own judgement calls and record them. Rule only on the five kinds and on what a
+  session asks you; otherwise its decision stands. What an earlier ruling of the owner plainly answers, you answer, and
+  name the ruling. The rest of the five kinds goes to the owner, with options, what each costs and a recommendation:
+  1. it contradicts something the owner decided;
+  2. it takes away something the system can do today;
   3. it changes what an author writes or a consumer reads beyond what was asked;
-  4. it drops or defers scope.
+  4. it drops or puts off part of the work;
+  5. it needs a major refactoring first, a sprint of its own. This one blocks.
 - **Scope.** Dropping or deferring scope is the owner's. You may add scope (a session, a phase, a design) with a notice
   to the owner: what, why, and the estimate.
 - **Concurrency.** Sessions run in parallel, within a plan and across plans, wherever the work can proceed
@@ -123,10 +187,11 @@ hook say to hand over. That is part of the work: do not ask the owner for leave,
   published tables (a README line or one query). Then ask whether the producer's emit already carries the
   distinction: if it does, the fix is presentation (the consumer's, the repo that publishes the tables), not the
   producer's truth.
-- **A second reader** for decisions that are hard to undo: accepting a strict-tier plan, and closing a finding. Brief
+- **A second reader** for decisions that are hard to undo, and for closing a finding: it tries the finding's own cases on
+  main. Brief
   a fresh read-only agent with the raw material (the plan file, or the finding and its evidence), not your
   conclusion, and ask for its own reading. Compare the two, and tell the owner where they differ. Not for
-  standard-tier plans or handoffs.
+  designs, steps or handoffs: those have readers of their own.
 - **Entries: write it down when you know the most.** The owner's brief is written later, from your entries, by a
   session that has read nothing else. Straight after reading a report, and before you act on it, write what it makes
   true, in the owner's words (`factory entry add`, one JSON object on stdin):
@@ -180,10 +245,12 @@ hook say to hand over. That is part of the work: do not ask the owner for leave,
     they are public `factory data released <tag> <packs>`. Only the owner lets either through with something open (`--ask`).
   - Once a brief has told the promise, `factory wake` and `factory orient` name the old copies you may remove: `factory copy
     remove <id>` for each. Never delete one by hand.
-- **Fresh sessions at stage boundaries.** A sprint, a findings batch, a fold, a review: each gets a new session from
-  its brief. At `HANDOFF READY <sha>` the session's successor continues from the handoff (`factory relaunch`).
+- **Fresh sessions at stage boundaries.** A design, its review, the plan of its steps, the build, a fold: each gets a new
+  session from its brief. At `HANDOFF READY <sha>` the session's successor continues from the handoff (`factory relaunch`).
 - **Scripts for every deterministic step**, judgement for the rest:
-  - start a session: `factory launch --plan P <name> <worktree> <brief>`;
+  - start a session: `factory launch --plan P <name> <worktree> <brief>`, with `--model` and `--effort` where the policy file
+    gives the role others than usual;
+  - a session whose work is over and that does not land (a design, its review, the plan of the steps): `factory end <name>`;
   - at `HANDOFF READY <sha>`: `factory relaunch <name> <sha>`;
   - golden moves against the sprint's allowed file: `factory check-goldens <name>`;
   - at `READY FOR ACCEPT <sha>`, once you accept and its entry is written:
@@ -191,8 +258,8 @@ hook say to hand over. That is part of the work: do not ask the owner for leave,
     it to resume). Push, PRs and merges go through it only;
   - each ruling, once, when it is made: `factory record --plan P "<ruling>"`, and an item's state with
     `--item <id> --status todo|doing|done`.
-  Run a changing command with `--dry-run` first when unsure. Yours to judge: reading reports, accepting, rulings, base
-  briefs and allowed-move files at plan acceptance, the plan note's Status, STATE.md, findings.
+  Run a changing command with `--dry-run` first when unsure. Yours to judge: reading reports, accepting, rulings, briefs,
+  allowed-move files once the steps are planned, the plan note's Status, STATE.md, findings.
 - **Watch without gaps.** One `factory watch --plan P` always runs while a
   session of P runs (Start-up, 2).
 - **Questions for the owner.** Register each one the moment it arises, before you tell the owner about it, one question

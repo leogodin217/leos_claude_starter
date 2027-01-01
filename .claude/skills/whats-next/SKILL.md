@@ -22,7 +22,7 @@ Then read in this order, stopping early if a clear direction emerges:
 1. `docs/architecture/README.md` Status table — designed vs. implemented per area.
 2. `CLAUDE.md` Phase Status — current phase scope.
 3. `docs/sprints/` — the most recently modified sprint directories. Each sprint is `docs/sprints/<name>/`; there is no `current/` or `archive/`, and old sprints are deleted rather than moved.
-4. `docs/architecture/pending/*.md` — every pending design. There is no per-subsystem pending location. Use `tools/mdnav` first; only read sections that look relevant.
+4. `docs/architecture/pending/*.md` — every pending design. There is no per-subsystem pending location. Only read sections that look relevant.
 5. **Obsidian features:** `python3 ~/.claude/skills/note/cli.py list --type feature` returns proposed features by default; also run `--type feature --status scheduled` to see what is queued for next-up. Each feature carries `area`, `priority` (p0/p1/p2), `depends-on`, and `related-code`. These are explicit future-work candidates — read bodies of high-priority entries and any blocking dependencies.
 6. **Obsidian forward-notes:** `python3 ~/.claude/skills/note/cli.py list --forward`. Skim titles and areas; read bodies of any whose subject relates to current work. `decision` entries are binding rules the team settled; the rest carry deferred design hypotheses, scale-roadmap context, and "may change" guidance. All of it lives out of repo.
 7. `git log --oneline -20` and `git status` — what just landed, what's uncommitted.

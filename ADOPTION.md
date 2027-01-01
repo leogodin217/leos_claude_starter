@@ -12,10 +12,9 @@ not a private workaround in the repo.
   live here, once. An adopting repo symlinks them; drift is impossible.
   Accepted cost: the repo's git history no longer shows which skill version
   produced a sprint — that history lives in this repo's git.
-- **Assembled files are copied, then extended.** `worker-protocol.md` and the
-  custom system prompt are per-repo files built from this repo's base plus
-  repo-specific sections. Copies are accepted here deliberately; keep the base
-  portion byte-identical so drift is greppable.
+- **The worker protocol is copied, then extended.** `worker-protocol.md` is a
+  per-repo file built from this repo's base plus repo-specific sections. The copy is
+  accepted here deliberately; keep the base portion byte-identical so drift is greppable.
 - **Repo facts are declared, not assumed.** Shared bodies read the shape keys
   an adopting repo declares in its `understand` bundle frontmatter. A skill
   configured by a key names both branches in its own prose and keys them to
@@ -27,26 +26,29 @@ not a private workaround in the repo.
 ## What the starter provides
 
 **Shared skills** (symlink targets): `arch-design`, `arch-review`,
-`create-sprint`, `eval-sprint`, `implement-sprint`, `review-sprint`,
-`audit-docs`, `fold-pending`, `whats-next`, `remote-sprint` — plus the
-infrastructure skills `understand`, `note`, `consult`, `session`,
-`remote-session`.
+`create-sprint`, `implement-sprint`, `build-step`, `review-sprint`,
+`audit-docs`, `fold-pending`, `whats-next`. Linked once per machine into
+`~/.claude/skills/`: `feature`, `control`, `understand`, `note`, `consult`,
+`session`, `remote-session`. `understand` is also linked in the repo, for its
+pre-commit gate.
 
-**Shared agents** (symlink targets): `architect`, `implementer`, `reviewer`,
-`doc-auditor`, `test-reviewer`. These bodies carry no repo principle content:
-repo principles reach them through the injected worker protocol and by reading
-the repo's `CLAUDE.md` at task start.
+**Shared agents** (symlink targets): `reviewer`, `doc-auditor`. These bodies
+carry no repo principle content: repo principles reach them through the injected
+worker protocol and by reading the repo's `CLAUDE.md`.
 
-**Assembled-file bases**: `.claude/worker-protocol.md` (generic sections) and
-`.claude/system-prompt-base.md` (harness, operating discipline, environment,
-tools, verbosity, legibility). A repo's `custom-system-prompt.md` is an intro
-line naming the repo plus the base content, delivered by the launch alias.
-The base file is pure prompt content — keep repo copies byte-identical to it
-below the intro line so drift is greppable.
+**One page of rules that the skills name and do not repeat:** how we decide, prove,
+report and stay safe, which model does what, and what runs on which machine. Mine
+describes my own machines and lies in a private repo; the skills name it as
+`~/projects/fabulexa_ecosystem/HOW-WE-WORK.md`. If you adopt the skills, write your
+own and change that path. What they expect of it: the kinds of decisions that go to
+you, a table "When the design is wrong or silent", and the sections "Staying safe"
+and "Heavy commands".
 
-**Tools**: `tools/mdnav` (markdown outline navigation),
-`tools/hooks/mdnav_first.py` (outline-first read enforcement),
-`tools/hooks/grep_guard.py` (cclsp-first enforcement),
+**The base of the worker protocol**: `.claude/worker-protocol.md` (generic sections).
+
+**What was retired** lies in `deprecated_skills/`, with the reason for each.
+
+**Tools**: `tools/mdnav` (prints the outline of a markdown file; nobody has to use it),
 `tools/hooks/inject_worker_protocol.py` (SubagentStart protocol injection),
 `tools/hooks/deny_question_tool.py` (AskUserQuestion block),
 `tools/hooks/git_commit_guard.py` (subagent git-write block),
@@ -76,25 +78,25 @@ sections must exist:
 
 - **Core Principles** — including a config-boundary / no-invented-values
   principle stated with reject/accept precision (code examples of what fails
-  and what is fine). Shared agents read this section before writing or judging
-  code. Principles are cited **by name, never by number** in every shared
+  and what is fine). Shared skills and agents hold designs and code against it. Principles are cited **by name, never by number** in every shared
   body; numbering is repo-local and collides across repos.
 - **Key Invariants**, **Anti-Patterns** — the reviewer's checklist points here.
 - **Phase Status** — `whats-next` reads it for current phase scope.
+- **The commands**: how the step's tests, the whole suite and the last gate are run.
 
 ### `.claude/understand/` bundle(s)
 
 At least an `architecture` bundle, with the shape keys declared in its
-frontmatter. The five keys (semantics and validation in
+frontmatter. The keys (semantics and validation in
 `.claude/skills/understand/template.md`, the authority):
 
 | Key | Values | Read by |
 |---|---|---|
 | `layout` | `monorepo` \| `single-package` | every consumer — decides which prose applies |
-| `packages` | directory glob (monorepo only; error under single-package) | worktree bootstrap, per-package gates |
+| `packages` | directory glob (monorepo only; error under single-package) | whoever works per package |
 | `subsystem-docs` | directory of per-subsystem architecture docs | doc-loading skills, `audit-docs` |
-| `typecheck-hook` | the repo's pre-commit typecheck hook name | `implement-sprint` gate |
-| `output-judge-agent` | the repo's output-judging agent name | skills that dispatch an output judge |
+| `typecheck-hook` | optional: the repo's pre-commit typecheck hook name | sessions, as a fact about the repo |
+| `output-judge-agent` | optional: the repo's output-judging agent name | sessions that want output judged |
 
 `load.py <repo> --check` validates the declaration (unknown key, bad enum,
 monorepo-without-packages, file-glob-where-directory-required, dangling agent
@@ -106,8 +108,7 @@ so a renamed heading or missing key fails at commit time, not mid-task.
 Copy the starter base, then append repo-specific sections — at minimum a
 config-boundary section restating the repo's no-invented-values principle with
 its scope test and reject/accept examples, voiced for what the repo's authors
-configure. The shared `reviewer` and `implementer` name this section as their
-primary focus; without it their primary focus resolves to nothing.
+configure. Every subagent gets it, the `reviewer` included.
 
 Register `tools/hooks/inject_worker_protocol.py` as a SubagentStart hook
 (matcher `*`) in `.claude/settings.json`.
@@ -117,32 +118,25 @@ Register `tools/hooks/inject_worker_protocol.py` as a SubagentStart hook
 The per-repo knobs the shared hooks read (missing file or key = safe-empty):
 
 ```json
-{
-  "code_nav_exempt": ["data-analyst"],
-  "git_committers": []
-}
+{"git_committers": []}
 ```
 
-- `code_nav_exempt` — agents that read program OUTPUT, not source code
-  (typically the output-judge agent); they receive only the general worker-
-  protocol sections, not code navigation.
-- `git_committers` — agents allowed to run mutating git besides the top-level
-  orchestrator. Empty means orchestrator-only.
+`git_committers` — agents allowed to run mutating git besides the top-level session.
+Empty, or no file at all, means that only sessions commit, as the skills expect.
 
 ### Repo-specific agents and skills
 
-- One **output-judge agent** (whatever `output-judge-agent` names) — the
-  repo's own definition, exempt from code-navigation injection.
+- If the program makes output worth judging, an **output-judge agent** (whatever
+  `output-judge-agent` names) — the repo's own definition.
 - Repo-specific skills stay in the repo. A sentence that cannot be written
   without naming a repo-only noun belongs in a repo-only skill, not a shared
   one.
 
 ### Docs the shared bodies read
 
-- `docs/architecture/README.md` — architecture index (architect agent,
-  architecture-posture skills).
-- `docs/PROCESS.md` with a **Documentation Lifecycle** section (architect
-  agent follows it).
+- `docs/architecture/README.md` — architecture index.
+- `docs/PROCESS.md` with a **Documentation Lifecycle** section (`fold-pending`
+  follows it).
 - Source under a layout matching `':(glob)**/src/**/*.py'` — the portable
   pathspec every shared gate uses.
 
@@ -168,13 +162,12 @@ the **highest** rung that works, and never fork the skill:
 ## Onboarding checklist
 
 1. Provide the repo-side artifacts above (CLAUDE.md sections, understand
-   bundle + shape keys, worker-protocol, hooks, output-judge agent, docs).
+   bundle + shape keys, worker-protocol, hooks, docs), and your page of rules.
 2. `python3 .claude/skills/understand/load.py <repo-root> --check` → zero
    errors.
 3. Symlink the shared skills and agents from this repo.
 4. Delete the repo's superseded local copies (and any retired skills this
    repo has removed — check git history here, not the repo's).
-5. Run one architecture-posture skill (`/whats-next`) and one sprint skill
-   end-to-end; anything that reads wrong is a defect in this contract or a
+5. Run `/whats-next`, and take one small fix through `/implement-sprint`; anything that reads wrong is a defect in this contract or a
    missing repo artifact — fix it there, never by editing a shared body for
    one repo.

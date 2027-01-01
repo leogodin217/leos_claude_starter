@@ -3,6 +3,16 @@
 The skills, agents, hooks, and conventions I use to build software with Claude Code
 across several related repos.
 
+## What changed in January 2027, and why
+
+I rewrote most of the skills. The old ones were written for earlier models, and every
+rule in them solved a real problem at the time: how to read a file, how to search, how
+big a phase may be. Models got a lot better, and those rules started to cost more than
+they gave. I tested it. Agents without the reading rules found everything too, and
+faster. So the new skills say less about how to work and more about what matters:
+deciding what to build, finding the right design, and having somebody fresh check
+every step. The old ones are in [`deprecated_skills/`](deprecated_skills/README.md).
+
 ## Important
 
 This is how my process evolved over time to plan and write code with CC.
@@ -38,7 +48,7 @@ There are two ways to adopt it.
 | **Infrastructure** | `note`, `understand`, `consult`, `session`, `remote-session` | Any repo. Small projects, docs repos, a repo you only touch now and then. |
 | **Full workflow** | The architecture and sprint skills, the shared agents, the worker protocol, and the hooks | Repos with real code under active development. |
 
-The infrastructure skills are symlinked into `~/.claude/skills/` once per machine. The
+The infrastructure skills, `feature` and `control` are symlinked into `~/.claude/skills/` once per machine. The other
 full-workflow skills and agents are symlinked into each repo's `.claude/`.
 
 **[`ADOPTION.md`](ADOPTION.md) is the contract** for the full workflow: what the starter
@@ -113,70 +123,68 @@ Setup details are in [`.claude/skills/note/SKILL.md`](.claude/skills/note/SKILL.
 
 ```
 /understand <area>   →  Load context for the work at hand (start of most sessions)
-/arch-design         →  Write a pending design doc for a change
-/arch-review         →  Review it until an implementer could build it without guessing
-/create-sprint       →  Turn the design into a sprint spec and execution plan
-/eval-sprint         →  Adversarial check of the spec (optional, for big sprints)
-/implement-sprint    →  Execute the plan in a worktree, phase by phase
-/review-sprint       →  Mechanical audit of what shipped against the spec
+/feature             →  Decide with me what to build and what it is for. One page
+/arch-design         →  Decide how: where it belongs, once, and simpler than before
+/arch-review         →  Two fresh readers look for wrong results and for too much
+/create-sprint       →  Cut the design into steps
+/implement-sprint    →  Lead the build: a fresh builder and a fresh reviewer for every step
+/build-step          →  Build one step, or one small fix
+/review-sprint       →  Read the whole, fresh: what was promised, and is the code clear
 /fold-pending        →  Fold the shipped design into the canonical docs; resolve notes
 /whats-next          →  Diagnose project state and recommend a next step
 /audit-docs          →  Periodic documentation accuracy pass
 ```
 
-`arch-review` gets the most use of anything here. Most of the value is in getting the
-design right before a sprint starts. I run it several times on a design, often in
-fresh sessions.
+Every stage is done by somebody who was not there for the one before. No design is
+complete, so the build is expected to find what it missed, and the skills say who settles
+what. For several pieces of work at once, `/control` runs a plan through a small factory
+kit ([`docs/factory.md`](docs/factory.md)): it starts the sessions, reads their reports,
+asks me what is mine to decide, and lands the work.
 
 ### Feature lifecycle
 
 ```
-1. NEED
-   └── A finding, feature, or plan in the vault (or just an idea)
+1. WHAT (/feature)
+   └── One page in the vault that I have said yes to
 
-2. DESIGN (/arch-design, /arch-review)
+2. HOW (/arch-design, /arch-review)
    ├── docs/architecture/pending/<name>.md
-   └── Binding decisions and forward notes from the vault are checked
+   └── A major refactoring, or a change of the feature, comes back to me
 
-3. SPRINT PLANNING (/create-sprint, optionally /eval-sprint)
-   └── docs/sprints/<name>/spec.md + state.yaml
+3. STEPS (/create-sprint)
+   └── docs/sprints/<name>/spec.md: the steps, their order, and which are risky
 
-4. IMPLEMENTATION (/implement-sprint)
-   ├── Runs in a worktree, fresh context per phase
-   └── Each phase: implement → gate → review → fix → commit
+4. BUILD (/implement-sprint)
+   ├── A coordinator that writes no code
+   ├── Each step: a builder (/build-step) in its own worktree, then a reviewer;
+   │   a risky step gets two reviewers on two models
+   └── What the design missed is written down with who could have found it
 
-5. REVIEW (/review-sprint)
-   ├── Verify against the spec
-   └── Findings go in the sprint's review.md; only ones you choose to defer
-       become vault notes
+5. THE WHOLE (/review-sprint)
+   ├── One reader holds it against the page; a second gets nothing but the code
+   └── One last step of fixes, one look at them, done
 
 6. FOLD (/fold-pending)
    ├── Redistribute the pending doc into the canonical architecture docs
-   ├── Delete the pending doc
-   └── Resolve the vault notes the sprint closed
+   ├── Delete the pending doc and the sprint folder
+   └── Resolve the vault notes the work closed
 ```
+
+A small bug takes one builder and one reviewer.
 
 ## Sessions
 
 * **Start with `/understand <area>`.** Each repo defines context bundles in
   `.claude/understand/`: which docs (or doc sections) to load for a kind of work. Run it
   with no argument to list the areas. This replaced hand-maintained "role" prompts.
-* **Custom system prompt.** Each repo has `.claude/custom-system-prompt.md`: an intro
-  line naming the repo, plus the shared base from `.claude/system-prompt-base.md`. I
-  launch with an alias:
-  ```bash
-  alias claude_custom='claude --dangerously-skip-permissions --system-prompt-file .claude/custom-system-prompt.md'
-  ```
 * **Worker protocol.** A SubagentStart hook injects `.claude/worker-protocol.md` into
   every subagent, so agents get the repo's working rules without carrying them in their
   own definitions.
-* **Hooks** enforce the habits I kept having to repeat: outline a markdown file before
-  reading it (`mdnav_first`), use LSP navigation before grep (`grep_guard`), only the
-  orchestrator commits (`git_commit_guard`), and clarifying questions get asked in chat
-  rather than through the multiple-choice widget (`deny_question_tool`).
+* **Hooks** hold what a script can check: only sessions commit, never agents
+  (`git_commit_guard`), and questions get asked in chat rather than through the
+  multiple-choice widget (`deny_question_tool`).
 * **Remote sessions.** `/remote-session` spawns a named Claude session in tmux,
   registered with `/remote-control`, so I can drive it from claude.ai on my phone.
-  `/remote-sprint` does the same for a sprint running in a worktree.
 
 ## Working across repos
 
@@ -204,10 +212,10 @@ something belongs.
 
 Agents do focused work. Skills define workflows that dispatch agents.
 
-Shared agents: `architect`, `implementer`, `reviewer`, `test-reviewer`, `doc-auditor`.
-Their bodies carry no repo-specific content. Repo principles reach them through the
-worker protocol and the repo's `CLAUDE.md`. Each repo also has its own **output-judge**
-agent that judges what the program produces rather than its code.
+Shared agents: `reviewer` and `doc-auditor`. Their bodies carry no repo-specific content.
+Repo principles reach them through the worker protocol and the repo's `CLAUDE.md`. A repo
+can add an **output-judge** agent that judges what the program produces rather than its
+code. Designers and builders are sessions of their own, since agents may not commit.
 
 ## Directory structure
 
@@ -224,13 +232,11 @@ project/
 │   │   ├── {subsystem}.md        # Canonical design docs
 │   │   └── pending/              # Designs not yet shipped
 │   └── sprints/
-│       └── {sprint-name}/        # spec.md, state.yaml, demos/
+│       └── {sprint-name}/        # spec.md
 ├── tools/hooks/                  # Symlinks to the starter's hooks
 ├── .claude/
 │   ├── worker-protocol.md        # Starter base + repo sections (injected into subagents)
-│   ├── custom-system-prompt.md   # Intro line + starter base
 │   ├── settings.json             # Hook registration
-│   ├── hooks-config.json         # Per-repo hook knobs
 │   ├── note.json                 # Vault binding
 │   ├── consult.json              # Consult binding (optional)
 │   ├── understand/               # Context bundles + repo-shape keys
@@ -269,13 +275,6 @@ is not productive when improving processes. I found telling Claude that "I choos
 blame processes not people or LLMs." steers the conversation in a far more productive
 direction.**
 
-## Using CCLSP
-
-[CCLSP](https://github.com/ktnyt/cclsp) makes finding and reading code faster and more
-token efficient. The hooks and worker protocol assume it. I highly recommend installing
-it. If you don't want to, ask Claude to remove the instructions and the `grep_guard`
-hook.
-
 ## Philosophy
 
 ### Principles Are Guardrails
@@ -291,15 +290,15 @@ Good principles:
 Shared skills cite principles **by name, never by number**. Numbers are local to a repo
 and collide across repos.
 
-### Fresh Context per Phase
+### Fresh Context per Stage
 
-| Phase | Catches |
+| Stage | Catches |
 |-------|---------|
-| **Architect** | Design issues, missing requirements |
-| **Implement** | Execution errors |
-| **Review** | Drift from spec, principle violations |
+| **Design and its review** | The wrong structure, a wrong result, more than was asked |
+| **Build** | What the design missed |
+| **Review** | Wrong results, and what nobody can see from inside one step |
 
-Each phase uses a fresh context, preventing accumulated assumptions from hiding problems.
+Each stage uses a fresh context, preventing accumulated assumptions from hiding problems.
 
 ### Code Is Truth
 

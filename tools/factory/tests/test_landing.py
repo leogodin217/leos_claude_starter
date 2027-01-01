@@ -110,6 +110,18 @@ class LocalGatesTests(Landing):
         self.assertIn("    Findings: one small finding fixed.", out)
         self.assertIn("factory record --plan fin --item A1 --status done", out)
 
+    def test_builders_it_started_are_ended_first(self):
+        self.gate_run()
+        records.save(self.cfg, records.Record("tst-step", "fin", "composite", str(self.wt), "s", "/b", None, "claude-tst-step",
+                                              1.0, "launch", lead="tst-a"))
+        self.add_tmux("claude-tst-step", self.wt)
+        code, out = self.land()
+        self.assertEqual(code, 1, out)
+        self.assertIn("tst-a still has sessions of its own: tst-step", out)
+        self.assertEqual(self.gh_state()["prs"], [], "nothing was done")
+        self.assertEqual(self.factory("end", "tst-step")[0], 0)
+        self.assert_landed(*self.land())
+
     def remove(self, *paths: str, also: dict[str, str] | None = None) -> str:
         self.git(self.wt, "rm", "-q", "-r", *paths)
         return self.commit(self.wt, also or {}, "remove the sprint folder")

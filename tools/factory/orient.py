@@ -215,7 +215,7 @@ def lines(cfg: Config, plan: plans.Plan, mark_seen: bool, now: float | None = No
     out = [f"plan {short}: {p.title}",
            f"  note     {_home(p.path)}",
            f"  control  {_home(p.control)}",
-           f"  read     {_home(p.control / 'STATE.md')} (operating state, the RULES file its sessions follow, the "
+           f"  read     {_home(p.control / 'STATE.md')} (operating state, the "
            f"next action); the last 40 lines of {_home(p.control / 'DECISIONS.md')}"
            + (f"; {_home(cfg.policy)}" if cfg.policy else "") + "; the plan note (Status and Items)"
            + _handover(p, now),

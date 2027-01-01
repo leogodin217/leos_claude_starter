@@ -7,6 +7,7 @@ land and relaunch read instead the latest report that gives their verdict for th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -67,6 +68,49 @@ def last_report(path: Path) -> Report | None:
 def find(cfg: Config, name: str, worktree: Path | str) -> Report | None:
     t = transcript(cfg, name, worktree)
     return last_report(t) if t else None
+
+
+def key(rep: Report | None) -> str | None:
+    """What tells one report from another: a wake's stamp and a watcher compare it."""
+    if rep is None:
+        return None
+    return hashlib.sha1(f"{rep.transcript}\n{rep.at}\n{rep.text}".encode()).hexdigest()[:16]
+
+
+_HEARD: dict[Path, tuple[int, str | None]] = {}
+
+
+def last_key(beat: dict | None) -> str | None:
+    """`key` of the last report that ended a turn, in the transcript the heartbeat names. Claude Code writes beside each
+    message why it stopped; what a session says between two commands is not its report yet. Asked every few seconds by a
+    watcher, so only what the transcript grew by is read."""
+    path = Path((beat or {}).get("transcript") or "/nonexistent")
+    try:
+        size = path.stat().st_size
+        at, found = _HEARD.get(path, (0, None))
+        if size < at:
+            at, found = 0, None
+        with open(path, "rb") as f:
+            f.seek(at)
+            grown = f.read(size - at)
+    except OSError:
+        return None
+    whole = grown[:grown.rfind(b"\n") + 1]  # the last line may be half written
+    for line in whole.splitlines():
+        if MARK.encode() not in line:
+            continue
+        try:
+            x = json.loads(line)
+        except ValueError:
+            continue
+        message = x.get("message") if isinstance(x, dict) and x.get("type") == "assistant" else None
+        if not isinstance(message, dict) or message.get("stop_reason") != "end_turn":
+            continue
+        for part in message.get("content") or []:
+            if isinstance(part, dict) and part.get("type") == "text" and MARK in part.get("text", ""):
+                found = key(Report(path, x.get("timestamp", ""), part["text"]))
+    _HEARD[path] = (at + len(whole), found)
+    return found
 
 
 def first_line(rep: Report) -> str:

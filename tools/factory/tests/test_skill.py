@@ -71,7 +71,15 @@ class SkillTests(unittest.TestCase):
                      "**A second reader** for decisions that are hard to undo"):
             self.assertIn(rule, flat)
         self.assertIn("quotes the line it rests on", flat)
-        self.assertIn("Not for standard-tier plans or handoffs", flat)
+        self.assertIn("Not for designs, steps or handoffs: those have readers of their own", flat)
+
+    def test_how_work_runs_from_a_goal_to_the_close_is_stated(self):
+        flat = " ".join(TEXT.split())
+        for rule in ("**A plan is a batch of lines from the owner's goals**", "that yes covers landing the plan's work, and no public release",
+                     "**Builders are not yours.**", "Write each one that stands as an entry of its own, never several as a group",
+                     "it needs a major refactoring first", "never forced"):
+            self.assertIn(rule, flat)
+        self.assertNotRegex(flat, r"RULES|tier\b")
 
     def test_what_a_wake_is_and_what_clear_does_are_stated(self):
         flat = " ".join(TEXT.split())

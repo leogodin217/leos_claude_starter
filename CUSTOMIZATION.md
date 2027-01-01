@@ -190,14 +190,14 @@ Create an architecture doc when:
 
 Skills and agents are no longer customized per repo. The shared bodies live in
 this repo and are **symlinked** into adopting repos; repo differences are
-handled by declared shape keys, per-repo assembled files (`worker-protocol.md`,
-the system prompt), and repo-only skills/agents — never by editing a shared
+handled by declared shape keys, the per-repo `worker-protocol.md`, and repo-only
+skills/agents — never by editing a shared
 body for one repo.
 
 **Read `ADOPTION.md`** for the full contract: what the starter provides, the
 repo-side artifacts you must add (CLAUDE.md sections, the `understand` bundle
-with shape keys, a worker-protocol with your config-boundary section, an
-output-judge agent), the `load.py --check` gate, and the ladder for handling a
+with shape keys, a worker-protocol with your config-boundary section, your own
+page of rules), the `load.py --check` gate, and the ladder for handling a
 repo difference without forking a skill.
 
 Genuinely repo-specific skills and agents stay in your repo, in the same

@@ -8,26 +8,25 @@ invoked via the Skill tool (slash commands). Skills dispatch agents.
 
 | Agent | Purpose |
 |-------|---------|
-| `architect` | System design, interface contracts, ADRs |
-| `implementer` | Code, tests, demos matching a sprint spec exactly |
-| `reviewer` | Fresh-eyes review: principle compliance, anti-patterns |
+| `reviewer` | Reviews one step that somebody else built, with cases of its own |
 | `doc-auditor` | Docs-vs-code discrepancy audit |
-| `test-reviewer` | Test value, quality, and gap review |
+
+Designers, planners and builders are no agents but sessions of their own, each running
+one skill (`/arch-design`, `/create-sprint`, `/build-step`): agents may not commit.
 
 These bodies are repo-neutral by contract:
 
 - **No repo principle content.** Repo principles reach agents two ways: the
   SubagentStart hook injects the repo's `worker-protocol.md` (which carries
   the repo's config-boundary section), and agents read the repo's `CLAUDE.md`
-  § Core Principles at task start.
+  where their task needs it.
 - **No principle citations by number.** Numbering is repo-local and collides
   across repos; shared bodies cite principles by name only.
 - **No repo vocabulary.** Prose names roles (author, source tree, output
   judge), never one repo's instances.
 
-Each adopting repo adds its own **output-judge agent** (named by the
-`output-judge-agent` shape key) — an agent that reads program output rather
-than source, listed in the inject hook's `CODE_NAV_EXEMPT`.
+A repo may add its own **output-judge agent** (named by the `output-judge-agent`
+shape key): an agent that reads program output rather than source.
 
 See `ADOPTION.md` at the repo root for the full contract.
 

@@ -47,6 +47,33 @@ class HandoverKit(Kit):
                                 "transcript": str(self.transcript), **kw})
 
 
+class WorkerSizeTests(HandoverKit):
+    def told(self, **event):
+        event = {"hook_event_name": "PostToolUse", "session_id": "w", "transcript_path": str(self.transcript), **event}
+        with mock.patch.dict(os.environ, {"FACTORY_ROLE": "worker"}):
+            return handover.worker_line(self.cfg, state.Identity("tst-a", "worker"), event)
+
+    def test_a_worker_is_told_in_the_middle_of_its_turn_once_and_again_when_it_grew(self):
+        self.assertIsNone(self.told(), "900 of 1000")
+        self.talk(answer(1200))
+        self.assertIsNone(self.told(agent_id="x"), "a helper's command")
+        self.assertIsNone(self.told(hook_event_name="PreToolUse"))
+        self.assertIn("a session hands over from 1k on", self.told())
+        self.assertIsNone(self.told(), "said already")
+        self.talk(answer(1200 + handover.AGAIN))
+        self.assertIsNotNone(self.told())
+        self.talk(answer(300))
+        self.assertIsNone(self.told(), "shortened")
+        self.talk(answer(1100))
+        self.assertIsNotNone(self.told(), "and grown again")
+
+    def test_a_session_the_kit_did_not_start_is_left_alone(self):
+        self.talk(answer(1200))
+        with mock.patch.dict(os.environ, {"FACTORY_ROLE": ""}):
+            self.assertIsNone(handover.worker_line(self.cfg, state.Identity("tst-a", "worker"), {
+                "hook_event_name": "PostToolUse", "session_id": "w", "transcript_path": str(self.transcript)}))
+
+
 class SizeTests(HandoverKit):
     def test_the_last_answers_usage_counts(self):
         self.talk(answer(1200), {"type": "user", "message": {"content": "x"}})

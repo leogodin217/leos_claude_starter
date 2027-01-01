@@ -88,6 +88,25 @@ def wake_line(cfg: Config, plan: str) -> str | None:
     return f"your conversation: {k(n)} tokens; you hand over from {k(cfg.handover_tokens)} on"
 
 
+def worker_line(cfg: Config, ident: state.Identity, event: dict) -> str | None:
+    """What a worker is told after a command once its conversation has reached the size from which it hands over, and again
+    each time it grew by AGAIN; it may work for hours in one turn, so the turn's end would be too late."""
+    if event.get("hook_event_name") != "PostToolUse" or event.get("agent_id") or os.environ.get("FACTORY_ROLE") != "worker":
+        return None
+    n = due(cfg, event.get("transcript_path"))
+    path = cfg.nudges_dir / f"worker-{ident.name}.json"
+    if n is None:
+        path.unlink(missing_ok=True)  # not there yet, or shortened since: then it is told anew
+        return None
+    told = state.read_json(path) or {}
+    if told.get("session_id") == event.get("session_id") and n < told["tokens"] + AGAIN:
+        return None
+    state.write_json(path, {"session_id": event.get("session_id"), "tokens": n})
+    return (f"factory: this conversation holds {k(n)} tokens, and a session hands over from {k(cfg.handover_tokens)} on: take "
+            "on nothing new, come to a clean commit, write down what only you know where your skill says, and report it. A "
+            "fresh session goes on")
+
+
 # ---------------------------------------------------------------- the handover
 
 

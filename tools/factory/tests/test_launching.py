@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import json
 import os
 import subprocess
@@ -36,13 +37,74 @@ class LaunchTests(Kit):
         self.assertEqual(rest[:4], ["--model", "m", "--system-prompt-file",
                                     str(self.repos["composite"] / ".claude/prompt.md")])
         self.assertEqual(rest[4], "/implement-sprint sprint1\n\nDo the work.\n\nYour session name is tst-a, for plan fin. "
-                         f"Keep {self.control}/status/tst-a.md current as RULES.md says.\n")
+                         f"Keep {self.control}/status/tst-a.md current as your brief says.\n")
         mcp = json.loads(self.claude_json.read_text())["projects"][str(self.wt.resolve())]
         self.assertEqual(mcp["disabledMcpServers"], ["mail", "docs"])
         rec = records.load(self.cfg, "tst-a")
         self.assertEqual((rec.plan, rec.repo, rec.branch, rec.worktree, rec.origin, rec.continuation, rec.brief),
                          ("fin", "composite", "sprint1", str(self.wt), "launch", None,
                           str(self.control / "briefs" / "sprint1.md")))
+
+    def as_worker(self, name: str, plan: str = "fin"):
+        return mock.patch.dict(os.environ, {"FACTORY_ROLE": "worker", "FACTORY_PLAN": plan, "FACTORY_SESSION": name})
+
+    def test_the_model_and_the_effort_of_a_launch_replace_the_configs_and_are_recorded(self):
+        code, out = self.factory("launch", "tst-a", str(self.wt), "briefs/sprint1.md", "--model", "opus", "--effort", "medium")
+        self.assertEqual(code, 0, out)
+        rest = self.tmux_state()["claude-tst-a"]["cmd"][1:]
+        self.assertEqual(rest[:4], ["--model", "opus", "--effort", "medium"])
+        self.assertEqual(rest.count("--model"), 1, "the config's own model is gone")
+        rec = records.load(self.cfg, "tst-a")
+        self.assertEqual((rec.model, rec.effort, rec.lead), ("opus", "medium", None))
+
+    def test_a_worker_that_launches_leads_the_new_session(self):
+        with self.as_worker("tst-lead"):
+            code, out = self.factory("launch", "--plan", "fin", "tst-a", str(self.wt), "briefs/sprint1.md")
+        self.assertEqual(code, 0, out)
+        self.assertEqual(records.load(self.cfg, "tst-a").lead, "tst-lead")
+        self.assertIn("Session tst-lead started you and you report to it, in the file your brief names",
+                      self.tmux_state()["claude-tst-a"]["cmd"][-1])
+
+    def test_the_identity_line_names_the_policy_file(self):
+        (self.root / "rules.md").write_text("rules\n")
+        line = launching.identity_line(dataclasses.replace(self.cfg, policy=self.root / "rules.md"), self.cfg.plan("fin"), "tst-a")
+        self.assertTrue(line.endswith(f"current as {self.root}/rules.md says."), line)
+
+    def test_end_stops_the_session_and_closes_status_and_record_and_keeps_the_worktree(self):
+        with self.as_worker("tst-lead"):
+            self.factory("launch", "--plan", "fin", "tst-a", str(self.wt), "briefs/sprint1.md")
+            status = self.control / "status" / "tst-a.md"
+            status.write_text("session: tst-a\nphase: 2\nwaiting on: nothing\nask: none\n")
+            (self.wt / "stray.txt").write_text("x")
+            code, out = self.factory("end", "tst-a")
+        self.assertEqual(code, 0, out)
+        self.assertIn(f"1 uncommitted path(s) stay in {self.wt}", out)
+        self.assertNotIn("claude-tst-a", self.tmux_state())
+        self.assertTrue(records.is_closed(status))
+        self.assertIsNotNone(records.load(self.cfg, "tst-a").ended)
+        self.assertTrue((self.wt / "stray.txt").exists())
+        code, out = self.factory("end", "tst-a")
+        self.assertEqual(code, 1)
+        self.assertIn("ended already", out)
+
+    def test_a_worker_ends_only_what_it_started(self):
+        self.factory("launch", "--plan", "fin", "tst-a", str(self.wt), "briefs/sprint1.md")
+        with self.as_worker("tst-lead"):
+            code, out = self.factory("end", "tst-a")
+        self.assertEqual(code, 1, out)
+        self.assertIn("a worker ends only the sessions it started; tst-a was started by control", out)
+        self.assertIn("claude-tst-a", self.tmux_state())
+        self.assertEqual(self.factory("end", "tst-a")[0], 0, "control ends any")
+        with self.as_worker("tst-other"):
+            self.factory("launch", "--plan", "fin", "tst-b", str(self.wt), "briefs/sprint1.md")
+        with self.as_worker("tst-lead"):
+            code, out = self.factory("end", "tst-b")
+        self.assertEqual(code, 1, out)
+        self.assertIn("tst-b was started by tst-other", out)
+
+    def test_a_worker_whose_plan_is_not_known_starts_nothing(self):
+        with mock.patch.dict(os.environ, {"FACTORY_ROLE": "worker", "FACTORY_SESSION": "tst-lead"}):
+            self.assert_refused("a worker starts sessions of its own plan only", "--plan", "fin", "tst-a", str(self.wt), "briefs/sprint1.md")
 
     def test_a_repo_without_a_system_prompt_runs_on_claudes_default(self):
         self.cfg_path.write_text(self.cfg_path.read_text().replace(
@@ -173,6 +235,12 @@ class SpawnTests(Project):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("-l -- do it", calls)
 
+    def test_a_model_and_an_effort_reach_claude(self):
+        r, calls = self.rsession("bypass permissions on\nhttps://claude.ai/code/s1", "spawn", "--model", "opus", "--effort",
+                                 "medium", "x", str(self.root))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("--dangerously-skip-permissions --model opus --effort medium", calls)
+
     def test_a_session_at_the_question_is_a_dialog(self):
         (self.root / "up").touch()
         r, _ = self.rsession(LaunchTests.TRUST + " enter to confirm · esc to cancel\n", "state", "x")
@@ -240,7 +308,7 @@ class RelaunchTests(Kit):
         self.assertEqual((new["path"], new["env"]["FACTORY_PLAN"]), (str(self.wt), "fin"))
         self.assertTrue(new["cmd"][-1].startswith("Base brief.\n\n## Continuation"))
         self.assertTrue(new["cmd"][-1].endswith("Your session name is tst-b, for plan fin. "
-                                                f"Keep {self.control}/status/tst-b.md current as RULES.md says.\n"))
+                                                f"Keep {self.control}/status/tst-b.md current as your brief says.\n"))
         old, nxt = records.load(self.cfg, "tst-a"), records.load(self.cfg, "tst-b")
         self.assertEqual(old.origin, "derived")
         self.assertIsNotNone(old.ended)
@@ -248,6 +316,21 @@ class RelaunchTests(Kit):
         self.assertNotIn("THE OWNER MUST ANSWER", out)
         last = (self.control / "DECISIONS.md").read_text().splitlines()[-1]
         self.assertIn(f"tst-a HANDOFF READY at {self.sha[:9]} (pushed as a backup); tst-b launched in {self.wt}", last)
+
+    def test_the_next_session_keeps_model_and_effort(self):
+        records.save(self.cfg, records.Record("tst-a", "fin", "composite", str(self.wt), "sprint1", str(self.control / "briefs" / "sprint1.md"),
+                                              None, "claude-tst-a", 1.0, "launch", model="opus", effort="medium"))
+        code, out = self.relaunch()
+        self.assertEqual(code, 0, out)
+        rec = records.load(self.cfg, "tst-b")
+        self.assertEqual((rec.model, rec.effort), ("opus", "medium"))
+        self.assertIn("medium", self.tmux_state()["claude-tst-b"]["cmd"])
+
+    def test_sessions_it_started_are_ended_first(self):
+        records.save(self.cfg, records.Record("tst-step", "fin", "composite", str(self.wt), "s", "/b", None, "claude-tst-step",
+                                              1.0, "launch", lead="tst-a"))
+        self.add_tmux("claude-tst-step", self.wt)
+        self.assert_refused("tst-a still has sessions of its own: tst-step")
 
     def test_a_later_timer_note_does_not_hide_the_handoff_report(self):
         note = ("Control session: that notice was only the backup timer I set while the last spike ran; nothing has "

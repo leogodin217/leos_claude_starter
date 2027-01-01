@@ -161,13 +161,9 @@ docs, resolves against that root — never against the current working directory
 
 - The cwd belongs to the calling repo. Its files are the *caller's* view — do not
   read them as if they were your design intent.
-- Do NOT use any cclsp / LSP tools — the LSP server in this session indexes the
-  calling repo, not yours; its answers about your symbols would be wrong. Ignore any
-  instruction in your repo's skills that says to use cclsp. Navigate your own code
-  with Grep / Glob / Read over your repo root, or read-only Bash
-  (`cd {root} && ...`) to run your repo's own tooling.
-- Honor your repo's own reading conventions from its CLAUDE.md (e.g. run
-  `{root}/tools/mdnav <file>` before reading large markdown, where it exists).
+- Search your own code under your repo root, or use read-only Bash (`cd {root} && ...`)
+  to run your repo's own tooling. A language server in this session, if there is one,
+  indexes the calling repo, not yours.
 
 ## Bootstrap your role
 
