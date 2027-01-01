@@ -95,8 +95,11 @@ def worker_line(cfg: Config, ident: state.Identity, event: dict) -> str | None:
         return None
     n = due(cfg, event.get("transcript_path"))
     path = cfg.nudges_dir / f"worker-{ident.name}.json"
-    told = (state.read_json(path) or {}) if n else {}
-    if n is None or told.get("session_id") == event.get("session_id") and n < told["tokens"] + AGAIN:
+    if n is None:
+        path.unlink(missing_ok=True)  # not there yet, or shortened since: then it is told anew
+        return None
+    told = state.read_json(path) or {}
+    if told.get("session_id") == event.get("session_id") and n < told["tokens"] + AGAIN:
         return None
     state.write_json(path, {"session_id": event.get("session_id"), "tokens": n})
     return (f"factory: this conversation holds {k(n)} tokens, and a session hands over from {k(cfg.handover_tokens)} on: take "

@@ -287,7 +287,7 @@ def cmd_watch(cfg, args) -> int:
         sess = state.sessions(cfg, screens=True)
         led = state.led(sess)
         return {s.name: Seen(s.liveness, s.detail, _long_background(s), s.name in led,
-                             report.last_key(s.beat) if state.is_running(s) else None, s.plan) for s in sess
+                             report.last_key(s.beat) if state.is_running(s) else None) for s in sess
                 if (s.in_tmux or s.beat) and (s.beat or {}).get("role") != "control"
                 and (short is None or s.plan == short)}
 
@@ -326,15 +326,15 @@ class Seen(NamedTuple):
     long_key: str | None = None
     led: bool = False
     report: str | None = None  # report.last_key
-    plan: str | None = None
 
 
-def _heard(cfg, now_view: dict, before: dict) -> dict[str, str | None]:
+def _heard(cfg, short: str | None, names, before: dict) -> dict[str, str | None]:
     """The report of each session that control has: what the plan's last wake printed (read at every look, since a wake
-    may run beside the watcher), and while there was no wake, what stood there when the watcher began."""
-    wakes = {p: state.read_json(cfg.wakes_dir / f"{p}.json") for p in {s.plan for s in now_view.values()} if p}
-    return {name: (wakes[s.plan].get("sessions", {}).get(name) or {}).get("heard") if wakes.get(s.plan)
-            else before.get(name, Seen()).report for name, s in now_view.items()}
+    may run beside the watcher). Before any wake, and for a watcher of every plan, whose end names no wake that would
+    settle another control's report: what stood there when the watcher began."""
+    last = state.read_json(cfg.wakes_dir / f"{short}.json") if short else None
+    return {name: (last.get("sessions", {}).get(name) or {}).get("heard") if last else before.get(name, Seen()).report
+            for name in names}
 
 
 def _watch(cfg, args, short, deadline, view) -> int:
@@ -353,8 +353,8 @@ def _watch(cfg, args, short, deadline, view) -> int:
             return 0
         cfg = cfg.fresh()
         now_view = view(cfg)
-        changes, long_keys, heard = [], [], _heard(cfg, now_view, first)
-        for name, (live, detail, key, led, rep, _) in now_view.items():
+        changes, long_keys, heard = [], [], _heard(cfg, short, now_view, first)
+        for name, (live, detail, key, led, rep) in now_view.items():
             old = before.get(name, Seen()).live
             if led and live not in state.OWNERS:
                 continue

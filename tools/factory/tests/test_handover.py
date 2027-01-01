@@ -62,6 +62,10 @@ class WorkerSizeTests(HandoverKit):
         self.assertIsNone(self.told(), "said already")
         self.talk(answer(1200 + handover.AGAIN))
         self.assertIsNotNone(self.told())
+        self.talk(answer(300))
+        self.assertIsNone(self.told(), "shortened")
+        self.talk(answer(1100))
+        self.assertIsNotNone(self.told(), "and grown again")
 
     def test_a_session_the_kit_did_not_start_is_left_alone(self):
         self.talk(answer(1200))

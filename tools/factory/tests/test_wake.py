@@ -292,6 +292,14 @@ class WatcherWokeTests(Kit):
             self.wake_of(s)
         self.assertEqual(self.watch_one(s, both), self.QUIET)
 
+    def test_a_watcher_of_every_plan_does_not_ring_for_ever(self):
+        s = self.worker("tst-a", "background", self.report_at(10))
+        self.wake_of()  # a wake that did not print it
+        with mock.patch.object(state, "sessions", side_effect=lambda *a, **k: [s]):
+            self.assertEqual(self.watch()[1].strip(), self.QUIET)
+            self.assertIn("a new report", self.watch(change=lambda: self.report_at(11))[1])
+            self.assertEqual(self.watch()[1].strip(), self.QUIET)
+
     def test_what_is_said_between_two_commands_is_no_report_yet(self):
         s = self.worker("tst-a", "background", self.report_at(10))
         self.wake_of(s)
