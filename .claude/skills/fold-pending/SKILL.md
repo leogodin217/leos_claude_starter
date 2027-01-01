@@ -2,8 +2,6 @@
 name: fold-pending
 description: Fold the information in a shipped pending architecture doc into canonical package docs. Use after the sprint that implemented a pending/*.md doc has landed. Verifies delivery, redistributes information by ownership, re-voices and re-structures it into a canonical doc, prunes retired forward constraints and Obsidian notes, deletes the pending file.
 argument-hint: [path-to-pending-doc ...]
-agent: architect
-disable-model-invocation: true
 ---
 
 # Fold Pending Information
@@ -11,6 +9,8 @@ disable-model-invocation: true
 The pending doc was a temporary carrier. Its information now belongs to whichever
 canonical docs own those contracts. **Folding transfers information; it does not
 promote a file.** The pending file is deleted at the end — nothing "graduates."
+
+The owner's rules for all work apply (the policy file, or the page your brief names). Change no product code.
 
 This skill runs *after* the sprint that implemented a `pending/*.md` doc has
 landed. It is the missing step between `/implement-sprint` and a clean
@@ -59,7 +59,7 @@ them and ask which.
 
 All pending docs live at `docs/architecture/pending/<name>.md` — there is no
 per-package pending location. Routing into canonical package docs is decided
-here in Phase 3 from the doc's `Affected Subsystems` section, not from
+here in Phase 3 from what the doc says about where things live, not from
 frontmatter.
 
 ## Context posture
@@ -71,6 +71,8 @@ context. On top of the bundle, load:
 
 1. `templates/canonical-arch-doc.md` — the section spine a folded doc targets
 2. The pending doc(s) to fold
+3. `docs/sprints/<name>/spec.md`, if it is there: "What the design missed" and "Decided on the way" say where the build
+   went another way than the design. The code and those lines win over the pending doc
 
 ## Phase 1 — Verify delivery (GATE: hard STOP)
 
@@ -78,16 +80,16 @@ Everything the pending doc claims as shipped must actually exist in code.
 
 - Extract every concrete artifact the doc names: classes, functions, Pydantic
   models, validation rules, `Implementation:` links.
-- Confirm each exists — `find_definition` / `find_references` / Grep. Check the
+- Confirm each exists in the code. Check the
   contract matches (signature, fields, raises) — not just that the name exists.
 - Verify every section that asserts code: Semantics, Interface Contracts,
   Validation Rules, Configuration. Older docs may carry a Design Context /
   Architecture zone split — the verification target is the same: anything the
   doc claims as built.
 
-If anything is missing, partial, or contradicts the doc: **STOP. Present the gap
-and ask the user how to proceed.** Do not fold a doc whose design was not fully
-built.
+If anything is missing, partial, or contradicts the doc, and the spec does not say
+so: **STOP and report the gap**, to control in a plan, else to the user. Do not fold a
+doc whose design was not fully built.
 
 ## Phase 2 — Classify the information
 
@@ -123,16 +125,17 @@ Two splits decide most units:
   independent reimplementation must honor is a constraint the code conforms to —
   keep it, stated as contract.
 
-## Phase 3 — Decide the split (GATE: present, then confirm)
+## Phase 3 — Decide the split
 
-Using Affected Subsystems as the routing map, decide each unit's destination
+A pending doc has an Affected Subsystems section, or says in its text where the idea
+lives and how its parts connect. With that as the routing map, decide each unit's destination
 doc. The default failure mode is "merge everything into the nearest existing
 doc" — resist it. A large pending doc usually **splits**: most sections merge
 into existing docs, but a coherent new contract surface is promoted to its own
 sibling doc.
 
-Present the split plan as a table — *unit → destination doc → merge or new* —
-and wait for the user to confirm before writing anything.
+Write the split plan as a table — *unit → destination doc → merge or new* — before
+you write anything else. It is your decision, and the table goes into your report.
 
 ## Phase 4 — Re-voice, re-structure, and distribute (GATE: steady-state voice)
 
@@ -193,7 +196,7 @@ canonical doc:
    For each: `note status <slug> complete` (research; set `conclusion`),
    `note status <slug> answered` (questions; set `answered-by`), or
    `note status <slug> superseded` (decisions).
-3. **Delete** the `pending/<name>.md` file(s).
+3. **Delete** the `pending/<name>.md` file(s) and the folder `docs/sprints/<name>/` of the same work. Git keeps both.
 4. `python3 ~/.claude/skills/note/cli.py lint` — catch broken `related-notes`
    wikilinks.
 5. Update `docs/CAPABILITIES.md` - Update/add any capabilities that are out of date
@@ -201,5 +204,5 @@ canonical doc:
 ## Phase 7 — Summary
 
 Report: docs delivered-verified; per-unit destinations; new docs created;
-retired forward constraints pruned; notes resolved; pending files deleted; voice
+retired forward constraints pruned; notes resolved; pending files and the sprint folder deleted; voice
 - and structure-lint hits found and fixed.

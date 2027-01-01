@@ -17,7 +17,7 @@ They do **not** survive a reboot (tmux dies). After a reboot, a session can be m
 ## Commands
 
 ```bash
-~/.claude/skills/remote-session/rsession spawn <name> <dir> [prompt...]
+~/.claude/skills/remote-session/rsession spawn [--model M] [--effort E] <name> <dir> [prompt...]
 ~/.claude/skills/remote-session/rsession peek  <name> [scrollback-lines]
 ~/.claude/skills/remote-session/rsession send  <name> <text...>
 ~/.claude/skills/remote-session/rsession state <name>

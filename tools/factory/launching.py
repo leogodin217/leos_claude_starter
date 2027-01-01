@@ -1,4 +1,4 @@
-"""`factory launch` and `factory relaunch` (design control-scripts D3, D6, D8; replaces launch.sh,
+"""`factory launch`, `factory relaunch` and `factory end` (design control-scripts D3, D6, D8; replaces launch.sh,
 forge-control/launch.sh and the hand-run relaunch).
 
 The opening prompt is the sprint's base brief, then a relaunched session's continuation, then the
@@ -72,9 +72,38 @@ def _home(p: Path | str) -> str:
     return "~" + s[len(home):] if s == home or s.startswith(home + "/") else s
 
 
-def identity_line(plan: plans.Plan, name: str) -> str:
-    return (f"Your session name is {name}, for plan {plan.short_name}. Keep "
-            f"{_home(plan.control / 'status' / f'{name}.md')} current as RULES.md says.")
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
+
+
+def identity_line(cfg: Config, plan: plans.Plan, name: str, lead: str | None = None) -> str:
+    rules = f"{_home(cfg.policy)} says" if cfg.policy else "your brief says"
+    line = (f"Your session name is {name}, for plan {plan.short_name}. Keep "
+            f"{_home(plan.control / 'status' / f'{name}.md')} current as {rules}.")
+    if lead:
+        line += (f" Session {lead} started you and you report to it, in the file your brief names; a \"{report.MARK}\" "
+                 "message is not yours to send.")
+    return line
+
+
+def claude_command(cfg: Config, exe: str | None, model: str | None, effort: str | None) -> list[str]:
+    """[launch] command with its program found, and `model` and `effort` in place of its own."""
+    args = list(cfg.launch.command[1:])
+    for flag, value in (("--model", model), ("--effort", effort)):
+        if value is None:
+            continue
+        if flag in args:
+            at = args.index(flag)
+            del args[at:at + 2]
+        args = [a for a in args if not a.startswith(f"{flag}=")] + [flag, value]
+    return [exe or cfg.launch.command[0], *args]
+
+
+def caller_worker(cfg: Config, plan: plans.Plan) -> str | None:
+    """The worker session of this plan that runs this command; None for control and everybody else."""
+    if os.environ.get("FACTORY_ROLE") != "worker" or os.environ.get("FACTORY_PLAN") != plan.short_name:
+        return None
+    ident = state.identify(cfg, None)
+    return ident.name if ident else None
 
 
 def prompt(brief: Path, continuation: Path | None, ident: str) -> str:
@@ -137,10 +166,11 @@ def started_or_waits(cfg: Config, name: str, code: int, data: dict) -> int:
 
 
 def launch_steps(cfg: Config, plan: plans.Plan, repo: Repo, name: str, worktree: Path, branch: str, brief: Path,
-                 continuation: Path | None, exe: str | None, data: dict) -> list[Step]:
+                 continuation: Path | None, exe: str | None, data: dict, lead: str | None = None,
+                 model: str | None = None, effort: str | None = None) -> list[Step]:
     session = f"{cfg.tmux_prefix}{name}"
-    ident = identity_line(plan, name)
-    claude = [exe or cfg.launch.command[0], *cfg.launch.command[1:]] if cfg.launch else ["<claude>"]
+    ident = identity_line(cfg, plan, name, lead)
+    claude = claude_command(cfg, exe, model, effort) if cfg.launch else ["<claude>"]
     head = ["tmux", "new-session", "-d", "-s", session, "-e", "FACTORY_ROLE=worker", "-e",
             f"FACTORY_PLAN={plan.short_name}", "-c", str(worktree), "-x", "200", "-y", "50", *claude]
     if repo.system_prompt is not None:  # none: the session runs on Claude's default system prompt
@@ -165,7 +195,7 @@ def launch_steps(cfg: Config, plan: plans.Plan, repo: Repo, name: str, worktree:
         records.save(cfg, records.Record(
             name=name, plan=plan.short_name, repo=repo.name, worktree=str(worktree), branch=branch,
             brief=str(brief), continuation=str(continuation) if continuation else None, tmux=session,
-            started=time.time(), origin="launch"))
+            started=time.time(), origin="launch", lead=lead, model=model, effort=effort))
         return f"wrote {records.record_path(cfg, name)}"
 
     return [
@@ -188,7 +218,8 @@ def resolve_brief(plan: plans.Plan, brief: str) -> Path:
     return p if p.is_absolute() else plan.control / p
 
 
-def launch(cfg: Config, plan_name: str | None, name: str, worktree: str, brief: str, dry_run: bool) -> int:
+def launch(cfg: Config, plan_name: str | None, name: str, worktree: str, brief: str, dry_run: bool,
+           model: str | None = None, effort: str | None = None) -> int:
     p = Procedure(f"launch {name}", dry_run)
     try:
         plan = cfg.plan(plan_name)
@@ -205,9 +236,13 @@ def launch(cfg: Config, plan_name: str | None, name: str, worktree: str, brief: 
         p.check(branch is not None, f"on branch {branch}" if branch else f"{wt} is not on a branch")
     b = resolve_brief(plan, brief)
     exe = launch_checks(p, cfg, repo, name, b)
+    lead = caller_worker(cfg, plan)
+    if lead:
+        p.check(True, f"started by worker {lead}, which looks after it")
     if p.refused:
         return p.refuse()
-    return started_or_waits(cfg, name, p.run(launch_steps(cfg, plan, repo, name, wt, branch, b, None, exe, p.data)), p.data)
+    return started_or_waits(cfg, name, p.run(launch_steps(cfg, plan, repo, name, wt, branch, b, None, exe, p.data,
+                                                          lead, model, effort)), p.data)
 
 
 # ---------------------------------------------------------------- relaunch
@@ -382,6 +417,29 @@ def worker_check(p: Procedure, what: str) -> None:
     p.check(not worker, f"a worker session may not {what} (FACTORY_ROLE=worker)" if worker else "not a worker session")
 
 
+def end(cfg: Config, name: str, dry_run: bool) -> int:
+    """Stop a session whose work is over and close what the kit holds of it. Its worktree and branch stay. A worker
+    ends only the sessions it started."""
+    p = Procedure(f"end {name}", dry_run)
+    try:
+        res = records.resolve(cfg, name)
+    except records.SessionError as exc:
+        p.check(False, str(exc))
+        return p.refuse()
+    if os.environ.get("FACTORY_ROLE") == "worker":
+        me = caller_worker(cfg, res.plan)
+        mine = me is not None and res.record.lead == me
+        p.check(mine, f"{name} was started by {me}" if mine else f"a worker ends only the sessions it started; {name} "
+                f"was started by {res.record.lead or 'control'}")
+    p.check(res.record.ended is None, f"session record {name}: " + ("live" if res.record.ended is None else "ended already"))
+    old_session_check(p, f"{cfg.tmux_prefix}{name}")
+    if left := records.git_out(res.worktree, "status", "--porcelain"):
+        p.check(True, f"{len(left.splitlines())} uncommitted path(s) stay in {res.worktree}")
+    if p.refused:
+        return p.refuse()
+    return p.run([stop_step(f"{cfg.tmux_prefix}{name}"), close_step(cfg, res)])
+
+
 def handoff_check(p: Procedure, handoff: Path, started: float, sha: str) -> None:
     if not handoff.is_file():
         p.check(False, f"{handoff} does not exist: relaunch reads <handoffs>/<branch>/HANDOFF.md, the branch's "
@@ -440,7 +498,7 @@ def relaunch(cfg: Config, name: str, sha: str, new_name: str | None, notes: list
         stop_step(session),
         close_step(cfg, res),
         Step("continuation", f"write {nxt}'s continuation", f"(in the kit) write {cont}", write_continuation),
-        *launch_steps(cfg, plan, repo, nxt, wt, rec.branch, brief, cont, exe, p.data),
+        *launch_steps(cfg, plan, repo, nxt, wt, rec.branch, brief, cont, exe, p.data, rec.lead, rec.model, rec.effort),
         Step("decision", "append the DECISIONS line", f"(in the kit) append to {plan.control / 'DECISIONS.md'}: "
              f"\"{line}\"", lambda: procedures.append_decision(plan, line),
              lambda: "already in DECISIONS.md" if procedures.decision_recorded(plan, f"{name} HANDOFF READY at {key[:9]}")

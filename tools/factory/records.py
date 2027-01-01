@@ -33,7 +33,10 @@ class Record:
     tmux: str
     started: float
     origin: str           # "launch" or "derived"
-    ended: float | None = None  # set when relaunch or land stops the session
+    ended: float | None = None  # set when relaunch, land or end stops the session
+    lead: str | None = None     # the worker session that started it and that it reports to; None: control
+    model: str | None = None    # what launch was told instead of [launch] command's own
+    effort: str | None = None
 
 
 def record_path(cfg: Config, name: str) -> Path:

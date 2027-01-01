@@ -8,7 +8,8 @@ usage() {
     cat >&2 <<'EOF'
 usage: rsession <command> [args]
 
-  spawn <name> <dir> [prompt...]  start claude in <dir>, register /remote-control <name>,
+  spawn [--model M] [--effort E] <name> <dir> [prompt...]
+                                  start claude in <dir>, register /remote-control <name>,
                                   print the claude.ai URL, then send [prompt] if given
                                   (exit 2: claude asks whether to trust <dir>; the owner answers that)
   peek  <name> [lines]            show the session's screen (lines = scrollback depth)
@@ -52,6 +53,11 @@ state() {
 
 case "$cmd" in
 spawn)
+    flags=()
+    while [ $# -ge 2 ] && { [ "$1" = --model ] || [ "$1" = --effort ]; }; do
+        flags+=("$1" "$2")
+        shift 2
+    done
     [ $# -ge 2 ] || usage
     name="$1"
     dir="$(cd "$2" && pwd)"
@@ -72,10 +78,10 @@ spawn)
     done
     if [ -n "$sysprompt" ]; then
         tmux new-session -d -s "$session" "${role[@]}" -c "$dir" -x 200 -y 50 \
-            "$claude_bin" --dangerously-skip-permissions --system-prompt-file "$sysprompt"
+            "$claude_bin" --dangerously-skip-permissions "${flags[@]}" --system-prompt-file "$sysprompt"
     else
         tmux new-session -d -s "$session" "${role[@]}" -c "$dir" -x 200 -y 50 \
-            "$claude_bin" --dangerously-skip-permissions
+            "$claude_bin" --dangerously-skip-permissions "${flags[@]}"
     fi
     tmux set-window-option -t "$session" remain-on-exit on
 

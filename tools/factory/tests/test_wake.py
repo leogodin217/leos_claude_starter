@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 from unittest import mock
 
-from factory import cli, config, listening, state
+from factory import cli, config, listening, report, state
 from factory.tests._kit import PLAN, Kit
 from factory.tests._support import Project, as_claude, watcher_of
 
@@ -239,6 +239,58 @@ class WatcherWokeTests(Kit):
             self.assertIn("-> long tool", self.watch("--plan", "fin")[1], "another command wakes once too")
         with looks(session("long tool", make), session("idle")):
             self.assertIn("tst-a: long tool -> idle", self.watch("--plan", "fin")[1])
+
+    def worker(self, name, live, transcript=None, lead=None, background=None):
+        return state.Session(name, in_tmux=True, beat={"role": "worker", "transcript": str(transcript or "")}, plan="fin",
+                             liveness=live, detail="d", lead=lead, background=background)
+
+    def watch_sessions(self, *looks):
+        """One `watch` that sees `looks` one after another, the last of them for good."""
+        seq = list(looks)
+        with mock.patch.object(state, "sessions", side_effect=lambda *a, **k: seq.pop(0) if len(seq) > 1 else seq[0]):
+            return self.watch("--plan", "fin")[1]
+
+    def test_a_new_report_wakes_while_something_of_the_session_still_runs(self):
+        t = self.write_report(self.root / "w", "Control session: PROBLEM the first")
+        waits = self.worker("tst-a", "background", t)
+        self.assertEqual(self.watch_sessions([waits]).strip(), "no change in 0.002 min", "an old report is no news")
+        state.write_json(self.cfg.wakes_dir / "fin.json", {"at": 1, "sessions": {"tst-a": {"report": report.last_key(waits.beat)}}})
+        self.write_report(self.root / "w", "Control session: DECISION the second", at="2026-12-19T11:00:00Z")
+        for live, background in (("background", None), ("long tool", ("rsession wait tst-b", 1000.0))):
+            with self.subTest(live):  # it came after the last wake and before this watcher
+                now = self.worker("tst-a", live, t, background=background)
+                self.assertIn(f"tst-a: a new report ({live}: d)", self.watch_sessions([now]))
+
+    def test_a_report_rings_at_the_end_of_its_turn_and_an_old_one_never(self):
+        t = self.write_report(self.root / "w", "Control session: PROBLEM the first")
+        busy, over = self.worker("tst-a", "working", t), self.worker("tst-a", "background", t)
+        self.assertEqual(self.watch_sessions([busy], [over]).strip(), "no change in 0.002 min")
+
+        def second():
+            self.write_report(self.root / "w", "Control session: PROBLEM the second", at="2026-12-19T11:00:00Z")
+        with mock.patch.object(state, "sessions", side_effect=lambda *a, **k: [busy]):
+            self.assertEqual(self.watch("--plan", "fin", change=second)[1].strip(), "no change in 0.002 min", "not whole yet")
+        with mock.patch.object(state, "sessions", side_effect=lambda *a, **k: [over]):
+            self.assertIn("a new report", self.watch("--plan", "fin", change=lambda: self.write_report(
+                self.root / "w", "Control session: PROBLEM the third", at="2026-12-19T12:00:00Z"))[1])
+
+    def test_a_led_session_is_left_to_its_lead_unless_the_owner_must_act(self):
+        lead, gone = self.worker("tst-lead", "working"), self.worker("tst-lead", "dead")
+        led = lambda live: self.worker("tst-b", live, lead="tst-lead")
+        quiet = "no change in 0.002 min"
+        self.assertEqual(self.watch_sessions([lead, led("working")], [lead, led("idle")]).strip(), quiet)
+        self.assertEqual(self.watch_sessions([lead, led("working")], [lead]).strip(), quiet, "ended by its lead")
+        self.assertIn("tst-b: working -> needs input", self.watch_sessions([lead, led("working")], [lead, led("needs input")]))
+        self.assertIn("tst-b: working -> idle", self.watch_sessions([gone, led("working")], [gone, led("idle")]),
+                      "its lead is gone: control's")
+
+    def test_a_wake_only_names_a_led_session(self):
+        lead, led = self.worker("tst-lead", "working"), self.worker("tst-b", "idle", lead="tst-lead")
+        with mock.patch.object(state, "sessions", side_effect=lambda *a, **k: [lead, led]):
+            out = self.factory("wake", "--plan", "fin")[1]
+        self.assertIn("left to the session that started them: tst-b (idle; tst-lead)", out)
+        self.assertNotIn("== tst-b", out)
+        self.assertNotIn("tst-b", state.read_json(self.cfg.wakes_dir / "fin.json")["sessions"])
 
     def test_a_wake_after_the_woke_stamp_reads_it(self):
         self.watch("--plan", "fin", change=self.answer)

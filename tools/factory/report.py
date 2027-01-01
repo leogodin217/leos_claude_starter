@@ -7,6 +7,7 @@ land and relaunch read instead the latest report that gives their verdict for th
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -67,6 +68,30 @@ def last_report(path: Path) -> Report | None:
 def find(cfg: Config, name: str, worktree: Path | str) -> Report | None:
     t = transcript(cfg, name, worktree)
     return last_report(t) if t else None
+
+
+def key(rep: Report | None) -> str | None:
+    """What tells one report from another: a wake's stamp and a watcher compare it."""
+    if rep is None:
+        return None
+    return hashlib.sha1(f"{rep.transcript}\n{rep.at}\n{rep.text}".encode()).hexdigest()[:16]
+
+
+_KEYS: dict[Path, tuple[tuple[int, int], str | None]] = {}
+
+
+def last_key(beat: dict | None) -> str | None:
+    """`key` of the last report in the transcript the heartbeat names. A transcript that did not grow is not read again:
+    a watcher asks every few seconds."""
+    path = Path((beat or {}).get("transcript") or "/nonexistent")
+    try:
+        st = path.stat()
+        now = (st.st_mtime_ns, st.st_size)
+        if path not in _KEYS or _KEYS[path][0] != now:
+            _KEYS[path] = (now, key(last_report(path)))
+    except OSError:
+        return None
+    return _KEYS[path][1]
 
 
 def first_line(rep: Report) -> str:

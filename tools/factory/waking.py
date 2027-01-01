@@ -3,7 +3,8 @@
 
 It prints what `orient --plan P --mark-seen` shows (the plan's inbox answers, now marked picked up, and its open
 asks), then each session of P whose liveness or report changed since the last wake, with its whole latest report
-and its status file's phase, waiting on and ask, then the exact command for the next watcher. It writes the plan's
+and its status file's phase, waiting on and ask, then the exact command for the next watcher. Sessions that another
+worker started and leads are only named, unless one waits for the owner. It writes the plan's
 wake stamp (`<state_dir>/wakes/<P>.json`), which the watch guard compares with the woke stamp of the watcher and the
 listener. Read only otherwise; `--dry-run` writes no stamp and marks nothing seen. In a session that is not the plan's
 control while another one is, it refuses.
@@ -11,7 +12,6 @@ control while another one is, it refuses.
 
 from __future__ import annotations
 
-import hashlib
 import time
 from datetime import datetime
 
@@ -24,12 +24,6 @@ BUSY = ("working", "in tool", "background")
 
 def _kind(liveness: str) -> str:
     return "busy" if liveness in BUSY else liveness
-
-
-def _report_key(rep: report.Report | None) -> str | None:
-    if rep is None:
-        return None
-    return hashlib.sha1(f"{rep.transcript}\n{rep.at}\n{rep.text}".encode()).hexdigest()[:16]
 
 
 def _hhmm(ts: float) -> str:
@@ -62,14 +56,17 @@ def lines(cfg: Config, plan: plans.Plan, dry_run: bool, now: float | None = None
     out = orient.lines(cfg, plan, mark_seen=not dry_run, now=now)
 
     running = records.running_workers(cfg)
-    mine = orient.sessions_of(cfg, short, state.sessions(cfg, now, screens=True), running, now)
+    everyone = state.sessions(cfg, now, screens=True)
+    mine = orient.sessions_of(cfg, short, everyone, running, now)
+    led = [s for s in mine if s.name in state.led(everyone) and s.liveness not in state.OWNERS]
+    mine = [s for s in mine if s not in led]
     before = (last or {}).get("sessions", {})
     seen: dict[str, dict] = {}
     changed, unchanged = [], []
     for s in mine:
         v = orient.session_view(cfg, s, running)
         rep = report.find(cfg, s.name, v["worktree"] or "/nonexistent")
-        now_seen = {"liveness": _kind(s.liveness), "report": _report_key(rep)}
+        now_seen = {"liveness": _kind(s.liveness), "report": report.key(rep)}
         seen[s.name] = now_seen
         old = before.get(s.name)
         if old == now_seen:
@@ -107,6 +104,10 @@ def lines(cfg: Config, plan: plans.Plan, dry_run: bool, now: float | None = None
         out += ["", "no longer listed (closed or gone since the last wake): " + ", ".join(gone)]
     if unchanged:
         out += ["", "unchanged since the last wake: " + ", ".join(unchanged)]
+
+    if led:
+        out += ["", "left to the session that started them: " +
+                ", ".join(f"{s.name} ({s.liveness}; {s.lead})" for s in led)]
 
     if told := handover.wake_line(cfg, short):
         out += ["", told]

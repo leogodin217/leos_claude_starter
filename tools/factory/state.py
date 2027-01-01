@@ -735,6 +735,7 @@ class Session:
     background: tuple[str, float] | None = None  # its oldest Bash call still running after its turn: (command, started)
     watching: bool = False    # its turn is over and nothing of it runs but its `factory watch`
     stopped: dict | None = None  # its last turn failed or was interrupted, and nothing began since (`turns.view`)
+    lead: str | None = None   # the worker session that started it, from its launch record
 
 
 _TRUST = re.compile(r"trust (this|the files in this) (folder|repository|directory|project|workspace)", re.I)
@@ -842,6 +843,10 @@ def _liveness(cfg: Config, beat: dict | None, in_tmux: bool, screen: str, now: f
 ATTENTION = {"blocked", "dead", "long tool", "stale", "needs input"}
 
 
+# What only the owner can end, whoever leads the session: a login, credit, the trust question.
+OWNERS = {"blocked", "needs input"}
+
+
 def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> list[Session]:
     now = time.time() if now is None else now
     found: dict[str, Session] = {}
@@ -870,6 +875,7 @@ def sessions(cfg: Config, now: float | None = None, screens: bool = True) -> lis
         rec = read_json(cfg.state_dir / "sessions" / f"{s.name}.json")
         if rec and rec.get("plan"):
             s.plan = rec["plan"]
+            s.lead = rec.get("lead")
     children: dict[int, list[int]] | None = None
     watchers = frozenset(w["pid"] for _, w in _watcher_files(cfg) if w)
     for s in found.values():
@@ -891,6 +897,12 @@ def is_running(s: Session) -> bool:
     if s.beat is not None:
         return s.liveness not in ("ended", "dead", "not running")
     return s.in_tmux
+
+
+def led(sess: list[Session]) -> set[str]:
+    """The sessions that another worker started and looks after. Once that one no longer runs, they are control's."""
+    running = {s.name for s in sess if is_running(s)}
+    return {s.name for s in sess if s.lead in running}
 
 
 def is_current(s: Session, now: float, days: float = 2) -> bool:
