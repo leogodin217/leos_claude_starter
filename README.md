@@ -3,6 +3,16 @@
 The skills, agents, hooks, and conventions I use to build software with Claude Code
 across several related repos.
 
+## What changed in January 2027, and why
+
+I rewrote most of the skills. The old ones were written for earlier models, and every
+rule in them solved a real problem at the time: how to read a file, how to search, how
+big a phase may be. Models got a lot better, and those rules started to cost more than
+they gave. I tested it. Agents without the reading rules found everything too, and
+faster. So the new skills say less about how to work and more about what matters:
+deciding what to build, finding the right design, and having somebody fresh check
+every step. The old ones are in [`deprecated_skills/`](deprecated_skills/README.md).
+
 ## Important
 
 This is how my process evolved over time to plan and write code with CC.
@@ -130,10 +140,6 @@ complete, so the build is expected to find what it missed, and the skills say wh
 what. For several pieces of work at once, `/control` runs a plan through a small factory
 kit ([`docs/factory.md`](docs/factory.md)): it starts the sessions, reads their reports,
 asks me what is mine to decide, and lands the work.
-
-These skills replaced longer ones on 1 January 2027. The old ones are in
-[`deprecated_skills/`](deprecated_skills/README.md), with the reasons. The new ones are
-about a third as long, because newer models need less telling.
 
 ### Feature lifecycle
 
