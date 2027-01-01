@@ -50,6 +50,6 @@ When the last step is settled, a fresh session runs `/review-sprint`; it starts 
 3. The builder of that last step, whose session you keep until now, or a fresh one if nothing had to be fixed, merges main once, solves the conflicts, makes generated files again, and runs the repo's last gate on that commit.
 
 ## Hand in
-What is true now, and the proof for each part. What authors and consumers will see, or "none". What went wrong on the way, what it cost, and whether it can happen again. What was decided on the way, by whom. What you did not run. What the design missed. What was found and not mended, as findings. What was skipped, each with its line. The worktrees and folders you leave behind.
+What is true now, and the proof for each part. What authors and consumers will see, or "none". What went wrong on the way, what it cost, and whether it can happen again. What was decided on the way, by whom. What you did not run. What the design missed. What was found and not mended, each as a finding that you have filed: builders and reviewers only report it. What was skipped, each with its line. The worktrees and folders you leave behind.
 
 In a plan it begins with `Control session: READY FOR ACCEPT <full sha>`, and control lands it. Outside a plan, ask the owner before you push.
