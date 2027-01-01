@@ -26,7 +26,7 @@ They do **not** survive a reboot (tmux dies). After a reboot, a session can be m
 ~/.claude/skills/remote-session/rsession kill  <name>
 ```
 
-`spawn` launches claude in `<dir>` (with `--dangerously-skip-permissions`, plus `<dir>/.claude/*-system-prompt.md` as `--system-prompt-file` if one exists — the per-repo convention), waits for the TUI, sends `/remote-control <name>`, and prints the captured claude.ai URL. If `[prompt...]` is given it is sent after registration, so the session starts working immediately.
+`spawn` launches claude in `<dir>` (with `--dangerously-skip-permissions`), waits for the TUI, sends `/remote-control <name>`, and prints the captured claude.ai URL. If `[prompt...]` is given it is sent after registration, so the session starts working immediately.
 
 `state` classifies the session from the bottom of its screen:
 

@@ -10,8 +10,7 @@ could not stop it — an implementer legitimately needs `Bash` (pytest, formatte
 demos), and `Bash` includes `git`, so an over-eager agent rationalizes past
 "binding rule" wording. The fix has to be structural.
 
-This hook keys on `agent_type` (the harness field also used by
-`inject_worker_protocol.py`): absent ⇒ the top-level orchestrator; present ⇒ a
+This hook keys on `agent_type` (a harness field): absent ⇒ the top-level orchestrator; present ⇒ a
 subagent. Only an allow-list of committers may run mutating git; every other
 subagent is blocked from git-write while read-only git still passes.
 
@@ -34,7 +33,7 @@ Fires before Bash. Blocks with exit 2 (the deny signal) and a message routing
 the agent to its real job; otherwise exits 0. Fails open on unparseable
 commands (rare shlex errors) — the planned worktree seam-guard is the backstop.
 
-Register on the Bash PreToolUse matcher alongside grep_guard.py.
+Register on the Bash PreToolUse matcher.
 """
 
 from __future__ import annotations
@@ -172,7 +171,7 @@ PUNCT_CHARS = set("();<>|&")
 def split_segments(command: str) -> list[list[str]]:
     """Quote-aware split of a shell command into per-invocation token lists.
 
-    Mirrors grep_guard.split_segments: shell operators (`| || && ; & ( )`) become
+    Shell operators (`| || && ; & ( )`) become
     standalone tokens that delimit segments, so `git status && git commit` yields
     two segments and each git invocation is analyzed on its own.
     """

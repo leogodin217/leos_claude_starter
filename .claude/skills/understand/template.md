@@ -24,8 +24,8 @@ so a shared skill can be written once and run against repos built differently.
 | `subsystem-docs` | Directory glob — where per-subsystem architecture docs live. **Must name a directory, not a file.** | `packages/*/docs/architecture/` |
 | `layout` | `monorepo` or `single-package` | `monorepo` |
 | `packages` | Directory glob for the packages. Required under `monorepo`, rejected under `single-package`. | `packages/*/` |
-| `typecheck-hook` | Name of the repo-wide type-check pre-commit hook | `mypy (strict, all packages)` |
-| `output-judge-agent` | Agent that judges generated output. Must exist at `.claude/agents/<name>.md`. | `data-analyst` |
+| `typecheck-hook` | Optional. Name of the repo-wide type-check pre-commit hook | `mypy (strict, all packages)` |
+| `output-judge-agent` | Optional. Agent that judges generated output. Must exist at `.claude/agents/<name>.md`. | `data-analyst` |
 
 Declare each **in one bundle only** — a repo-level fact stated twice is two
 things to keep true, which is what shape keys exist to remove. `--check`
@@ -39,13 +39,12 @@ a whole bundle reads it alone:
 
 **These are prompts, not programs.** "Configuring" a skill with a shape key
 means the skill body names both branches in its own prose and keys them to the
-declared value — *if `layout` is `monorepo`, split phases on package
-boundaries; if `single-package`, split on work-shape only*. There is no
+declared value — *if `layout` is `monorepo`, do this for each package; if
+`single-package`, do it once*. There is no
 templating and no substitution.
 
 `layout` and `packages` are separate on purpose. `layout` decides *which prose
-applies* and every consumer reads it; `packages` supplies *a path* and only the
-worktree bootstrap needs it. Inferring the boolean from the glob's absence
+applies* and every consumer reads it; `packages` supplies *a path*. Inferring the boolean from the glob's absence
 would make an omission indistinguishable from a misconfiguration.
 
 Adding a key is a commitment every adopting repo must keep. Add one only when a

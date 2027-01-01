@@ -94,44 +94,10 @@ Docs link to code, not duplicate it.
 ## Feature Lifecycle
 
 ```
-1. NEED IDENTIFIED
-   └── User request, bug, or roadmap item
-
-2. ARCHITECTURE (/arch-design)
-   ├── Create docs/architecture/{feature}.md
-   │   ├── Design decisions with rationale
-   │   ├── Invariants
-   │   └── Interface sketches
-   └── Update docs/CAPABILITIES.md
-       ├── Add capability section
-       └── Status: "Not Started"
-
-3. SPRINT PLANNING (/create-sprint)
-   ├── Reference architecture doc
-   ├── Break into phases
-   └── Create docs/sprints/sprint-N.md
-
-4. SPRINT EVALUATION (/eval-sprint)
-   └── Review spec for completeness before implementation
-
-5. IMPLEMENTATION (/implement-sprint)
-   ├── Execute phases in order
-   ├── Write tests alongside code
-   └── Update CAPABILITIES.md status → "In Progress"
-
-6. REVIEW (/review-sprint)
-   ├── Verify against sprint spec
-   ├── Check principle compliance
-   └── Verify test coverage
-
-7. VERIFICATION (/verify-sprint)
-   └── Final verification of sprint deliverables
-
-8. DOCUMENTATION (/audit-docs)
-   ├── Prune architecture doc (link to code)
-   ├── Update CAPABILITIES.md status → "Complete"
-   └── Verify docs match implementation
+/feature → /arch-design → /arch-review → /create-sprint → /implement-sprint → /fold-pending
 ```
+
+What each stage decides and leaves behind: the repo's `README.md` § Feature lifecycle.
 
 ---
 

@@ -1,7 +1,7 @@
 ---
 name: doc-auditor
 description: Audits architecture docs against code implementation. Use for verifying documentation accuracy after sprints complete. Returns structured findings report with discrepancies.
-tools: Read, Grep, Glob, mcp__cclsp__find_definition, mcp__cclsp__find_references, mcp__cclsp__get_hover, mcp__cclsp__get_diagnostics, mcp__cclsp__find_workspace_symbols, mcp__cclsp__find_implementation, mcp__cclsp__get_incoming_calls, mcp__cclsp__get_outgoing_calls
+tools: Read, Grep, Glob
 model: sonnet
 ---
 
@@ -33,9 +33,7 @@ Read the entire document. Extract:
 Follow the code references the doc itself makes. When the doc names a component
 without a path, the repo's source trees match `':(glob)**/src/**/*.py'`.
 
-Find specific items with the cclsp tools:
-- Function and class names mentioned in doc → `find_workspace_symbols`, then `find_definition`
-- Config keys and other non-symbol text → Grep
+Look for every function, class and config key that the doc names.
 
 ### 3. Compare Systematically
 
@@ -121,7 +119,7 @@ Items that could not be confirmed:
 ## What You Do NOT Do
 
 - Fix discrepancies (report only)
-- Make recommendations (that's architect's job)
+- Make recommendations
 - Edit any files
 - Run code or tests
 - Load more context than needed for this one doc

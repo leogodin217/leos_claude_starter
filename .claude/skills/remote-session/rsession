@@ -17,11 +17,10 @@ usage: rsession <command> [args]
   state <name>                    print busy | background | dialog | idle | exited | gone
   wait  <name> [timeout-secs]     block until the session needs input; print why
                                   (idle=0, dialog=2, exited/gone=3, timeout=124)
-  ls                              list rsession/remote-claude tmux sessions
+  ls                              list the tmux sessions named so
   kill  <name>                    kill the session
 
-Sessions are named claude-<name>. If <dir>/.claude/*-system-prompt.md exists,
-it is passed as --system-prompt-file (repo convention); otherwise plain claude.
+Sessions are named claude-<name>.
 EOF
     exit 1
 }
@@ -72,17 +71,8 @@ spawn)
     # session, so the owner-only SessionStart reminder of nightly signals stays silent there.
     role=()
     [ -n "${FACTORY_ROLE:-}" ] && role=(-e "FACTORY_ROLE=$FACTORY_ROLE")
-    sysprompt=""
-    for f in "$dir"/.claude/*-system-prompt.md; do
-        [ -e "$f" ] && sysprompt="$f" && break
-    done
-    if [ -n "$sysprompt" ]; then
-        tmux new-session -d -s "$session" "${role[@]}" -c "$dir" -x 200 -y 50 \
-            "$claude_bin" --dangerously-skip-permissions "${flags[@]}" --system-prompt-file "$sysprompt"
-    else
-        tmux new-session -d -s "$session" "${role[@]}" -c "$dir" -x 200 -y 50 \
-            "$claude_bin" --dangerously-skip-permissions "${flags[@]}"
-    fi
+    tmux new-session -d -s "$session" "${role[@]}" -c "$dir" -x 200 -y 50 \
+        "$claude_bin" --dangerously-skip-permissions "${flags[@]}"
     tmux set-window-option -t "$session" remain-on-exit on
 
     # Wait for the TUI to be ready. A folder never opened before makes claude ask whether to trust it:
